@@ -42,20 +42,28 @@ public sealed class KnowledgeBase
             [.. (file.Destinations ?? []).Where(d => !string.IsNullOrWhiteSpace(d.HostSuffix) && !string.IsNullOrWhiteSpace(d.What))]);
     }
 
-    public Explanation ExplainProgram(string? path, string? publisher, string? service)
+    /// <param name="path">Full image path, or a pseudo-name such as "System" for the kernel.</param>
+    /// <param name="publisher">Authenticode signer; used only when <paramref name="signatureStatus"/> is "Valid".</param>
+    /// <param name="signatureStatus">As the collector recorded it; anything but "Valid" means the publisher is not trusted.</param>
+    /// <param name="pathVerified">False when the path came only from an event and was not checked on disk.</param>
+    public Explanation ExplainProgram(string? path, string? publisher, string? signatureStatus, string? service, bool pathVerified = true)
     {
         string file = Path.GetFileName(path ?? "");
         if (file.Length == 0) return new(NotKnown, null, "No program path is known.");
+        // A publisher name read from an invalid or unchecked signature proves nothing.
+        if (signatureStatus != "Valid" || !pathVerified) publisher = null;
         // Most specific first: entries that also check publisher and service win.
         foreach (var e in _programs.OrderByDescending(e => (e.Publisher is null ? 0 : 1) + (e.Service is null ? 0 : 1)))
         {
             if (!e.File!.Equals(file, StringComparison.OrdinalIgnoreCase)) continue;
+            // Pseudo-processes ("System") match only the bare name, never a file of that name on disk.
+            if (e.ExactPath && !string.Equals(path, e.File, StringComparison.OrdinalIgnoreCase)) continue;
             if (e.Publisher is not null && !string.Equals(e.Publisher, publisher, StringComparison.OrdinalIgnoreCase)) continue;
             if (e.Service is not null && !string.Equals(e.Service, service, StringComparison.OrdinalIgnoreCase)) continue;
             var basis = new List<string> { $"knowledge file entry for {e.File}" };
             if (e.Publisher is not null) basis.Add($"signature publisher \"{e.Publisher}\" matches");
             if (e.Service is not null) basis.Add($"service \"{e.Service}\" matches");
-            if (e.Publisher is null) basis.Add("matched by file name only");
+            if (e.Publisher is null && !e.ExactPath) basis.Add("matched by file name only");
             return new(e.What!, e.IfBlocked, string.Join("; ", basis) + ".");
         }
         return new(NotKnown, null, "No knowledge-file entry matches this program.");
@@ -89,6 +97,8 @@ public sealed class KnowledgeBase
         public string? File { get; set; }
         public string? Publisher { get; set; }
         public string? Service { get; set; }
+        /// <summary>Match only when the whole recorded path equals <see cref="File"/> (pseudo-processes such as "System").</summary>
+        public bool ExactPath { get; set; }
         public string? What { get; set; }
         [JsonPropertyName("ifBlocked")] public string? IfBlocked { get; set; }
     }

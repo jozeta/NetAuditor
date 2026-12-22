@@ -10,6 +10,7 @@ using NetAuditor.Core.Processes;
 using NetAuditor.Platform.Firewall;
 using NetAuditor.Platform.Identity;
 using NetAuditor.Platform.Processes;
+using NetAuditor.Platform.Pipe;
 using NetAuditor.Platform.Sockets;
 
 namespace NetAuditor.Cli;

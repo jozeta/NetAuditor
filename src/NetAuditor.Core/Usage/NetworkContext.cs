@@ -4,8 +4,7 @@ using NetAuditor.Core.Firewall;
 
 namespace NetAuditor.Core.Usage;
 
-/// <param name="PrefixLengths">Prefix length of each address (same order), when known.</param>
-public sealed record NetworkInterfaceInfo(int Index, string Alias, InterfaceTypes Type, ImmutableArray<IPAddress> Addresses, ImmutableArray<int> PrefixLengths = default);
+public sealed record NetworkInterfaceInfo(int Index, string Alias, InterfaceTypes Type, ImmutableArray<IPAddress> Addresses);
 
 public sealed record InterfaceResolution(FirewallProfiles Profile, int? InterfaceIndex, string? InterfaceAlias, InterfaceTypes? InterfaceType);
 
@@ -36,49 +35,26 @@ public sealed class NetworkContext
 
     public FirewallProfiles ActiveProfiles { get; }
 
-    /// <param name="remoteAddress">
-    /// Used only when the local address is a multicast or broadcast group (a received multicast
-    /// datagram): the interface is then the one whose subnet contains the sender, if exactly one does.
-    /// </param>
-    public InterfaceResolution Resolve(IPAddress? localAddress, IPAddress? remoteAddress = null)
+    /// <summary>
+    /// The profile for a flow's local address. A multicast or broadcast group address (a received
+    /// multicast datagram) does not name the receiving interface, and the sender's address can be
+    /// spoofed, so the profile is known then only when every active connection profile is the same.
+    /// </summary>
+    public InterfaceResolution Resolve(IPAddress? localAddress)
     {
         if (localAddress is null || localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any))
             return new(FirewallProfiles.None, null, null, null);
-        NetworkInterfaceInfo? iface;
-        if (!_byAddress.TryGetValue(Key(localAddress), out iface))
+        if (!_byAddress.TryGetValue(Key(localAddress), out var iface))
         {
-            if (remoteAddress is null || !NetAuditor.Core.Network.AddressDecoding.IsMulticastOrBroadcast(localAddress))
-                return new(FirewallProfiles.None, null, null, null);
-            var candidates = Interfaces.Where(i => OnLink(i, Key(remoteAddress))).ToList();
-            if (candidates.Count != 1) return new(FirewallProfiles.None, null, null, null); // ambiguous (e.g. fe80::/64 on every interface)
-            iface = candidates[0];
+            if (!NetAuditor.Core.Network.AddressDecoding.IsMulticastOrBroadcast(localAddress)) return new(FirewallProfiles.None, null, null, null);
+            var active = ActiveProfiles;
+            bool single = active is FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public;
+            return new(single ? active : FirewallProfiles.None, null, null, null);
         }
         var profile = _profileByIndex.GetValueOrDefault(iface.Index);
         // Exactly one profile applies to an interface; anything else is not decidable.
         if (profile is not (FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public)) profile = FirewallProfiles.None;
         return new(profile, iface.Index, iface.Alias, iface.Type);
-    }
-
-    private static bool OnLink(NetworkInterfaceInfo iface, IPAddress remote)
-    {
-        if (iface.PrefixLengths.IsDefault) return false;
-        for (int i = 0; i < iface.Addresses.Length && i < iface.PrefixLengths.Length; i++)
-        {
-            var a = Key(iface.Addresses[i]);
-            if (a.AddressFamily != remote.AddressFamily) continue;
-            if (SamePrefix(a.GetAddressBytes(), remote.GetAddressBytes(), iface.PrefixLengths[i])) return true;
-        }
-        return false;
-    }
-
-    private static bool SamePrefix(byte[] a, byte[] b, int bits)
-    {
-        if (bits <= 0 || bits > a.Length * 8) return false;
-        int full = bits / 8, rest = bits % 8;
-        for (int i = 0; i < full; i++) if (a[i] != b[i]) return false;
-        if (rest == 0) return true;
-        int mask = 0xFF << (8 - rest) & 0xFF;
-        return (a[full] & mask) == (b[full] & mask);
     }
 
     /// <summary>IPv4-mapped addresses become IPv4; IPv6 scope IDs are ignored.</summary>

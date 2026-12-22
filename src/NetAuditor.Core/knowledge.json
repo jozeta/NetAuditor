@@ -17,7 +17,7 @@
     { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "SSDPSRV", "what": "SSDP Discovery: finds UPnP devices on the local network.", "ifBlocked": "Media devices and some printers are not discovered." },
     { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "fdPHost", "what": "Function Discovery Provider Host: network discovery.", "ifBlocked": "Other computers and devices may not appear in Network." },
     { "file": "lsass.exe", "publisher": "Microsoft Windows", "what": "Local Security Authority: sign-in and Kerberos authentication.", "ifBlocked": "Domain sign-in and network authentication fail." },
-    { "file": "System", "what": "The Windows kernel: file sharing (SMB server), NetBIOS and other kernel-mode network traffic.", "ifBlocked": "File and printer sharing from this computer stop." },
+    { "file": "System", "exactPath": true, "what": "The Windows kernel: file sharing (SMB server), NetBIOS and other kernel-mode network traffic.", "ifBlocked": "File and printer sharing from this computer stop." },
     { "file": "msedge.exe", "publisher": "Microsoft Corporation", "what": "Microsoft Edge web browser.", "ifBlocked": "Web browsing in Edge stops." },
     { "file": "msedgewebview2.exe", "publisher": "Microsoft Corporation", "what": "Microsoft Edge WebView2: shows web content inside other apps.", "ifBlocked": "Apps built on WebView2 (Teams, Outlook, widgets…) lose online content." },
     { "file": "chrome.exe", "publisher": "Google LLC", "what": "Google Chrome web browser.", "ifBlocked": "Web browsing in Chrome stops." },

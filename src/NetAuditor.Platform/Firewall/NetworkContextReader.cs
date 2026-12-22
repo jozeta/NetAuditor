@@ -23,7 +23,7 @@ public static partial class NetworkContextReader
             if (index is null) continue;
             var unicast = props.UnicastAddresses.Where(a => a.Address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6).ToList();
             interfaces.Add(new NetworkInterfaceInfo(index.Value, nic.Name, TypeOf(nic.NetworkInterfaceType),
-                [.. unicast.Select(a => a.Address)], [.. unicast.Select(a => a.PrefixLength)]));
+                [.. unicast.Select(a => a.Address)]));
         }
         return new NetworkContext(interfaces, profiles);
     }

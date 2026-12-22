@@ -5,12 +5,12 @@ using NetAuditor.Core;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Platform.Processes;
 
-namespace NetAuditor.Cli;
+namespace NetAuditor.Platform.Pipe;
 
 /// <summary>Client for the collector's read-only pipe.</summary>
-internal sealed partial class CollectorClient : IDisposable
+public sealed partial class CollectorClient : IDisposable
 {
-    private const string ExpectedServerImage = "NetAuditor.Collector.exe";
+    private const string ExpectedServerImage = ProductInfo.Name + ".Collector.exe";
     private readonly NamedPipeClientStream _pipe;
 
     private CollectorClient(NamedPipeClientStream pipe) => _pipe = pipe;

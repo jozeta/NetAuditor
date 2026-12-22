@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using NetAuditor.Cli;
+using NetAuditor.Platform.Pipe;
 using NetAuditor.Core;
 using NetAuditor.Core.Model;
 using NetAuditor.Core.Pipe;

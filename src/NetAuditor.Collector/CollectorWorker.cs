@@ -469,7 +469,7 @@ public sealed class CollectorWorker(
             return null;
         }
         if (view is null) return null; // evaluated at a later flush, once the rules are read
-        var resolution = view.Network.Resolve(flow.Endpoints.LocalAddress, flow.Endpoints.RemoteAddress);
+        var resolution = view.Network.Resolve(flow.Endpoints.LocalAddress);
         FlowMatch match;
         if (flow.Direction == FlowDirection.Unknown)
             match = new FlowMatch(MatchOutcome.NotEvaluated, [], "The direction of this connection is not known, so it was not evaluated.", null);
@@ -515,7 +515,7 @@ public sealed class CollectorWorker(
         var evaluator = view?.Evaluator ?? new RuleEvaluator([], [], FirewallMonitor.ServiceEnvironment);
         for (int i = 0; i < 5000 && _monitor is not null && _monitor.TryDequeueBlocked(out var e); i++)
         {
-            var profile = view?.Network.Resolve(e.LocalAddress, e.RemoteAddress).Profile ?? FirewallProfiles.None;
+            var profile = view?.Network.Resolve(e.LocalAddress).Profile ?? FirewallProfiles.None;
             var attribution = BlockAttributor.Attribute(e, rules, evaluator, profile);
             _pendingBlocked.Add(new BlockedRecord(e, attribution, profile));
             if (view is null || attribution.RuleIds.IsEmpty || e.Direction is not { } direction) continue;
