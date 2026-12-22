@@ -641,6 +641,29 @@ public static class PowerShellWriter
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Run after the change: restarts the countdown from now, so a slow change never eats into the time the user
+    /// has to check. Prints REARMED, or RAN if the rollback already ran during the change.
+    /// </summary>
+    public static string RearmRollbackScript(string taskName, string backupFile, int minutes)
+    {
+        ArgumentNullException.ThrowIfNull(taskName);
+        ArgumentNullException.ThrowIfNull(backupFile);
+        if (backupFile.Contains('"', StringComparison.Ordinal)) throw new ArgumentException("The backup path cannot contain quotes.", nameof(backupFile));
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
+        sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
+        RollbackFunctions(sb);
+        sb.Append("$TaskName = ").AppendLine(PsEscaper.SingleQuoted(taskName));
+        sb.Append("if ((Get-FirewallRollbackState $TaskName) -ne 'Pending') { Write-Output 'RAN'; return }").AppendLine();
+        sb.Append("Register-FirewallRollback $TaskName ").Append(PsEscaper.SingleQuoted(backupFile)).Append(' ').AppendLine(Num(minutes));
+        sb.AppendLine("Write-Output 'REARMED'");
+        return sb.ToString();
+    }
+
     public static string UnregisterRollbackScript(string taskName)
     {
         ArgumentNullException.ThrowIfNull(taskName);

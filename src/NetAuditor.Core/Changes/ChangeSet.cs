@@ -274,11 +274,13 @@ public static class UndoPlanner
                     break;
             }
         }
-        return new ChangeSet
+        var undo = new ChangeSet
         {
             Id = RuleDraft.NewId(), Title = $"Undo: {applied.Title}", CreatedUtc = DateTime.UtcNow, UndoOf = applied.Id,
             Operations = needsBackup ? [ChangeOperation.Restore(backupId)] : [.. ops],
         };
+        // An undo that tightens a default (it was Block before the change) gets the same safety net as any other.
+        return undo.TightensDefaults ? undo with { RollbackMinutes = applied.RollbackMinutes > 0 ? applied.RollbackMinutes : 10 } : undo;
     }
 }
 

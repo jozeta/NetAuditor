@@ -742,3 +742,22 @@ public class IcmpFreshnessTests
         Assert.Empty(ChangeVerifier.Differences(d with { IcmpTypes = [] }, d.ToFirewallRule() with { IcmpTypes = ["Any"] }, _ => null));
     }
 }
+
+public class UndoRollbackTests
+{
+    [Fact]
+    public void Undoing_a_loosened_default_gets_the_automatic_rollback_and_validates()
+    {
+        var profiles = System.Collections.Immutable.ImmutableArray.Create(new FirewallProfileSettings { Profile = FirewallProfiles.Public, DefaultOutboundAction = DefaultAction.Block, DefaultInboundAction = DefaultAction.Block });
+        var before = new FirewallState([], profiles);
+        var applied = new ChangeSet
+        {
+            Id = RuleDraft.NewId(), Title = "allow out", CreatedUtc = DateTime.UtcNow,
+            Operations = [ChangeOperation.SetDefault(FirewallProfiles.Public, RuleDirection.Outbound, DefaultAction.Allow)],
+        };
+        var undo = UndoPlanner.Plan(applied, before, "20261222-120000-fedcba98");
+        Assert.True(undo.TightensDefaults);
+        Assert.Equal(10, undo.RollbackMinutes);
+        Assert.Empty(ChangeSetValidator.Validate(undo, before with { Profiles = [profiles[0] with { DefaultOutboundAction = DefaultAction.Allow }] }));
+    }
+}

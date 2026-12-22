@@ -43,7 +43,7 @@ public class ScriptParseTests
 
     public static TheoryData<string> Scripts()
     {
-        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback" };
+        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback" };
     }
 
     private static string Build(string kind)
@@ -71,6 +71,7 @@ public class ScriptParseTests
             "rollback" => PowerShellWriter.RegisterRollbackScript("Rollback-" + Evil[..5], @"C:\ProgramData\x\" + Evil.Replace("\"", "", StringComparison.Ordinal), 10)
                           + PowerShellWriter.UnregisterRollbackScript(Evil),
             "appid-author" => AppIdTaggingWriter.AuthoringScript(EvilLine, [new AppIdTagTarget(@"C:\" + EvilLine.Replace("\"", "", StringComparison.Ordinal), "NetAuditor", "Browser")]),
+            "rearm-rollback" => PowerShellWriter.RearmRollbackScript(PowerShellWriter.RollbackTaskName("0123456789abcdef0123456789abcdef"), @"C:\ProgramData\x\" + EvilLine.Replace("\"", "", StringComparison.Ordinal) + ".wfw", 10),
             "confirm-rollback" => PowerShellWriter.ConfirmRollbackScript(PowerShellWriter.RollbackTaskName("0123456789abcdef0123456789abcdef")),
             "appid-deploy" => AppIdTaggingWriter.DeploymentScript("{BF61FE40-8929-4FDF-9EC2-F7A767717F0B}.cip"),
             "appid-rules" => AppIdTaggingWriter.RulesScript([rule with { PolicyAppId = "NetAuditor" }], "abcdef0123456789abcdef0123456789"),
