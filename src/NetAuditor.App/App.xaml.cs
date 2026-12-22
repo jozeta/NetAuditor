@@ -60,6 +60,8 @@ public partial class App : Application
     public static AppSettings Settings { get; private set; } = new();
     public static KnowledgeService Knowledge { get; } = new();
     public static DetailsService Details { get; } = new();
+    public static LocationService Locations { get; } = new();
+    public static ConnectionCache Connections { get; } = new();
     /// <summary>The previous visit, read once at start so "new since your last visit" stays stable during this one.</summary>
     public static DateTime PreviousVisitUtc { get; private set; }
     public static bool IsSynthetic { get; private set; }
@@ -74,6 +76,8 @@ public partial class App : Application
         int synthetic = Option(argv, "--synthetic") is { } n && int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out int count) ? count : 0;
         IsSynthetic = synthetic > 0;
         Data = IsSynthetic ? new SyntheticData(synthetic) : new CollectorData(Option(argv, "--pipe") ?? ProductInfo.PipeName);
+        // Location data: the user's imported files, or made-up locations for synthetic data.
+        if (IsSynthetic) Locations.UseSynthetic(); else Locations.Load();
 
         _window = new MainWindow();
         _window.Activate();

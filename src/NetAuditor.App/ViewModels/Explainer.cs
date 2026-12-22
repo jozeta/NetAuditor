@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using NetAuditor.Core.Network;
+using NetAuditor.Core.Geo;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Core.Views;
 
@@ -30,8 +31,9 @@ public static class Explainer
 
         var destination = knowledge.ExplainDestination(r.Hostname);
         sections.Add(new("Destination",
-            $"{r.RemoteEndpoint}{(r.Hostname is { } h ? $"\nHostname: {h}" : "\nHostname: not known")}\nLocation: not known (location data comes in a later version).",
+            $"{r.RemoteEndpoint}{(r.Hostname is { } h ? $"\nHostname: {h}" : "\nHostname: not known")}",
             r.Hostname is null ? null : $"Hostname source: {r.HostnameSource}. A DNS answer links a name to an address; several names can share one address."));
+        sections.Add(Location(item));
         sections.Add(new("What the destination probably is", destination.What + (destination.IfBlocked is { } db ? $"\nIf blocked: {db}" : ""), destination.Basis));
 
         sections.Add(new("Firewall rule", RuleText(r), r.RuleOutcome is null or "NotEvaluated"
@@ -124,6 +126,50 @@ public static class Explainer
         var timeline = traffic is null ? null : (IReadOnlyList<(DateTime, double)>)[.. traffic
             .GroupBy(t => t.FirstSeenUtc.ToLocalTime().Date).OrderBy(g => g.Key).Select(g => (g.Key, (double)g.Count()))];
         return new DetailsModel { Title = r.DisplayName, Subtitle = $"{r.Direction} {r.Action}", Sections = sections, Timeline = timeline, TimelineLabel = "Matching connections per day (last 30 days, up to 500)" };
+    }
+
+    /// <summary>Where the remote address probably is. Never presented as observed.</summary>
+    public static DetailSection Location(ConnectionItem item)
+    {
+        var address = item.Facts.RemoteAddress;
+        if (address is null) return new("Location", "Not known: the remote address could not be read.");
+        var scope = LocationInfo.ScopeOf(address);
+        if (scope != AddressScope.Public) return new("Location", LocationInfo.DescribeScope(scope), "From the address itself (no database needed).");
+        if (item.Location is { } l)
+            return new("Location (estimate)", $"{l.Place}\nNetwork: {l.Network}", l.Basis +
+                (App.Locations.RequiresAttribution ? " IP Geolocation by DB-IP (db-ip.com), CC BY 4.0." : ""));
+        return new("Location", App.Locations.HasData
+            ? "Not known: the address is not in the location database."
+            : "Not known: no location database is imported. Settings › Location data explains how to add one (it stays on this computer).");
+    }
+
+    /// <summary>The connections to one country or one cluster of places on the map.</summary>
+    public static DetailsModel MapPlace(string title, IReadOnlyList<ConnectionItem> items, Services.LocationService locations)
+    {
+        string basis = locations.IsSynthetic ? "Made-up locations (synthetic data)."
+            : (items.FirstOrDefault(i => i.Location is not null)?.Location?.Basis ?? "Estimated from the location database, not observed.") +
+              (locations.RequiresAttribution ? " IP Geolocation by DB-IP (db-ip.com), CC BY 4.0." : "");
+        if (items.Count == 0)
+            return new DetailsModel { Title = title, Subtitle = "No connections with the current search", Sections = [new("Location", "No connection in the current search and time range was located here.", basis)] };
+        static string Top<T>(IEnumerable<IGrouping<T, ConnectionItem>> groups, Func<T, string> name, int n) =>
+            string.Join("\n", groups.OrderByDescending(g => g.Count()).Take(n)
+                .Select(g => $"{name(g.Key)}: {Format.Count(g.Count())} connections, {Format.Bytes(g.Sum(i => i.TotalBytes))}"));
+        var programs = items.GroupBy(i => (i.Row.ProcessPath ?? "", i.Row.PathUnverified));
+        var destinations = items.GroupBy(i => i.Row.Hostname ?? i.Remote, StringComparer.OrdinalIgnoreCase);
+        var places = items.GroupBy(i => i.Location?.Place ?? "not known", StringComparer.Ordinal);
+        var networks = items.GroupBy(i => i.Location?.Network ?? "not known", StringComparer.Ordinal);
+        return new DetailsModel
+        {
+            Title = title,
+            Subtitle = $"{Format.Count(items.Count)} connections · {Format.Bytes(items.Sum(i => i.TotalBytes))}",
+            Sections =
+            [
+                new("Programs", Top(programs, k => Format.FileName(k.Item1.Length == 0 ? null : k.Item1) + (k.Item2 ? " [unverified]" : ""), 15), "Observed (process events)."),
+                new("Destinations", Top(destinations, k => k, 15), "Hostnames from DNS answers where known, otherwise the address."),
+                new("Places", Top(places, k => k, 10), basis),
+                new("Networks", Top(networks, k => k, 10), basis),
+            ],
+        };
     }
 
     /// <summary>One connection credited to a rule, from the rule's "Used by" panel.</summary>

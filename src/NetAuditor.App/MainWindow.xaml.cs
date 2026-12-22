@@ -24,6 +24,7 @@ public sealed partial class MainWindow : Window
     {
         ["overview"] = typeof(OverviewPage),
         ["connections"] = typeof(ConnectionsPage),
+        ["map"] = typeof(MapPage),
         ["rules"] = typeof(RulesPage),
         ["assessment"] = typeof(AssessmentPage),
         ["exposure"] = typeof(ExposurePage),

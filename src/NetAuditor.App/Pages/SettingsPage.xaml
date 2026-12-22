@@ -21,6 +21,20 @@
             <NumberBox x:Name="MaxConnectionsBox" Header="Most connections to load in the Connections list" Minimum="1000" Maximum="200000" SmallChange="1000"
                        LargeChange="10000" SpinButtonPlacementMode="Inline" ValueChanged="OnMaxChanged" HorizontalAlignment="Left" Width="280" />
 
+            <TextBlock Text="Location data" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <TextBlock TextWrapping="Wrap" Text="Countries, cities and network owners come from a location database file you download yourself and import here. DB-IP Lite is free (CC BY 4.0) and updated monthly: download the MMDB files of &quot;IP to City Lite&quot; (or &quot;IP to Country Lite&quot;) and &quot;IP to ASN Lite&quot;. The .mmdb.gz files can be imported as they are. Lookups happen on this computer; nothing is sent anywhere." />
+            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Text="Locations are approximate. Addresses of CDNs, cloud providers and anycast services (for example 1.1.1.1 or 8.8.8.8) may be shown in the wrong country." />
+            <TextBlock x:Name="LocationText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="ImportButton" Content="Import location file…" Click="OnImportLocation" />
+                <Button Content="Open the DB-IP download page" Click="OnOpenDownloadPage"
+                        ToolTipService.ToolTip="Opens https://db-ip.com/db/lite.php in your browser. The app itself downloads nothing." />
+                <Button x:Name="RemoveLocationButton" Content="Remove location data" Click="OnRemoveLocation" />
+            </StackPanel>
+            <HyperlinkButton x:Name="Attribution" Content="IP Geolocation by DB-IP" NavigateUri="https://db-ip.com" Padding="0" Visibility="Collapsed" />
+            <ComboBox x:Name="HomeBox" Header="Your country (where lines on the map start)" SelectionChanged="OnHomeChanged" MinWidth="320"
+                      DisplayMemberPath="Name" />
             <TextBlock Text="Knowledge file" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
             <TextBlock TextWrapping="Wrap" Text="The details panel explains programs and destinations from a small file you can edit. Entries match on the file name and, where given, the signature's publisher and the service." />
             <TextBlock x:Name="KnowledgeText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}" />

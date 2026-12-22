@@ -13,6 +13,8 @@ public sealed class AppSettings
     public bool KeepRunningInNotificationArea { get; set; } = true;
     public int MaxConnections { get; set; } = 50_000;
     public DateTime? LastVisitUtc { get; set; }
+    /// <summary>ISO country code where map lines start; null = the Windows region setting.</summary>
+    public string? HomeCountry { get; set; }
 
     public static string Directory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProductInfo.Name);
     private static string FilePath => Path.Combine(Directory, "app-settings.json");

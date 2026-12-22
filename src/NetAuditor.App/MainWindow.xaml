@@ -26,6 +26,7 @@
             <KeyboardAccelerator Key="Number5" Modifiers="Control" Invoked="OnNavigateKey" />
             <KeyboardAccelerator Key="Number6" Modifiers="Control" Invoked="OnNavigateKey" />
             <KeyboardAccelerator Key="Number7" Modifiers="Control" Invoked="OnNavigateKey" />
+            <KeyboardAccelerator Key="Number8" Modifiers="Control" Invoked="OnNavigateKey" />
         </Grid.KeyboardAccelerators>
 
         <!-- Title bar (content extends into it) -->
@@ -47,19 +48,22 @@
                 <NavigationViewItem Content="Connections" Tag="connections" ToolTipService.ToolTip="Connections (Ctrl+2)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE968;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Firewall rules" Tag="rules" ToolTipService.ToolTip="Firewall rules (Ctrl+3)">
+                <NavigationViewItem Content="Map" Tag="map" ToolTipService.ToolTip="Map (Ctrl+3)">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE707;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Firewall rules" Tag="rules" ToolTipService.ToolTip="Firewall rules (Ctrl+4)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xEA18;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Assessment" Tag="assessment" ToolTipService.ToolTip="Assessment (Ctrl+4)">
+                <NavigationViewItem Content="Assessment" Tag="assessment" ToolTipService.ToolTip="Assessment (Ctrl+5)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D9;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Exposure" Tag="exposure" ToolTipService.ToolTip="Exposure (Ctrl+5)">
+                <NavigationViewItem Content="Exposure" Tag="exposure" ToolTipService.ToolTip="Exposure (Ctrl+6)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE909;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Blocked" Tag="blocked" ToolTipService.ToolTip="Blocked traffic (Ctrl+6)">
+                <NavigationViewItem Content="Blocked" Tag="blocked" ToolTipService.ToolTip="Blocked traffic (Ctrl+7)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE8F8;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Coverage" Tag="coverage" ToolTipService.ToolTip="Coverage (Ctrl+7)">
+                <NavigationViewItem Content="Coverage" Tag="coverage" ToolTipService.ToolTip="Coverage (Ctrl+8)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D2;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>

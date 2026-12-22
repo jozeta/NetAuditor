@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using NetAuditor.Core.Geo;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Core.Views;
 
@@ -7,9 +8,10 @@ namespace NetAuditor.App.ViewModels;
 /// <summary>A connection row with its display text and search facts computed once (lists stay fast at 50,000 rows).</summary>
 public sealed class ConnectionItem
 {
-    public ConnectionItem(ConnectionRow row)
+    public ConnectionItem(ConnectionRow row, LocationInfo? location = null)
     {
         Row = row;
+        Location = location;
         var (address, port) = Format.Endpoint(row.RemoteEndpoint);
         var (_, localPort) = Format.Endpoint(row.LocalEndpoint);
         Facts = new ConnectionFacts
@@ -18,6 +20,9 @@ public sealed class ConnectionItem
             RemoteAddress = address, RemotePort = port, LocalPort = localPort, Protocol = row.Protocol, Direction = row.Direction,
             Profile = row.Profile, Open = !row.Closed, SignatureStatus = row.SignatureStatus, User = row.UserSid,
             RuleNames = row.Rules is { Count: > 0 } r ? [.. r] : ImmutableArray<string>.Empty,
+            // Location is an estimate from the imported database; the details panel says so.
+            Country = location?.CountryCode, Organisation = location?.Organisation,
+            Asn = location?.Asn is { } asn ? "AS" + asn.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
         };
         Time = Format.Time(row.LastSeenUtc);
         App = Format.FileName(row.ProcessPath) + (row.PathUnverified ? " [unverified]" : "");
@@ -40,6 +45,8 @@ public sealed class ConnectionItem
 
     public ConnectionRow Row { get; }
     public ConnectionFacts Facts { get; }
+    /// <summary>Estimated location of the remote address, or null (not public, no data, or not in the database).</summary>
+    public LocationInfo? Location { get; }
     public string Time { get; }
     public string App { get; }
     public string Remote { get; }
