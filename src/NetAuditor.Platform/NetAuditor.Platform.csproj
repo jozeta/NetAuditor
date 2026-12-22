@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
     <PackageReference Include="System.Management" />
     <PackageReference Include="System.Diagnostics.EventLog" />
+    <PackageReference Include="MaxMind.Db" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="NetAuditor.Platform.Tests" />
