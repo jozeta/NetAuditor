@@ -122,12 +122,15 @@ public sealed class AddressSet : IEquatable<AddressSet>
     }
 
     /// <summary>
-    /// Any, the <c>Internet</c> keyword, or literal ranges covering at least half of the IPv4 or the
-    /// IPv6 space: for exposure, a rule open to that much of the internet is open to anyone, and a
-    /// rule must not escape the "any address" checks by spelling Any as a range.
+    /// Any, the <c>Internet</c> keyword, or literal ranges covering at least half of the IPv4 space
+    /// or half of the IPv6 global unicast range (2000::/3, where internet hosts are): for exposure,
+    /// a rule open to that much of the internet is open to anyone, and a rule must not escape the
+    /// "any address" checks by spelling Any as a range.
     /// </summary>
     public bool IsEffectivelyAny =>
-        IsAny || Keywords.Contains("Internet") || Count(V4) >= (UInt128)1 << 31 || Count(V6) >= (UInt128)1 << 127;
+        IsAny || Keywords.Contains("Internet") || Count(V4) >= (UInt128)1 << 31 || Count(V6.Intersect(GlobalUnicast)) >= (UInt128)1 << 124;
+
+    private static readonly IntervalSet GlobalUnicast = IntervalSet.Range((UInt128)0x2 << 124, ((UInt128)0x4 << 124) - 1);
 
     private static UInt128 Count(IntervalSet set) =>
         set.Ranges.Aggregate(UInt128.Zero, (n, r) => r.Hi - r.Lo == UInt128.MaxValue ? UInt128.MaxValue : n + (r.Hi - r.Lo + 1));

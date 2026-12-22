@@ -17,14 +17,6 @@ public sealed class FileFactsProvider(FileIdentityReader identities) : IFileFact
     private const FileSystemRights WriteLike = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.Delete
         | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
 
-    private static readonly HashSet<string> BroadSids = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "S-1-1-0",      // Everyone
-        "S-1-5-11",     // Authenticated Users
-        "S-1-5-32-545", // Users
-        "S-1-5-4",      // INTERACTIVE
-    };
-
     private readonly ConcurrentDictionary<string, FileFacts?> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public FileFacts? Lookup(string path)
@@ -35,19 +27,27 @@ public sealed class FileFactsProvider(FileIdentityReader identities) : IFileFact
 
     private FileFacts? Inspect(string rulePath)
     {
+        // Canonicalise first, then accept only local drive paths: nothing below touches a path by
+        // name, so no network share (NTLM coercion) or link target is contacted, even elevated.
         string expanded = Environment.ExpandEnvironmentVariables(rulePath.Trim().Trim('"'));
-        // Only plain local paths are inspected: anything else (relative, unexpanded, UNC) stays unknown.
-        if (!Path.IsPathFullyQualified(expanded) || expanded.Contains('%', StringComparison.Ordinal) || expanded.StartsWith(@"\\", StringComparison.Ordinal))
-            return null;
+        if (expanded.Contains('%', StringComparison.Ordinal)) return null;
+        string full;
+        try { full = Path.GetFullPath(expanded); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        if (!Path.IsPathFullyQualified(expanded)) return new FileFacts(null, null, FileSignature.Unknown, "Not checked: relative path.");
+        if (!FileIdentityReader.IsLocalDrivePath(full, out string? why)) return new FileFacts(null, null, FileSignature.Unknown, why);
 
         FileIdentity? identity;
-        try { identity = identities.Read(expanded); }
+        try { identity = identities.Read(full); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return new FileFacts(null, null, FileSignature.Unknown, e.Message);
         }
 
-        bool? exists = identity is not null ? true : File.Exists(expanded) ? null : false;
+        // Exists only if the file was actually opened and hashed; "not checked" (a link, an open
+        // failure) stays unknown and is not inspected further.
+        if (identity is { Sha256: null }) return new FileFacts(null, null, FileSignature.Unknown, identity.SignatureDetail);
+        bool exists = identity is not null;
         var signature = identity?.Signature switch
         {
             SignatureStatus.Valid => FileSignature.Valid,
@@ -55,47 +55,63 @@ public sealed class FileFactsProvider(FileIdentityReader identities) : IFileFact
             SignatureStatus.Invalid => FileSignature.Invalid,
             _ => FileSignature.Unknown,
         };
-        return new FileFacts(exists, UserWritable(expanded, exists == true), signature, identity?.SignatureDetail);
+        return new FileFacts(exists, UserWritable(full, exists), signature, identity?.SignatureDetail);
     }
 
     /// <summary>
-    /// True if an allow entry gives a broad group or a user account write-like rights on the file or
-    /// its folder. Deny entries are not subtracted, so this can over-report; it never under-reports
-    /// what the allow entries grant. Null if the security descriptors could not be read.
+    /// True if an allow entry gives a non-administrative account write-like rights on the file or
+    /// its folder. ACLs are read through link-free handles. Deny entries are not subtracted, so this
+    /// can over-report; it never under-reports what the allow entries grant. Null if not readable.
     /// </summary>
-    internal static bool? UserWritable(string path, bool fileExists)
+    internal bool? UserWritable(string fullPath, bool fileExists)
     {
-        try
+        if (fileExists)
         {
-            if (fileExists && Grants(new FileInfo(path).GetAccessControl(AccessControlSections.Access))) return true;
-            string? folder = Path.GetDirectoryName(path);
-            if (folder is null || !Directory.Exists(folder)) return null;
-            return Grants(new DirectoryInfo(folder).GetAccessControl(AccessControlSections.Access));
+            var fileAcl = identities.ReadDacl(fullPath, directory: false, out _);
+            if (fileAcl is null) return null;
+            if (Grants(fileAcl)) return true;
         }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException)
-        {
-            return null;
-        }
+        string? folder = Path.GetDirectoryName(fullPath);
+        if (folder is null) return null;
+        var folderAcl = identities.ReadDacl(folder, directory: true, out _);
+        return folderAcl is null ? null : Grants(folderAcl);
     }
 
-    private static bool Grants(FileSystemSecurity security)
+    private static bool Grants(RawAcl acl)
     {
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+        foreach (var ace in acl)
         {
-            if (rule.AccessControlType != AccessControlType.Allow || rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)) continue;
-            if ((rule.FileSystemRights & WriteLike) == 0) continue;
-            if (IsNonAdministrative((SecurityIdentifier)rule.IdentityReference)) return true;
+            if (ace is not CommonAce { AceQualifier: AceQualifier.AccessAllowed } allow) continue;
+            if (allow.AceFlags.HasFlag(AceFlags.InheritOnly)) continue;
+            if (((FileSystemRights)allow.AccessMask & WriteLike) == 0) continue;
+            if (IsNonAdministrative(allow.SecurityIdentifier)) return true;
         }
         return false;
     }
 
-    /// <summary>Broad groups, and local or domain accounts other than the built-in administrator groups.</summary>
+    /// <summary>
+    /// Every account except the known privileged ones. An allow-list of privileged SIDs fails
+    /// safe: unfamiliar accounts (for example Entra ID users, S-1-12-1-…) count as non-administrative.
+    /// </summary>
     internal static bool IsNonAdministrative(SecurityIdentifier sid)
     {
+        ArgumentNullException.ThrowIfNull(sid);
         string value = sid.Value;
-        if (BroadSids.Contains(value)) return true;
-        if (!value.StartsWith("S-1-5-21-", StringComparison.Ordinal)) return false; // SYSTEM, Administrators, TrustedInstaller, …
-        string rid = value[(value.LastIndexOf('-') + 1)..];
-        return rid is not ("500" or "512" or "518" or "519"); // Administrator, Domain/Schema/Enterprise Admins
+        if (PrivilegedSids.Contains(value)) return false;
+        if (value.StartsWith("S-1-5-80-", StringComparison.Ordinal)) return false; // service SIDs, incl. TrustedInstaller
+        if (value.StartsWith("S-1-5-21-", StringComparison.Ordinal))
+        {
+            string rid = value[(value.LastIndexOf('-') + 1)..];
+            if (rid is "500" or "512" or "518" or "519") return false; // Administrator, Domain/Schema/Enterprise Admins
+        }
+        return true;
     }
+
+    private static readonly HashSet<string> PrivilegedSids = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "S-1-5-18",     // SYSTEM
+        "S-1-5-32-544", // Administrators
+        "S-1-3-0",      // CREATOR OWNER (placeholder; only meaningful when inherited)
+        "S-1-3-1",      // CREATOR GROUP
+    };
 }

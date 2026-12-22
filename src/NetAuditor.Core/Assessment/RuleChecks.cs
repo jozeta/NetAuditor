@@ -139,6 +139,7 @@ public sealed class ProgramPathChecks : ICheck
             .Select(r => (Rule: r, Path: ProgramPaths.Normalize(r.Program, context.Environment)))
             .Where(x => x.Path is not null and not "SYSTEM")
             .GroupBy(x => x.Path!, StringComparer.Ordinal);
+        var unverified = new List<(string Program, string? Why, int Rules)>();
 
         foreach (var group in byFile)
         {
@@ -146,6 +147,7 @@ public sealed class ProgramPathChecks : ICheck
             var rules = group.Select(x => x.Rule).ToList();
             string program = rules[0].Program!;
             var facts = context.Files?.Lookup(program);
+            if (context.Files is not null && facts?.Exists is null) unverified.Add((program, facts?.SignatureDetail, rules.Count));
             ImmutableArray<string> ruleIds = [.. rules.Select(r => r.Id)];
             string fix(string local) => rules.All(r => r.Origin.IsLocal()) ? local : RuleText.Fix(rules.First(r => !r.Origin.IsLocal()), local);
             ImmutableArray<string> evidence(string fact) =>
@@ -201,6 +203,18 @@ public sealed class ProgramPathChecks : ICheck
                     Remediation = fix("After each update, check that the rules still match, or use the application's stable launcher path if it has one."),
                 };
         }
+
+        if (unverified.Count > 0)
+            yield return new Finding
+            {
+                CheckId = "RUL-04", Title = "Some program files could not be checked", Severity = Severity.Informational, Confidence = Confidence.Unknown,
+                Evidence = [$"{CheckText.N(unverified.Count)} program file(s) named by allow rules could not be checked for existence, signature or write access:",
+                    .. unverified.Take(10).Select(u => $"{u.Program}: {u.Why ?? "not checked"} ({CheckText.N(u.Rules)} rule(s))"),
+                    .. unverified.Count > 10 ? [$"… and {CheckText.N(unverified.Count - 10)} more."] : Array.Empty<string>()],
+                Impact = "Missing, unsigned or user-writable programs among them are not reported.",
+                RootCause = "Paths on network or non-local drives, paths through links, relative or unexpanded paths, and files that could not be opened are never opened by NetAuditor.",
+                Remediation = "Check these paths yourself, or narrow the rules that name them.",
+            };
     }
 }
 /// <summary>RUL-06: script hosts and other living-off-the-land binaries allowed broadly.</summary>

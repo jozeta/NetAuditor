@@ -111,3 +111,24 @@ public class AddressSetTests
             Assert.False(AddressSet.Parse([keyword]).IsAny);
     }
 }
+
+public class EffectivelyAnyTests
+{
+    [Theory]
+    [InlineData(true, "Any")]
+    [InlineData(true, "Internet")]
+    [InlineData(true, "0.0.0.0-255.255.255.255")]
+    [InlineData(true, "2000::/3")]
+    [InlineData(true, "2000::/4", "3000::/4")]
+    [InlineData(true, "2000::/4", "3000::/5")]
+    [InlineData(false, "2000::/5")]
+    [InlineData(false, "10.0.0.0/8")]
+    [InlineData(false, "fc00::/7")]
+    public void Addresses(bool expected, params string[] values) => Assert.Equal(expected, AddressSet.Parse(values).IsEffectivelyAny);
+
+    [Theory]
+    [InlineData(true, "1-65535")]
+    [InlineData(true, "1024-65535", "1-1000")]
+    [InlineData(false, "1-1024")]
+    public void Ports(bool expected, params string[] values) => Assert.Equal(expected, PortSet.Parse(values).IsEffectivelyAny);
+}

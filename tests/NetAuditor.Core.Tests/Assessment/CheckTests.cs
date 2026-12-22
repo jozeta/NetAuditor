@@ -175,6 +175,7 @@ public class CheckTests
         };
         var facts = new Facts(new()
         {
+            [@"C:\Users\ann\AppData\Local\App\app.exe"] = new FileFacts(true, null, FileSignature.Valid, null),
             [@"C:\Program Files\Gone\gone.exe"] = new FileFacts(false, false, FileSignature.Unknown, null),
             [@"C:\Program Files\U\u.exe"] = new FileFacts(true, false, FileSignature.NotSigned, null),
             [@"C:\Program Files\Tool\1.2.3\tool.exe"] = new FileFacts(true, false, FileSignature.Valid, null),
@@ -310,5 +311,14 @@ public class CheckTests
         var facts = new Facts(new() { [game] = new FileFacts(true, true, FileSignature.Valid, null) });
         var f = Assert.Single(Run(new ProgramPathChecks(), Snapshot([Rule("tcp", program: game), Rule("udp", program: game, protocol: "UDP")]), facts));
         Assert.Equal(["tcp", "udp"], f.RuleIds);
+    }
+
+    [Fact]
+    public void Unverifiable_program_files_are_reported_as_unknown()
+    {
+        var facts = new Facts(new() { [@"\\server\share\app.exe"] = new FileFacts(null, null, FileSignature.Unknown, "Not checked: network or device path.") });
+        var f = Assert.Single(Run(new ProgramPathChecks(), Snapshot([Rule("unc", program: @"\\server\share\app.exe")]), facts));
+        Assert.Equal((Confidence.Unknown, Severity.Informational), (f.Confidence, f.Severity));
+        Assert.Contains(f.Evidence, e => e.Contains("network", StringComparison.Ordinal));
     }
 }

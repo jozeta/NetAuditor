@@ -98,7 +98,48 @@ public sealed unsafe class FileIdentityReader
         return new FileIdentity(full, size, lastWrite, sha, r.Version, r.Product, r.Status, r.Kind, r.Publisher, r.Detail, confirmed);
     }
 
-    private static int Open(string ntPath, uint share, out SafeFileHandle handle)
+    /// <summary>
+    /// Reads the access control list of a file or folder through a handle opened like
+    /// <see cref="Read"/>: local drives only, no link (reparse point) anywhere in the path. Never
+    /// touches the path by name, so no network share or link target is ever contacted.
+    /// </summary>
+    /// <returns>The DACL; null with <paramref name="notFound"/> true if the object does not exist; null otherwise if it was not checked.</returns>
+    public System.Security.AccessControl.RawAcl? ReadDacl(string path, bool directory, out bool notFound)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        notFound = false;
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        if (!IsLocalDrivePath(full, out _)) return null;
+        string? device = _devices.DeviceForDrive(full[..2]);
+        if (device is null) return null;
+
+        string ntPath = device + full[2..].TrimEnd('\\');
+        int status = Open(ntPath, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, out var handle,
+            READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE, directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
+        using (handle)
+        {
+            if (status is STATUS_OBJECT_NAME_NOT_FOUND or STATUS_OBJECT_PATH_NOT_FOUND or STATUS_NO_SUCH_FILE) { notFound = true; return null; }
+            if (status != 0) return null;
+
+            void* descriptor = null;
+            void* dacl = null;
+            if (GetSecurityInfo(handle.DangerousGetHandle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null, null, &dacl, null, &descriptor) != 0)
+                return null;
+            try
+            {
+                var bytes = new ReadOnlySpan<byte>(descriptor, (int)GetSecurityDescriptorLength(descriptor)).ToArray();
+                return new System.Security.AccessControl.RawSecurityDescriptor(bytes, 0).DiscretionaryAcl;
+            }
+            finally { LocalFree((nint)descriptor); }
+        }
+    }
+
+    private static int Open(string ntPath, uint share, out SafeFileHandle handle) =>
+        Open(ntPath, share, out handle, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_NON_DIRECTORY_FILE);
+
+    private static int Open(string ntPath, uint share, out SafeFileHandle handle, uint access, uint kind)
     {
         fixed (char* name = ntPath)
         {
@@ -108,8 +149,8 @@ public sealed unsafe class FileIdentityReader
                 Length = sizeof(OBJECT_ATTRIBUTES), ObjectName = &unicode, Attributes = OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
             };
             IO_STATUS_BLOCK io;
-            int status = NtCreateFile(out nint raw, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, &attributes, &io, null, 0,
-                share, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, null, 0);
+            int status = NtCreateFile(out nint raw, access, &attributes, &io, null, 0,
+                share, FILE_OPEN, kind | FILE_SYNCHRONOUS_IO_NONALERT, null, 0);
             handle = new SafeFileHandle(status == 0 ? raw : 0, ownsHandle: true);
             return status;
         }

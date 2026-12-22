@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using NetAuditor.Platform.Identity;
 using NetAuditor.Core.Assessment;
 using NetAuditor.Core.Firewall;
 using NetAuditor.Platform.Firewall;
@@ -65,7 +66,66 @@ public class FirewallReaderTests
     [Fact]
     public void Profile_folder_is_user_writable_and_system32_is_not()
     {
-        Assert.True(FileFactsProvider.UserWritable(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "x.exe"), fileExists: false));
-        Assert.False(FileFactsProvider.UserWritable(Path.Combine(Environment.SystemDirectory, "svchost.exe"), fileExists: true));
+        var provider = new FileFactsProvider(new FileIdentityReader());
+        Assert.True(provider.UserWritable(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "x.exe"), fileExists: false));
+        Assert.False(provider.UserWritable(Path.Combine(Environment.SystemDirectory, "svchost.exe"), fileExists: true));
+        var system32 = provider.Lookup(@"%SystemRoot%\System32\svchost.exe")!;
+        Assert.Equal((true, false, FileSignature.Valid), (system32.Exists, system32.UserWritable, system32.Signature));
     }
+
+    [Theory]
+    [InlineData(@"\\localhost\c$\Windows\notepad.exe")]
+    [InlineData(@"//localhost/c$/Windows/notepad.exe")]
+    [InlineData(@"\\?\UNC\localhost\c$\x.exe")]
+    [InlineData(@"relative\x.exe")]
+    public void Network_and_relative_paths_are_unknown_and_never_opened(string path)
+    {
+        var facts = new FileFactsProvider(new FileIdentityReader()).Lookup(path)!;
+        Assert.Equal((null as bool?, null as bool?, FileSignature.Unknown), (facts.Exists, facts.UserWritable, facts.Signature));
+    }
+
+    [Fact]
+    public void Missing_file_is_reported_missing_and_its_folder_is_still_checked()
+    {
+        var facts = new FileFactsProvider(new FileIdentityReader()).Lookup(Path.Combine(Environment.SystemDirectory, "no-such-file-" + Guid.NewGuid().ToString("N") + ".exe"))!;
+        Assert.Equal((false, false), (facts.Exists, facts.UserWritable));
+    }
+
+    [Fact]
+    public void Path_through_a_junction_gives_unknown_facts()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "na-fjunction-" + Guid.NewGuid().ToString("N"));
+        string target = Path.Combine(root, "target"), link = Path.Combine(root, "link");
+        Directory.CreateDirectory(target);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(target, "x.exe"));
+        try
+        {
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/c mklink /J \"{link}\" \"{target}\"")
+            { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory, RedirectStandardOutput = true };
+            using (var p = Process.Start(psi)!) p.WaitForExit();
+            var reader = new FileIdentityReader();
+            var facts = new FileFactsProvider(reader).Lookup(Path.Combine(link, "x.exe"))!;
+            Assert.Equal((null as bool?, null as bool?), (facts.Exists, facts.UserWritable));
+            Assert.Null(reader.ReadDacl(link, directory: true, out bool notFound));
+            Assert.False(notFound);
+            Assert.NotNull(reader.ReadDacl(target, directory: true, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("S-1-5-18", false)]
+    [InlineData("S-1-5-32-544", false)]
+    [InlineData("S-1-5-80-956008885-3425870976-2464297811-1438701282-1218010025", false)] // TrustedInstaller
+    [InlineData("S-1-5-21-1-2-3-500", false)]
+    [InlineData("S-1-5-21-1-2-3-1001", true)]
+    [InlineData("S-1-12-1-111-222-333-444", true)] // Entra ID user
+    [InlineData("S-1-5-11", true)]
+    [InlineData("S-1-5-32-545", true)]
+    public void Only_known_privileged_accounts_are_administrative(string sid, bool nonAdmin) =>
+        Assert.Equal(nonAdmin, FileFactsProvider.IsNonAdministrative(new System.Security.Principal.SecurityIdentifier(sid)));
 }

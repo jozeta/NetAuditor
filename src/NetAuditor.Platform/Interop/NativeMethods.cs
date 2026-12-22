@@ -270,7 +270,7 @@ internal static unsafe partial class NativeMethods
     public const uint OBJ_CASE_INSENSITIVE = 0x40, OBJ_DONT_REPARSE = 0x1000;
     public const uint FILE_READ_DATA = 0x1, FILE_READ_ATTRIBUTES = 0x80, SYNCHRONIZE = 0x100000, READ_CONTROL = 0x20000;
     public const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
-    public const uint FILE_OPEN = 1, FILE_NON_DIRECTORY_FILE = 0x40, FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+    public const uint FILE_OPEN = 1, FILE_NON_DIRECTORY_FILE = 0x40, FILE_DIRECTORY_FILE = 0x1, FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
     public const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034), STATUS_OBJECT_PATH_NOT_FOUND = unchecked((int)0xC000003A),
         STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043), STATUS_REPARSE_POINT_ENCOUNTERED = unchecked((int)0xC000050B),
         STATUS_FILE_IS_A_DIRECTORY = unchecked((int)0xC00000BA), STATUS_NO_SUCH_FILE = unchecked((int)0xC000000F);
@@ -291,4 +291,18 @@ internal static unsafe partial class NativeMethods
     [LibraryImport("ntdll.dll")]
     public static partial int NtCreateFile(out nint fileHandle, uint desiredAccess, OBJECT_ATTRIBUTES* objectAttributes, IO_STATUS_BLOCK* ioStatus,
         long* allocationSize, uint fileAttributes, uint shareAccess, uint createDisposition, uint createOptions, void* eaBuffer, uint eaLength);
+
+    // ---- advapi32: read a security descriptor through an open handle -----------------------------
+
+    public const int SE_FILE_OBJECT = 1;
+    public const uint DACL_SECURITY_INFORMATION = 0x4;
+
+    [LibraryImport("advapi32.dll")]
+    public static partial uint GetSecurityInfo(nint handle, int objectType, uint securityInfo, void** owner, void** group, void** dacl, void** sacl, void** securityDescriptor);
+
+    [LibraryImport("advapi32.dll")]
+    public static partial uint GetSecurityDescriptorLength(void* securityDescriptor);
+
+    [LibraryImport("kernel32.dll")]
+    public static partial nint LocalFree(nint memory);
 }
