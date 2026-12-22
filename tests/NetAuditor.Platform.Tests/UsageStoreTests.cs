@@ -150,7 +150,23 @@ public sealed class UsageStoreTests : IDisposable
         var limited = q.NewSince(T0.AddDays(-3), 1); // two addresses are new since then; only one fits
         Assert.True(limited.Truncated);
         Assert.Single(limited.Destinations);
-        Assert.True(HistoryQueries.NewSinceCharacterBudget * 2 < NetAuditor.Core.Pipe.PipeFraming.MaxResponseBytes); // UTF-16 worst case fits
+        Assert.True(HistoryQueries.NewSinceMaxCharacters * 3 < NetAuditor.Core.Pipe.PipeFraming.MaxResponseBytes); // worst case, 3 UTF-8 bytes per character, fits
+    }
+
+    [Fact]
+    public void A_forged_long_hostname_never_hides_its_address()
+    {
+        var p = new ProcessKey(12, T0.AddHours(-1));
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            long id = store.UpsertProcess(new ProcessRecord { Key = p, ImagePath = @"C:\x\y.exe" }, "", T0);
+            var flow = new FlowSnapshot(1, p, new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.10"), 50000, IPAddress.Parse("203.0.113.99"), 443),
+                FlowDirection.Outbound, DirectionBasis.ObservedHandshake, T0, T0, 1, 1, false, false);
+            store.WriteBatch([new FlowRow(flow, id, @"C:\x\y.exe", "", new string('a', 10_000) + ".example", NetAuditor.Core.Dns.HostnameSource.ObservedDnsSameProcess)], [], []);
+        }
+        var d = Assert.Single(new HistoryQueries(Db).NewSince(T0.AddDays(-1), 10).Destinations);
+        Assert.StartsWith("203.0.113.99 (", d.Name, StringComparison.Ordinal);
+        Assert.True(d.Name.Length <= "203.0.113.99 ()".Length + HistoryQueries.MaxHostnameLabel);
     }
 
     [Fact]

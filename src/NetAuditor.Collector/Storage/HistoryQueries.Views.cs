@@ -20,38 +20,64 @@ public sealed partial class HistoryQueries
             GROUP BY lower(COALESCE(p.path, '')), (p.path IS NULL OR p.path_unverified = 1)
             HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
             """, after, limit + 1);
-        // By address: a hostname from DNS events can be forged, so it only labels the address.
-        var hosts = Read(c, """
-            SELECT f.remote_addr || COALESCE(' (' || (SELECT h.hostname FROM flow h WHERE h.remote_addr = f.remote_addr AND h.hostname IS NOT NULL
-                                                      ORDER BY h.last_seen_ms DESC LIMIT 1) || ')', ''),
-                   MIN(f.first_seen_ms), COUNT(*), 0
-            FROM flow f
-            WHERE f.remote_addr NOT LIKE '127.%' AND f.remote_addr <> '::1'
-            GROUP BY f.remote_addr HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
-            """, after, limit + 1);
-        // One extra row was read to tell whether the lists are complete. Names (paths can be long) are
-        // also held to a character budget so the answer stays well under the pipe's 4 MiB limit.
+        // By address: a hostname from DNS events can be forged, so it only labels the address (and the
+        // label is read separately, so it can never push an address out of the answer).
+        var hosts = new List<(string Address, string? Label, DateTime First, long Flows)>();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT f.remote_addr,
+                       substr((SELECT h.hostname FROM flow h WHERE h.remote_addr = f.remote_addr AND h.hostname IS NOT NULL
+                               ORDER BY h.last_seen_ms DESC LIMIT 1), 1, $labelMax),
+                       MIN(f.first_seen_ms), COUNT(*)
+                FROM flow f
+                WHERE f.remote_addr NOT LIKE '127.%' AND f.remote_addr <> '::1'
+                GROUP BY f.remote_addr HAVING MIN(f.first_seen_ms) > $after ORDER BY 3 DESC LIMIT $limit;
+                """;
+            cmd.Parameters.AddWithValue("$after", after);
+            cmd.Parameters.AddWithValue("$limit", limit + 1);
+            cmd.Parameters.AddWithValue("$labelMax", MaxHostnameLabel);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) hosts.Add((r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), HistoryStore.FromMs(r.GetInt64(2)), r.GetInt64(3)));
+        }
+
+        // One extra row was read to tell whether the lists are complete.
         bool truncated = apps.Count > limit || hosts.Count > limit;
-        int budget = NewSinceCharacterBudget;
-        var keptHosts = Within(hosts.Take(limit), ref budget, ref truncated); // addresses first: the highlights use them
-        var keptApps = Within(apps.Take(limit), ref budget, ref truncated);
+
+        // Every address is kept (an address is at most 45 characters); labels are added while their
+        // own budget lasts. Programs have a separate budget; an overlong path is shortened, not a stop.
+        int labelBudget = LabelCharacterBudget;
+        var keptHosts = new List<NewItem>();
+        foreach (var h in hosts.Take(limit))
+        {
+            string name = h.Address;
+            if (h.Label is { } label)
+            {
+                if (label.Length <= labelBudget) { name += $" ({label})"; labelBudget -= label.Length; }
+                else truncated = true;
+            }
+            keptHosts.Add(new NewItem(name, h.First, h.Flows));
+        }
+        int appBudget = ProgramCharacterBudget;
+        var keptApps = new List<NewItem>();
+        foreach (var a in apps.Take(limit))
+        {
+            var item = a.Name.Length > MaxProgramName ? a with { Name = "…" + a.Name[^(MaxProgramName - 1)..] } : a;
+            if (item.Name.Length > appBudget) { truncated = true; break; }
+            appBudget -= item.Name.Length;
+            keptApps.Add(item);
+        }
         return new NewSinceInfo(afterUtc, keptApps, keptHosts, truncated);
     }
 
-    /// <summary>Characters of names allowed in one new-since answer (about 1 MiB of UTF-16, under 2 MiB as JSON).</summary>
-    public const int NewSinceCharacterBudget = 512 * 1024;
+    /// <summary>DNS names are at most 253 characters; a longer "hostname" is cut to that.</summary>
+    public const int MaxHostnameLabel = 253;
+    public const int MaxProgramName = 1024;
+    public const int LabelCharacterBudget = 256 * 1024;
+    public const int ProgramCharacterBudget = 256 * 1024;
 
-    private static List<NewItem> Within(IEnumerable<NewItem> items, ref int budget, ref bool truncated)
-    {
-        var kept = new List<NewItem>();
-        foreach (var item in items)
-        {
-            if (item.Name.Length > budget) { truncated = true; break; }
-            budget -= item.Name.Length;
-            kept.Add(item);
-        }
-        return kept;
-    }
+    /// <summary>Worst case in characters: all addresses (5,001 × 45 plus framing) + labels + programs.</summary>
+    public const int NewSinceMaxCharacters = 5001 * 64 + LabelCharacterBudget + ProgramCharacterBudget;
 
     private static List<NewItem> Read(Microsoft.Data.Sqlite.SqliteConnection c, string sql, long after, int limit)
     {
