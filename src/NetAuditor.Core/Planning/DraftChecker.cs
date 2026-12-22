@@ -6,7 +6,8 @@ namespace NetAuditor.Core.Planning;
 /// <summary>One observed connection, as the history preview needs it.</summary>
 public sealed record HistoryFlow(
     string? Program, string? Service, RuleDirection Direction, int Protocol, IPAddress? RemoteAddress, int? RemotePort, int? LocalPort,
-    FirewallProfiles Profile, string? PackageSid = null, long Count = 1, bool PathUnverified = false);
+    FirewallProfiles Profile, string? PackageSid = null, long Count = 1, bool PathUnverified = false,
+    string? Hostname = null, DateTime? FirstSeenUtc = null, DateTime? LastSeenUtc = null);
 
 public enum DraftRelationKind
 {
