@@ -26,6 +26,18 @@ public sealed unsafe class DevicePathConverter
         return converted ?? path; // keep the device path rather than inventing a drive letter
     }
 
+    /// <summary>NT device path for a drive ("C:" → \Device\HarddiskVolume3), or null.</summary>
+    public string? DeviceForDrive(string drive)
+    {
+        foreach (var (device, letter) in _deviceToDrive)
+            if (string.Equals(letter, drive, StringComparison.OrdinalIgnoreCase)) return device;
+        _deviceToDrive = Load();
+        _loadedUtc = DateTime.UtcNow;
+        foreach (var (device, letter) in _deviceToDrive)
+            if (string.Equals(letter, drive, StringComparison.OrdinalIgnoreCase)) return device;
+        return null;
+    }
+
     private string? TryConvert(string path)
     {
         foreach (var (device, drive) in _deviceToDrive)

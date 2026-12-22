@@ -69,6 +69,25 @@ public static unsafe class ProcessInspector
         finally { CloseHandle(h); }
     }
 
+    /// <summary>
+    /// Image path of the process <paramref name="pid"/>, but only if it is the instance that started
+    /// at <paramref name="createTimeUtc"/> (PIDs are reused). The kernel tracks renames of the image,
+    /// so this is the file the process really runs. Null if the process has exited or differs.
+    /// </summary>
+    public static string? ImagePathIfSameInstance(int pid, DateTime createTimeUtc, TimeSpan tolerance)
+    {
+        nint h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == 0) return null;
+        try
+        {
+            if (!GetProcessTimes(h, out long creation, out long exit, out _, out _)) return null;
+            if (exit != 0) return null; // exited: its image is no longer pinned by the kernel
+            if ((DateTime.FromFileTimeUtc(creation) - createTimeUtc).Duration() > tolerance) return null;
+            return ImagePath(h);
+        }
+        finally { CloseHandle(h); }
+    }
+
     /// <summary>Full Win32 path of the running image of the process behind <paramref name="pid"/>.</summary>
     public static string? ImagePath(int pid)
     {

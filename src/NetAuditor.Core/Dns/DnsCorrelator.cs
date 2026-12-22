@@ -52,6 +52,8 @@ public sealed class DnsCorrelator
     public const int MaxNamesPerAddress = 32;
     public const int MaxAddressesPerAnswer = 64;
     public const int MaxNameLength = 255;
+    /// <summary>Self-reported answers (not from the system resolver) per address; they never displace resolver answers.</summary>
+    public const int MaxUntrustedNamesPerAddress = 8;
 
     /// <param name="window">How long an answer may be used for correlation. Applications can cache
     /// beyond the DNS TTL, so the default is generous; ambiguity is reported rather than hidden.</param>
@@ -74,9 +76,19 @@ public sealed class DnsCorrelator
                 if (!_byAddress.TryGetValue(address, out var list)) _byAddress[address] = list = new List<Entry>(2);
                 int existing = list.FindIndex(e => e.Name == name && e.Pid == observation.ClientPid && e.Trusted == observation.FromSystemResolver);
                 if (existing >= 0) { list[existing] = list[existing] with { TimeUtc = observation.TimestampUtc }; continue; }
-                if (list.Count >= MaxNamesPerAddress)
+                bool trusted = observation.FromSystemResolver;
+                if (!trusted && list.Count(e => !e.Trusted) >= MaxUntrustedNamesPerAddress)
                 {
-                    list.RemoveAt(OldestIndex(list));
+                    list.RemoveAt(OldestIndex(list, untrustedOnly: true));
+                    _entryCount--;
+                }
+                else if (list.Count >= MaxNamesPerAddress)
+                {
+                    // Make room by dropping a self-reported answer first; a self-reported answer
+                    // never evicts one from the system resolver.
+                    int victim = list.Exists(e => !e.Trusted) ? OldestIndex(list, untrustedOnly: true) : trusted ? OldestIndex(list, untrustedOnly: false) : -1;
+                    if (victim < 0) continue;
+                    list.RemoveAt(victim);
                     _entryCount--;
                 }
                 list.Add(new Entry(name, observation.ClientPid, observation.TimestampUtc, observation.FromSystemResolver));
@@ -125,7 +137,8 @@ public sealed class DnsCorrelator
         int target = _maxEntries * 9 / 10;
         if (_entryCount <= target) return;
         var oldest = _byAddress.SelectMany(kv => kv.Value.Select(e => (kv.Key, e)))
-                               .OrderBy(x => x.e.TimeUtc).Take(_entryCount - target).ToList();
+                               .OrderBy(x => x.e.Trusted).ThenBy(x => x.e.TimeUtc) // self-reported answers go first
+                               .Take(_entryCount - target).ToList();
         foreach (var (address, entry) in oldest)
         {
             var list = _byAddress[address];
@@ -137,10 +150,14 @@ public sealed class DnsCorrelator
 
     public int EntryCount { get { lock (_lock) return _entryCount; } }
 
-    private static int OldestIndex(List<Entry> list)
+    private static int OldestIndex(List<Entry> list, bool untrustedOnly)
     {
-        int oldest = 0;
-        for (int i = 1; i < list.Count; i++) if (list[i].TimeUtc < list[oldest].TimeUtc) oldest = i;
+        int oldest = -1;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (untrustedOnly && list[i].Trusted) continue;
+            if (oldest < 0 || list[i].TimeUtc < list[oldest].TimeUtc) oldest = i;
+        }
         return oldest;
     }
 

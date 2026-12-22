@@ -68,7 +68,10 @@ public sealed record ProcessRow(
     string? FileVersion,
     string? SignatureStatus,
     string? Publisher,
-    DateTime FirstSeenUtc);
+    DateTime FirstSeenUtc,
+    // True: the kernel confirmed the process ran exactly the hashed file. False or null: the
+    // identity is of the file found at that path, not proven to be what ran (e.g. the process had exited).
+    bool? ImageConfirmed = null);
 
 /// <summary>Health of one data source, as shown on the Coverage page.</summary>
 public sealed record SourceHealthRow(string Source, string State, DateTime? LastEventUtc, long Events, long EventsLost, long Errors, string? Detail);

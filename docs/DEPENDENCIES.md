@@ -1,0 +1,22 @@
+# Dependencies
+
+Each dependency is checked for its licence, maintenance status and known vulnerabilities before it is added.
+Versions are pinned centrally in `Directory.Packages.props`.
+Last check: 2026-12-22. `dotnet list package --vulnerable --include-transitive` reported no vulnerable packages in any project.
+
+| Package | Version | Used by | Why | Licence | Maintenance |
+|---|---|---|---|---|---|
+| Microsoft.Diagnostics.Tracing.TraceEvent | 4.0.2 | Platform (Collector) | Real-time ETW sessions and manifest decoding: Kernel-Network, DNS-Client, Kernel-Process | MIT | Microsoft (PerfView), active |
+| Microsoft.Data.Sqlite | 11.0.1 | Collector | History database | MIT | Microsoft (.NET), active |
+| SQLite (native library) | 3.55.0 | Collector | Native SQLite engine. Pinned because the default resolution (3.53.4) lacks CVE fixes from 3.54.0. A test asserts version ≥ 3.54.0. | Public domain | sqlite.org, active |
+| Microsoft.Extensions.Hosting.WindowsServices | 11.0.1 | Collector | Run as a Windows service, plus Event Log logging | MIT | Microsoft (.NET), active |
+| xunit.v3 | 4.0.4 | tests only | Test framework on Microsoft.Testing.Platform | Apache-2.0 | active |
+
+## Deliberately not used
+
+- **System.CommandLine**: the CLI parses its few options by hand, which avoids a preview-quality dependency.
+- **Windows Firewall COM / NetSecurity modules**: not referenced by the Collector, Core or CLI. `ArchitectureTests` fails the build if firewall-, WFP- or audit-changing calls appear outside `NetAuditor.RuleHelper`.
+
+## Spikes
+
+`spikes/` has its own `Directory.Packages.props`. Its packages are throwaway Phase 0 probes and are not shipped.

@@ -204,6 +204,17 @@ public class DnsCorrelatorTests
     }
 
     [Fact]
+    public void Self_reported_flood_cannot_evict_resolver_answers()
+    {
+        var dns = new DnsCorrelator(maxEntries: 100);
+        dns.Record(new DnsObservation(T0, 200, "real.example", [Ip]));
+        for (int i = 0; i < 1000; i++)
+            dns.Record(new DnsObservation(T0.AddSeconds(i), 666, $"fake{i}.example", [Ip, new IPAddress(BitConverter.GetBytes(i + 7))], FromSystemResolver: false));
+        Assert.Equal("real.example", dns.Lookup(Ip, 100, T0.AddMinutes(30)).Display);
+        Assert.True(dns.EntryCount <= 100);
+    }
+
+    [Fact]
     public void Same_process_answer_is_preferred()
     {
         var dns = new DnsCorrelator();

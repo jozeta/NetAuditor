@@ -181,6 +181,7 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
         "Full URLs are not visible: HTTPS encrypts the path.",
         "UDP is connectionless: datagrams are grouped into flows that end after the UDP idle timeout (default 120 s).",
         "Loopback (127.0.0.1, ::1) TCP connections are local IPC and are not recorded from socket snapshots.",
+        "A program already running on this computer can write fake events under the network and process providers that are read here. DNS answers it reports never label other programs, and a file's signature counts as confirmed only when the kernel reports that file as the running image; network events cannot yet be told apart from real ones.",
     ];
 
     private static DateTime Since(Dictionary<string, string> args, TimeSpan fallback)

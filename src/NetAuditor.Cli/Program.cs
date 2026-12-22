@@ -71,8 +71,10 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
             Table.Print(data.Deserialize<List<ProcessRow>>(PipeJson.Options)!.Select(p => new[]
             {
                 p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path ?? "?", p.Services ?? "",
-                p.SignatureStatus ?? "pending", p.Publisher ?? "", p.FileVersion ?? "", p.Sha256 is null ? "" : p.Sha256[..12] + "…",
-            }), "PID", "STARTED", "PATH", "SERVICES", "SIGNATURE", "PUBLISHER", "VERSION", "SHA-256");
+                p.SignatureStatus ?? "pending", p.Publisher ?? "", p.FileVersion ?? "", p.Sha256 is not { Length: >= 12 } ? "" : p.Sha256[..12] + "…",
+                p.SignatureStatus is null ? "" : p.ImageConfirmed == true ? "running image" : "path only",
+            }), "PID", "STARTED", "PATH", "SERVICES", "SIGNATURE", "PUBLISHER", "VERSION", "SHA-256", "MATCHED BY");
+            Console.WriteLine("Matched by: running image = the kernel confirmed the process ran this file; path only = the file now at that path (not proven).");
             break;
         case PipeVerbs.Coverage:
             var cov = data.Deserialize<CoverageInfo>(PipeJson.Options)!;

@@ -10,6 +10,9 @@ public sealed class CollectorOptions
     /// <summary>Apply the SYSTEM+Administrators ACL to the database directory. Only development tests disable it.</summary>
     public bool SecureDataDirectory { get; set; } = true;
 
+    /// <summary>Set at startup when the configured data directory could not be used as is. Logged and shown on Coverage.</summary>
+    public string? DataDirectoryWarning { get; set; }
+
     /// <summary>
     /// SID of the (non-elevated) user allowed to query the pipe, normally the user who installed the
     /// app. Empty in console mode means the current user; empty in service mode means administrators only.

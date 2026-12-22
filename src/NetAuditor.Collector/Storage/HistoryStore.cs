@@ -80,6 +80,42 @@ public sealed class HistoryStore : IDisposable
         return movedTo;
     }
 
+    /// <summary>
+    /// Returns the database path to use, with its directory secured. If the configured directory is
+    /// untrusted and cannot even be moved aside (a standard user can hold it open to stop the
+    /// collector), a sibling directory with an unpredictable name is used instead: an existing
+    /// trusted one is reused so history survives restarts, otherwise a new one is created.
+    /// <paramref name="warning"/> explains any deviation from the configured path.
+    /// </summary>
+    public static string ResolveSecureDatabasePath(string databasePath, out string? warning)
+    {
+        string dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(databasePath))!;
+        string file = System.IO.Path.GetFileName(databasePath);
+        warning = null;
+        try
+        {
+            if (EnsureSecureDirectory(dir) is { } moved)
+                warning = $"The data directory {dir} did not have the expected owner and ACL (another user may have created it). It was moved to {moved} and not used.";
+            return databasePath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            string parent = System.IO.Path.GetDirectoryName(dir)!, name = System.IO.Path.GetFileName(dir);
+            string? fallback = Directory.EnumerateDirectories(parent, name + ".fallback-*")
+                .FirstOrDefault(d => IsTrusted(new DirectoryInfo(d)));
+            if (fallback is null)
+            {
+                fallback = System.IO.Path.Combine(parent, $"{name}.fallback-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8))}");
+                var info = new DirectoryInfo(fallback);
+                info.Create(SecureAcl());
+                info.Refresh();
+                if (!IsTrusted(info)) throw new IOException($"Could not create a trusted data directory (tried {dir} and {fallback}).", ex);
+            }
+            warning = $"The data directory {dir} is not trusted and could not be moved aside ({ex.Message}). Using {fallback} instead. An administrator should remove {dir}.";
+            return System.IO.Path.Combine(fallback, file);
+        }
+    }
+
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdminsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
 
@@ -127,7 +163,7 @@ public sealed class HistoryStore : IDisposable
                     id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, start_ms INTEGER NOT NULL, exit_ms INTEGER,
                     path TEXT, parent_pid INTEGER, parent_start_ms INTEGER, user_sid TEXT, package TEXT,
                     services TEXT, started_before_collector INTEGER NOT NULL, first_seen_ms INTEGER NOT NULL,
-                    sha256 TEXT,
+                    sha256 TEXT, image_confirmed INTEGER,
                     UNIQUE(pid, start_ms));
                 CREATE TABLE file_identity(
                     path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT,
@@ -228,9 +264,10 @@ public sealed class HistoryStore : IDisposable
     public void UpsertFileIdentity(FileIdentity f, long processRowId, DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(f);
-        using (var link = Cmd("UPDATE process SET sha256 = $h WHERE id = $id;"))
+        using (var link = Cmd("UPDATE process SET sha256 = $h, image_confirmed = $c WHERE id = $id;"))
         {
             link.Parameters.AddWithValue("$h", f.Sha256 ?? "");
+            link.Parameters.AddWithValue("$c", f.RunningImageConfirmed is { } c ? (c ? 1 : 0) : DBNull.Value);
             link.Parameters.AddWithValue("$id", processRowId);
             link.ExecuteNonQuery();
         }

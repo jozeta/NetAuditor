@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using Microsoft.Win32.SafeHandles;
+using NetAuditor.Platform.Processes;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -22,15 +24,19 @@ public sealed record FileIdentity(
     SignatureStatus Signature,
     SignatureKind SignatureKind,
     string? Publisher,
-    string? SignatureDetail);
+    string? SignatureDetail,
+    bool? RunningImageConfirmed = null);
 
 /// <summary>
 /// Computes SHA-256, version info and Authenticode status (embedded or catalog signature).
-/// The file is hashed on every call, while a handle that denies writers and deletion is held, so
-/// a binary replaced at the same path is never reported with the old result. Only the costlier
-/// version and signature checks are cached, keyed by path and content hash.
-/// Only files on local drives are opened: the collector runs as SYSTEM, and opening a network
-/// path would authenticate the computer account to that server (NTLM coercion).
+/// <para>The file is opened once with <c>OBJ_DONT_REPARSE</c>: the kernel refuses the open if any
+/// component of the path is a symbolic link, junction or other reparse point, so the check and the
+/// open cannot be separated by a race. Only local fixed and removable drives are opened: the
+/// collector runs as SYSTEM, and opening a network path would authenticate the computer account to
+/// that server (NTLM coercion).</para>
+/// <para>The handle denies writers and deletion while the file is hashed and its signature is
+/// verified through that same handle, so a binary replaced at the same path is never reported with
+/// the old result. Only the costlier version and signature checks are cached, by path and hash.</para>
 /// Revocation is not checked online: WinVerifyTrust is restricted to cached URL retrieval so that
 /// the app makes no network connections. That limitation is shown with each result.
 /// </summary>
@@ -40,55 +46,77 @@ public sealed unsafe class FileIdentityReader
     private const int TRUST_E_SUBJECT_FORM_UNKNOWN = unchecked((int)0x800B0003);
     private const int TRUST_E_PROVIDER_UNKNOWN = unchecked((int)0x800B0001);
     private readonly ConcurrentDictionary<(string Path, string Sha256), (string? Version, string? Product, SignatureStatus Status, SignatureKind Kind, string? Publisher, string? Detail)> _cache = new();
+    private readonly DevicePathConverter _devices = new();
 
-    /// <summary>Returns null when the file does not exist.</summary>
-    public FileIdentity? Read(string path)
+    /// <summary>
+    /// Returns null when the file does not exist. <paramref name="confirmRunningImage"/>, if given, is
+    /// called while the file is held open (it cannot be renamed or replaced then) and should return
+    /// true only if the process being checked runs exactly this file; the answer is recorded.
+    /// </summary>
+    public FileIdentity? Read(string path, Func<string, bool>? confirmRunningImage = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        FileInfo info;
-        try
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+
+        if (!IsLocalDrivePath(full, out string? why)) return NotChecked(full, why);
+        string? device = _devices.DeviceForDrive(full[..2]);
+        if (device is null) return NotChecked(full, "Not checked: the drive could not be mapped to a local volume.");
+
+        int status = Open(device + full[2..], FILE_SHARE_READ, out var handle);
+        bool pinned = true;
+        if (status == STATUS_SHARING_VIOLATION)
         {
-            info = new FileInfo(path);
-            if (!IsPlainLocalPath(info.FullName, out string? why))
-                return NotChecked(info.FullName, why);
-            if (!info.Exists) return null;
+            // Someone holds the file open for writing. Hash it anyway, but the content may change
+            // under us, so the result is never reported as Valid.
+            pinned = false;
+            status = Open(device + full[2..], FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, out handle);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        switch (status)
         {
-            return null;
+            case 0: break;
+            case STATUS_OBJECT_NAME_NOT_FOUND or STATUS_OBJECT_PATH_NOT_FOUND or STATUS_NO_SUCH_FILE: return null;
+            case STATUS_REPARSE_POINT_ENCOUNTERED: return NotChecked(full, "Not checked: the path contains a link (reparse point).");
+            default: return NotChecked(full, $"Not checked: the file could not be opened (NTSTATUS 0x{status:X8}).");
         }
 
-        FileStream stream;
-        try
-        {
-            // FileShare.Read only: nobody may write, rename or delete the file while we hash and verify it.
-            stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
-        }
-        catch (FileNotFoundException) { return null; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new FileIdentity(info.FullName, info.Length, info.LastWriteTimeUtc, null, null, null, SignatureStatus.Error, SignatureKind.None, null,
-                $"Could not open the file without sharing write access: {ex.Message}");
-        }
+        using var stream = new FileStream(handle, FileAccess.Read, 1 << 16);
+        string sha = Convert.ToHexString(SHA256.HashData(stream));
+        long size = stream.Length;
+        DateTime lastWrite = File.GetLastWriteTimeUtc(handle);
+        bool? confirmed = confirmRunningImage?.Invoke(full);
 
-        using (stream)
+        if (!pinned)
+            return new FileIdentity(full, size, lastWrite, sha, null, null, SignatureStatus.Error, SignatureKind.None, null,
+                "The file is open for writing by another program: the hash may not match what runs, and the signature was not checked.", confirmed);
+
+        var r = _cache.GetOrAdd((full.ToUpperInvariant(), sha), _ => Inspect(full, stream));
+        return new FileIdentity(full, size, lastWrite, sha, r.Version, r.Product, r.Status, r.Kind, r.Publisher, r.Detail, confirmed);
+    }
+
+    private static int Open(string ntPath, uint share, out SafeFileHandle handle)
+    {
+        fixed (char* name = ntPath)
         {
-            string sha = Convert.ToHexString(SHA256.HashData(stream));
-            var r = _cache.GetOrAdd((info.FullName.ToUpperInvariant(), sha), _ => Inspect(info.FullName));
-            return new FileIdentity(info.FullName, stream.Length, info.LastWriteTimeUtc, sha, r.Version, r.Product, r.Status, r.Kind, r.Publisher, r.Detail);
+            var unicode = new UNICODE_STRING { Length = (ushort)(ntPath.Length * 2), MaximumLength = (ushort)(ntPath.Length * 2), Buffer = name };
+            var attributes = new OBJECT_ATTRIBUTES
+            {
+                Length = sizeof(OBJECT_ATTRIBUTES), ObjectName = &unicode, Attributes = OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+            };
+            IO_STATUS_BLOCK io;
+            int status = NtCreateFile(out nint raw, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, &attributes, &io, null, 0,
+                share, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, null, 0);
+            handle = new SafeFileHandle(status == 0 ? raw : 0, ownsHandle: true);
+            return status;
         }
     }
 
     private static FileIdentity NotChecked(string path, string? why) =>
         new(path, 0, DateTime.MinValue, null, null, null, SignatureStatus.NotChecked, SignatureKind.None, null, why);
 
-    /// <summary>
-    /// Accepts only paths on a local fixed or removable drive, with no reparse point (symbolic link,
-    /// junction) in any component: a link could redirect the open to a network share.
-    /// A race (a component replaced by a link after this check) remains possible; it would need
-    /// write access to a directory on the path, and the result would still never be trusted more.
-    /// </summary>
-    public static bool IsPlainLocalPath(string fullPath, out string? reason)
+    /// <summary>Accepts only drive paths on a local fixed or removable drive.</summary>
+    public static bool IsLocalDrivePath(string fullPath, out string? reason)
     {
         reason = null;
         if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
@@ -97,7 +125,7 @@ public sealed unsafe class FileIdentityReader
             return false;
         }
         string? root = Path.GetPathRoot(fullPath);
-        if (string.IsNullOrEmpty(root) || root.Length != 3)
+        if (string.IsNullOrEmpty(root) || root.Length != 3 || root[1] != ':')
         {
             reason = "Not checked: not a drive path.";
             return false;
@@ -108,24 +136,13 @@ public sealed unsafe class FileIdentityReader
             reason = $"Not checked: {type} drive.";
             return false;
         }
-        string current = root;
-        foreach (var part in fullPath[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = Path.Combine(current, part);
-            FileAttributes attributes;
-            try { attributes = File.GetAttributes(current); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; } // missing: caller reports it
-            if (attributes.HasFlag(FileAttributes.ReparsePoint))
-            {
-                reason = "Not checked: the path contains a link (reparse point).";
-                return false;
-            }
-        }
         return true;
     }
 
-    private static (string? Version, string? Product, SignatureStatus Status, SignatureKind Kind, string? Publisher, string? Detail) Inspect(string path)
+    private static (string? Version, string? Product, SignatureStatus Status, SignatureKind Kind, string? Publisher, string? Detail) Inspect(string path, FileStream pinned)
     {
+        // Version resources are read by path: the file itself is pinned by our handle (no writes,
+        // renames or deletion), and the path was just opened without crossing any link.
         string? version = null, product = null;
         try
         {
@@ -135,14 +152,15 @@ public sealed unsafe class FileIdentityReader
         }
         catch (FileNotFoundException) { }
 
-        var (status, kind, publisher, detail) = VerifySignature(path);
+        var (status, kind, publisher, detail) = VerifySignature(path, pinned.SafeFileHandle);
         return (version, product, status, kind, publisher, detail);
     }
 
     /// <summary>Embedded signature first; if the file has none, look it up in the system catalogs.</summary>
-    public static (SignatureStatus, SignatureKind, string?, string?) VerifySignature(string path)
+    public static (SignatureStatus, SignatureKind, string?, string?) VerifySignature(string path, SafeFileHandle file)
     {
-        var (rc, publisher) = VerifyEmbedded(path);
+        ArgumentNullException.ThrowIfNull(file);
+        var (rc, publisher) = VerifyEmbedded(path, file);
         if (rc == 0) return (SignatureStatus.Valid, SignatureKind.Embedded, publisher, null);
         // Not a PE file / no SIP for this format: there is no embedded signature to judge; try the catalogs.
         if (rc is not (TRUST_E_NOSIGNATURE or TRUST_E_SUBJECT_FORM_UNKNOWN or TRUST_E_PROVIDER_UNKNOWN))
@@ -150,7 +168,7 @@ public sealed unsafe class FileIdentityReader
 
         foreach (var algorithm in new[] { "SHA256", "SHA1" }) // older catalogs use SHA-1 member hashes
         {
-            var (found, catRc, catPublisher) = VerifyCatalog(path, algorithm);
+            var (found, catRc, catPublisher) = VerifyCatalog(path, file, algorithm);
             if (!found) continue;
             return catRc == 0
                 ? (SignatureStatus.Valid, SignatureKind.Catalog, catPublisher, null)
@@ -159,25 +177,26 @@ public sealed unsafe class FileIdentityReader
         return (SignatureStatus.NotSigned, SignatureKind.None, null, "No embedded signature and not found in a system catalog.");
     }
 
-    private static (int Rc, string? Publisher) VerifyEmbedded(string path)
+    private static (int Rc, string? Publisher) VerifyEmbedded(string path, SafeFileHandle handle)
     {
+        RandomAccess.GetLength(handle); // throws if the handle is invalid
         fixed (char* p = path)
         {
-            var file = new WINTRUST_FILE_INFO { cbStruct = (uint)sizeof(WINTRUST_FILE_INFO), pcwszFilePath = p };
+            // hFile: WinVerifyTrust reads the content through our pinned handle, not by path.
+            var file = new WINTRUST_FILE_INFO { cbStruct = (uint)sizeof(WINTRUST_FILE_INFO), pcwszFilePath = p, hFile = handle.DangerousGetHandle() };
             return Verify(WTD_CHOICE_FILE, &file);
         }
     }
 
-    private static (bool Found, int Rc, string? Publisher) VerifyCatalog(string path, string algorithm)
+    private static (bool Found, int Rc, string? Publisher) VerifyCatalog(string path, SafeFileHandle handle, string algorithm)
     {
         if (!CryptCATAdminAcquireContext2(out nint catAdmin, null, algorithm, 0, 0)) return (false, 0, null);
         nint catInfo = 0;
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             uint hashSize = 64;
             byte* hash = stackalloc byte[64];
-            if (!CryptCATAdminCalcHashFromFileHandle2(catAdmin, stream.SafeFileHandle.DangerousGetHandle(), ref hashSize, hash, 0))
+            if (!CryptCATAdminCalcHashFromFileHandle2(catAdmin, handle.DangerousGetHandle(), ref hashSize, hash, 0))
                 return (false, 0, null);
 
             nint prev = 0;
@@ -197,6 +216,7 @@ public sealed unsafe class FileIdentityReader
                     pcwszCatalogFilePath = ci.wszCatalogFile,
                     pcwszMemberTag = tag,
                     pcwszMemberFilePath = member,
+                    hMemberFile = handle.DangerousGetHandle(),
                     pbCalculatedFileHash = hash,
                     cbCalculatedFileHash = hashSize,
                     hCatAdmin = catAdmin,

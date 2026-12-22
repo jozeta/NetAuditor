@@ -33,7 +33,7 @@ public sealed class CollectorWorker(
     // Identity is checked per process instance (by process row id), not per path: a binary
     // replaced at the same path must be hashed again.
     private readonly ConcurrentQueue<(long ProcessRowId, FileIdentity Identity)> _identities = new();
-    private readonly Channel<(long ProcessRowId, string Path)> _identityRequests = Channel.CreateBounded<(long, string)>(
+    private readonly Channel<(long ProcessRowId, ProcessKey Process, string Path)> _identityRequests = Channel.CreateBounded<(long, ProcessKey, string)>(
         new BoundedChannelOptions(10_000) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly HashSet<long> _identityRequested = [];
     private long _identityDrops;
@@ -50,8 +50,7 @@ public sealed class CollectorWorker(
     {
         var started = DateTime.UtcNow;
         using var store = HistoryStore.Open(_o.DatabasePath, _o.SecureDataDirectory);
-        if (store.UntrustedDirectoryMovedTo is { } moved)
-            log.LogWarning("The existing data directory did not have the expected owner and ACL (it may have been created by another user). It was moved to {Moved} and not used.", moved);
+        if (_o.DataDirectoryWarning is { } warning) log.LogCritical("{Warning}", warning);
         long runId = store.StartRun(started);
         log.LogInformation("Collector started. Database {Path}, SQLite {Version}.", store.Path, store.SqliteVersion());
 
@@ -300,24 +299,24 @@ public sealed class CollectorWorker(
             var p = _registry.Get(pk);
             if (p is null) break;
             _processRowIds[pk] = store.UpsertProcess(p, ServicesOf(pk.Pid), now);
-            RequestIdentity(_processRowIds[pk], p.ImagePath);
+            RequestIdentity(_processRowIds[pk], pk, p.ImagePath);
             parent = p.ParentKey;
         }
 
         id = store.UpsertProcess(record, ServicesOf(key.Pid), now);
         _processRowIds[key] = id;
-        RequestIdentity(id, record.ImagePath);
+        RequestIdentity(id, key, record.ImagePath);
         return id;
     }
 
     private string ServicesOf(int pid) => _services.TryGetValue(pid, out var s) ? string.Join(',', s) : "";
 
-    private void RequestIdentity(long processRowId, string? path)
+    private void RequestIdentity(long processRowId, ProcessKey process, string? path)
     {
         if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path)) return;
         if (!_identityRequested.Add(processRowId)) return;
         // Wait mode: TryWrite returns false when full, so a dropped request is counted, not lost silently.
-        if (!_identityRequests.Writer.TryWrite((processRowId, path))) Interlocked.Increment(ref _identityDrops);
+        if (!_identityRequests.Writer.TryWrite((processRowId, process, path))) Interlocked.Increment(ref _identityDrops);
     }
 
     /// <summary>Hashing and signature checks run off the collector thread; results are written at the next flush.</summary>
@@ -325,11 +324,19 @@ public sealed class CollectorWorker(
     {
         try
         {
-            await foreach (var (rowId, path) in _identityRequests.Reader.ReadAllAsync(ct))
+            await foreach (var (rowId, process, path) in _identityRequests.Reader.ReadAllAsync(ct))
             {
                 try
                 {
-                    if (_identityReader.Read(path) is { } identity) _identities.Enqueue((rowId, identity));
+                    // While the file is pinned, ask the kernel which file this process instance runs.
+                    // Only a match binds the identity to the process; a process that has exited (or a
+                    // path that came only from an event) stays "matched by path only".
+                    var identity = _identityReader.Read(path, pinnedPath =>
+                        ProcessInspector.ImagePathIfSameInstance(process.Pid, process.CreateTimeUtc, ProcessRegistry.StartTimeTolerance) is { } running
+                        && string.Equals(running, pinnedPath, StringComparison.OrdinalIgnoreCase));
+                    if (identity is null) continue;
+                    if (identity.Signature == SignatureStatus.Error) Interlocked.Increment(ref _identityErrors);
+                    _identities.Enqueue((rowId, identity));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                 {
@@ -358,7 +365,8 @@ public sealed class CollectorWorker(
             new("File identity", Interlocked.Read(ref _identityErrors) + Interlocked.Read(ref _identityDrops) == 0 ? "OK" : "Degraded", null,
                 _identityRequested.Count, Interlocked.Read(ref _identityDrops), Interlocked.Read(ref _identityErrors),
                 "Revocation is not checked online (no network access). Files on network paths or behind links are not opened."),
-            new("History store", _storeErrors == 0 ? "OK" : "Degraded", now, 0, 0, _storeErrors, _lastStoreError),
+            new("History store", _storeErrors == 0 && _o.DataDirectoryWarning is null ? "OK" : "Degraded", now, 0, 0, _storeErrors,
+                _lastStoreError ?? _o.DataDirectoryWarning),
         };
         try { store.WriteHealth(rows, now); }
         catch (Microsoft.Data.Sqlite.SqliteException ex) { log.LogError(ex, "Writing source health failed."); }

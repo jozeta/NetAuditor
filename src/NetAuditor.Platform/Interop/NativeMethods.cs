@@ -264,4 +264,31 @@ internal static unsafe partial class NativeMethods
     }
 
     public static string? PtrToString(char* p) => p == null ? null : new string(p);
+
+    // ---- ntdll: open a file while refusing every reparse point in the path ----------------------
+
+    public const uint OBJ_CASE_INSENSITIVE = 0x40, OBJ_DONT_REPARSE = 0x1000;
+    public const uint FILE_READ_DATA = 0x1, FILE_READ_ATTRIBUTES = 0x80, SYNCHRONIZE = 0x100000, READ_CONTROL = 0x20000;
+    public const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
+    public const uint FILE_OPEN = 1, FILE_NON_DIRECTORY_FILE = 0x40, FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+    public const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034), STATUS_OBJECT_PATH_NOT_FOUND = unchecked((int)0xC000003A),
+        STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043), STATUS_REPARSE_POINT_ENCOUNTERED = unchecked((int)0xC000050B),
+        STATUS_FILE_IS_A_DIRECTORY = unchecked((int)0xC00000BA), STATUS_NO_SUCH_FILE = unchecked((int)0xC000000F);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct UNICODE_STRING { public ushort Length; public ushort MaximumLength; public char* Buffer; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct OBJECT_ATTRIBUTES
+    {
+        public int Length; public nint RootDirectory; public UNICODE_STRING* ObjectName; public uint Attributes;
+        public void* SecurityDescriptor; public void* SecurityQualityOfService;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IO_STATUS_BLOCK { public nint Status; public nint Information; }
+
+    [LibraryImport("ntdll.dll")]
+    public static partial int NtCreateFile(out nint fileHandle, uint desiredAccess, OBJECT_ATTRIBUTES* objectAttributes, IO_STATUS_BLOCK* ioStatus,
+        long* allocationSize, uint fileAttributes, uint shareAccess, uint createDisposition, uint createOptions, void* eaBuffer, uint eaLength);
 }

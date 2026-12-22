@@ -218,6 +218,37 @@ public class FileIdentityTests
     }
 
     [Fact]
+    public void File_open_for_writing_is_hashed_but_never_reported_valid()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"na-writing-{Guid.NewGuid():N}.exe");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), path);
+        try
+        {
+            using (var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var id = new FileIdentityReader().Read(path)!;
+                Assert.Equal(SignatureStatus.Error, id.Signature);
+                Assert.NotNull(id.Sha256);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Running_image_is_confirmed_only_for_the_same_process_instance()
+    {
+        using var me = Process.GetCurrentProcess();
+        var start = me.StartTime.ToUniversalTime();
+        var tolerance = TimeSpan.FromMilliseconds(50);
+        string image = ProcessInspector.ImagePathIfSameInstance(me.Id, start, tolerance)!;
+        Assert.Equal(Environment.ProcessPath, image, ignoreCase: true);
+        Assert.Null(ProcessInspector.ImagePathIfSameInstance(me.Id, start.AddSeconds(-10), tolerance)); // a reused PID
+
+        var id = new FileIdentityReader().Read(image, pinned => string.Equals(pinned, image, StringComparison.OrdinalIgnoreCase))!;
+        Assert.True(id.RunningImageConfirmed);
+    }
+
+    [Fact]
     public void Missing_file_returns_null() => Assert.Null(new FileIdentityReader().Read(@"C:\does\not\exist.exe"));
 }
 
