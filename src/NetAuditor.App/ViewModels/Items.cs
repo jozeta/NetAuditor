@@ -85,6 +85,15 @@ public sealed class RuleItem(RuleRow row)
     };
     public string LastUse => Format.TimeOrNever(Row.LastUseUtc);
     public string Tags => string.Join(", ", Row.Tags);
+    /// <summary>Pill colours: Allow and Block are facts, not verdicts, so Allow is the accent and Block a muted red.</summary>
+    public string ActionStatus => Row.Action == "Block" ? "StatusCritical" : "Accent";
+    public string ActionGlyph => Row.Action == "Block" ? "\uF140" : "\uE73E";
+    public string DirectionGlyph => Row.Direction == "Inbound" ? "\uE896" : "\uE898";
+    /// <summary>The most important flag as a pill; the rest are counted.</summary>
+    public string FlagText => Row.Tags.Count switch { 0 => "", 1 => Row.Tags[0], var n => $"{TopTag} +{n - 1}" };
+    public string FlagStatus => TopTag switch { "Dangerous" => "StatusCritical", "Broken" => "StatusSerious", "Redundant" => "StatusWarning", _ => "StatusNeutral" };
+    public Microsoft.UI.Xaml.Visibility FlagVisibility => Row.Tags.Count > 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    private string TopTag => Row.Tags.OrderBy(t => t switch { "Dangerous" => 0, "Broken" => 1, "Redundant" => 2, _ => 3 }).FirstOrDefault() ?? "";
     public string AccessibleName => $"{Name}, {Row.Direction} {Action}, {(Row.Enabled ? "enabled" : "disabled")}, binding {Binding}, usage {Usage}{(Tags.Length > 0 ? ", " + Tags : "")}";
 }
 
@@ -115,6 +124,9 @@ public sealed class ExposureViewItem(ExposureItem row)
     public string Profile => Row.Profile;
     public string Decision => Row.Decision switch { "Allow" => "Reachable", "Block" => "Blocked", _ => "Not known" };
     public string Basis => Row.Basis;
+    /// <summary>Theme status key for the decision pill; reachable is a warning (worth checking), not a verdict.</summary>
+    public string DecisionStatus => Row.Decision switch { "Allow" => "StatusWarning", "Block" => "StatusGood", _ => "StatusNeutral" };
+    public string DecisionGlyph => Row.Decision switch { "Allow" => "\uE7BA", "Block" => "\uE73E", _ => "\uE9CE" };
     public string AccessibleName => $"{Port} on {Address}, {Program}, {Profile} profile: {Decision} ({Basis})";
 }
 
@@ -132,6 +144,9 @@ public sealed class BlockedItem(BlockedRow row, int repeats = 1, bool intended =
     public string App => (Row.AppPath is null ? "" : Format.FileName(Row.AppPath)) + (Repeats > 1 ? $" (×{Repeats})" : "");
     public string Basis => Intended ? "Intentionally blocked · " + Row.Basis : Row.Basis;
     public string Filter => Row.FilterName ?? "";
+    public string BasisText => Intended ? "Intended" : Row.Basis;
+    public string BasisStatus => Intended ? "StatusGood" : "StatusNeutral";
+    public string DirectionGlyph => Row.Direction == "Inbound" ? "\uE896" : Row.Direction == "Outbound" ? "\uE898" : "\uE9CE";
     public string AccessibleName => $"{Time}, {Direction} {Remote} to {Local}, {App}, {Basis}";
 }
 
@@ -141,6 +156,7 @@ public sealed class SourceItem(SourceHealthRow row)
     public string Source => Row.Source;
     public string State => Row.State;
     public string Glyph => Row.State switch { "OK" or "Running" => "\uE73E", "Off" or "Unavailable" => "\uE711", _ => "\uE7BA" };
+    public string Status => Row.State switch { "OK" or "Running" => "StatusGood", "Off" or "Unavailable" => "StatusNeutral", _ => "StatusWarning" };
     public string Counts => $"{Format.Count(Row.Events)} events · {Format.Count(Row.EventsLost)} lost · {Format.Count(Row.Errors)} errors";
     public string Detail => Row.Detail ?? "";
     public string AccessibleName => $"{Source}: {State}. {Counts}. {Detail}";
@@ -247,6 +263,16 @@ public sealed class ChangeItem(NetAuditor.Core.Changes.ChangeRecord record)
         _ => record.Status.ToString(),
     }) + (record.UndoneBy is not null ? " · undone" : "") + (record.Applied.UndoOf is not null ? " · an undo" : "")
         + (record.RollbackPending(DateTime.UtcNow) ? " · waiting for confirmation" : record.RollbackProbablyRan(DateTime.UtcNow) ? " · rollback probably ran" : "");
+
+    /// <summary>Theme status key for the status pill (icon and words carry the same meaning).</summary>
+    public string StatusKey { get; } = record.RollbackPending(DateTime.UtcNow) ? "StatusWarning" : record.Status switch
+    {
+        NetAuditor.Core.Changes.ChangeStatus.Verified => "StatusGood",
+        NetAuditor.Core.Changes.ChangeStatus.VerificationFailed => "StatusWarning",
+        NetAuditor.Core.Changes.ChangeStatus.Failed or NetAuditor.Core.Changes.ChangeStatus.Applying => "StatusCritical",
+        _ => "StatusNeutral",
+    };
+    public string StatusGlyph => StatusKey switch { "StatusGood" => "\uE73E", "StatusWarning" => "\uE7BA", "StatusCritical" => "\uEA39", _ => "\uE7A7" };
 
     /// <summary>Undo is offered once, for a change that was applied and not rolled back.</summary>
     public bool CanUndo => Record.Undo is not null && Record.UndoneBy is null && Record.Status != NetAuditor.Core.Changes.ChangeStatus.RolledBack;

@@ -59,7 +59,7 @@
 
         <StackPanel Grid.Row="3" Spacing="4">
             <TextBlock x:Name="ChartLabel" Text="Traffic per hour" Style="{StaticResource CaptionTextBlockStyle}" />
-            <controls:BarChart x:Name="Chart" Height="70" />
+            <controls:BarChart x:Name="Chart" Height="88" />
         </StackPanel>
 
         <Grid Grid.Row="4" ColumnSpacing="12">

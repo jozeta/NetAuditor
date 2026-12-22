@@ -4,8 +4,9 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:NetAuditor.App.ViewModels"
+    xmlns:controls="using:NetAuditor.App.Controls"
     NavigationCacheMode="Required">
-    <Grid RowSpacing="10">
+    <Grid RowSpacing="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -14,23 +15,45 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Grid>
-            <TextBlock Text="Assessment" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
-            <Button HorizontalAlignment="Right" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
-                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+            <StackPanel Spacing="2">
+                <TextBlock Text="Assessment" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                <TextBlock Text="Configuration checks of Windows Firewall, with evidence, impact and a suggested fix for each finding." Style="{StaticResource PageSubtitleStyle}" />
+            </StackPanel>
+            <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                    <TextBlock Text="Refresh" />
+                </StackPanel>
             </Button>
         </Grid>
         <InfoBar x:Name="IncompleteBar" Grid.Row="1" Severity="Warning" IsClosable="False" IsOpen="False" Title="The assessment is incomplete"
                  Message="Some input could not be read or a check failed. A missing finding is not a pass." />
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="24">
-            <StackPanel>
-                <TextBlock Text="Score" Style="{StaticResource CaptionTextBlockStyle}" />
-                <TextBlock x:Name="ScoreText" Style="{StaticResource TitleLargeTextBlockStyle}" AutomationProperties.Name="Score" />
-            </StackPanel>
-            <StackPanel MaxWidth="700">
-                <TextBlock Text="How the score was calculated" Style="{StaticResource CaptionTextBlockStyle}" />
-                <TextBlock x:Name="CalculationText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-            </StackPanel>
-        </StackPanel>
+        <Grid Grid.Row="2" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource CardStyle}">
+                <Grid ColumnSpacing="24">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <controls:ScoreRing x:Name="Score" RingSize="120" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="How the score was calculated" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock x:Name="CalculationText" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="13"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource CardStyle}" Width="330">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Findings by severity" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                    <controls:DonutChart x:Name="SeverityDonut" RingSize="112" Thickness="14" />
+                </StackPanel>
+            </Border>
+        </Grid>
         <Grid Grid.Row="3" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -45,20 +68,19 @@
                 <ComboBoxItem Content="Critical only" Tag="4" />
             </ComboBox>
         </Grid>
-        <InfoBar x:Name="ErrorBar" Grid.Row="4" Severity="Error" IsClosable="False" IsOpen="False" VerticalAlignment="Top" Title="The assessment is not available" />
-        <ListView x:Name="List" Grid.Row="4" SelectionMode="Single" SelectionChanged="OnSelectionChanged" AutomationProperties.Name="Findings">
+        <InfoBar x:Name="ErrorBar" Grid.Row="4" Canvas.ZIndex="1" Severity="Error" IsClosable="False" IsOpen="False" VerticalAlignment="Top" Title="The assessment is not available" />
+        <Border Grid.Row="4" Style="{StaticResource CardStyle}" Padding="6,4" />
+        <ListView x:Name="List" Grid.Row="4" Margin="6,4" SelectionMode="Single" SelectionChanged="OnSelectionChanged" AutomationProperties.Name="Findings">
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="vm:FindingItem">
-                    <Grid ColumnSpacing="12" Padding="0,6" AutomationProperties.Name="{x:Bind AccessibleName}">
+                    <Grid ColumnSpacing="14" Padding="0,10" AutomationProperties.Name="{x:Bind AccessibleName}">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="90" />
+                            <ColumnDefinition Width="96" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <FontIcon Glyph="{x:Bind Glyph}" FontSize="16" VerticalAlignment="Top" />
-                        <TextBlock Grid.Column="1" Text="{x:Bind Severity}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" />
+                        <controls:StatusPill Text="{x:Bind Severity}" Status="{x:Bind Severity}" Margin="0,1,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
                             <TextBlock Text="{x:Bind Meta}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </Grid>

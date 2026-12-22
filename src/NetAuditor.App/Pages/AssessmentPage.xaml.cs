@@ -26,7 +26,14 @@ public sealed partial class AssessmentPage : Page, IAppPage
         try
         {
             var a = await App.Data.AssessmentAsync(CancellationToken.None);
-            ScoreText.Text = $"{a.Score} / 100";
+            Score.SetScore(a.Score, a.Incomplete);
+            int Count(string sev) => a.Findings.Count(f => f.Severity == sev);
+            SeverityDonut.SetData([
+                new Controls.ChartSlice("Critical", Count("Critical"), "StatusCritical", "\uEA39"),
+                new Controls.ChartSlice("High", Count("High"), "StatusSerious", "\uE7BA"),
+                new Controls.ChartSlice("Medium", Count("Medium"), "StatusWarning", "\uE7BA"),
+                new Controls.ChartSlice("Low and info", Count("Low") + Count("Informational"), "StatusNeutral", "\uE946"),
+            ], a.Findings.Count.ToString(CultureInfo.CurrentCulture), a.Findings.Count == 1 ? "finding" : "findings", "Findings by severity");
             CalculationText.Text = string.Join("\n", a.ScoreCalculation) + $"\nManagement: {a.Management}. Rules read {Format.Time(a.RulesReadUtc)}.";
             IncompleteBar.IsOpen = a.Incomplete;
             if (a.Incomplete) IncompleteBar.Message = "Some input could not be read or a check failed. A missing finding is not a pass.\n" + string.Join("\n", a.CheckErrors.Concat(a.SourceProblems));

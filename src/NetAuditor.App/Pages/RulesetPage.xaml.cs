@@ -81,6 +81,43 @@ public sealed partial class RulesetPage : Page, IAppPage
         ReadinessText.Text = missing.Count == 0
             ? "The observation looks representative. Continue with step 2."
             : "Not ready yet: " + string.Join("; ", missing) + ". You can review applications already, but rules made now may miss what this computer does less often.";
+        bool ready = missing.Count == 0;
+        string key = ready ? "StatusGood" : "StatusWarning";
+        ReadinessCard.Background = Controls.ChartTheme.Brush(this, key + "SubtleBrush");
+        ReadinessCard.BorderThickness = new Thickness(0);
+        ReadinessIcon.Glyph = ready ? "\uE73E" : "\uE7BA";
+        ReadinessIcon.Foreground = Controls.ChartTheme.Brush(this, key + "TextBrush");
+
+        ReadinessTiles.Children.Clear();
+        ReadinessTiles.Children.Add(ReadinessTile("Days observed", $"{cov.DaysObserved.ToString("0.#", CultureInfo.CurrentCulture)} of {BaselineCoverage.RecommendedDays}",
+            cov.DaysObserved / BaselineCoverage.RecommendedDays, "\uE787"));
+        ReadinessTiles.Children.Add(ReadinessTile("Restarts seen", $"{cov.CollectorStarts} (2 or more)", cov.CollectorStarts / 2.0, "\uE777"));
+        ReadinessTiles.Children.Add(ReadinessTile("Windows Update cycle", cov.WindowsUpdateSeenUtc is null ? "not seen yet" : "seen " + Format.Time(cov.WindowsUpdateSeenUtc.Value),
+            cov.WindowsUpdateSeenUtc is null ? 0 : 1, "\uE895"));
+        ReadinessTiles.Children.Add(ReadinessTile("Network profiles", cov.ProfilesSeen.Count == 0 ? "none seen" : string.Join(", ", cov.ProfilesSeen) + $" ({cov.ProfilesSeen.Count} of 2 or more)",
+            cov.ProfilesSeen.Count / 2.0, "\uE701"));
+    }
+
+    /// <summary>One readiness criterion: icon, label, value, a progress bar and a met / not yet pill.</summary>
+    private Border ReadinessTile(string label, string value, double progress, string glyph)
+    {
+        bool met = progress >= 1;
+        var panel = new StackPanel { Spacing = 6 };
+        var head = new Grid();
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        title.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Controls.ChartTheme.Brush(this, "Series1Brush") });
+        title.Children.Add(new TextBlock { Text = label, Style = (Style)Application.Current.Resources["KpiLabelStyle"] });
+        head.Children.Add(title);
+        var pill = Controls.UiKit.Pill(this, met ? "Met" : "Not yet", met ? "StatusGood" : "StatusWarning", met ? "\uE73E" : "\uE7BA");
+        pill.HorizontalAlignment = HorizontalAlignment.Right;
+        head.Children.Add(pill);
+        panel.Children.Add(head);
+        panel.Children.Add(new TextBlock { Text = value, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
+        panel.Children.Add(new ProgressBar { Value = Math.Clamp(progress, 0, 1) * 100, Maximum = 100, Margin = new Thickness(0, 4, 0, 0),
+            ShowPaused = false, ShowError = false, IsIndeterminate = false });
+        var card = new Border { Style = (Style)Application.Current.Resources["CardStyle"], Margin = new Thickness(0, 0, 12, 12), Child = panel };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, $"{label}: {value}, {(met ? "met" : "not yet")}");
+        return card;
     }
 
     // ---- step 2 ----

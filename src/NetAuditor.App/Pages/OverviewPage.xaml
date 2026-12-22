@@ -4,80 +4,220 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:NetAuditor.App.ViewModels"
+    xmlns:controls="using:NetAuditor.App.Controls"
     NavigationCacheMode="Required">
     <Page.Resources>
-        <Style x:Key="Card" TargetType="Border">
-            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Padding" Value="16" />
-        </Style>
         <DataTemplate x:Key="TextItemTemplate" x:DataType="vm:TextItem">
-            <StackPanel Margin="0,0,0,6" AutomationProperties.Name="{x:Bind AccessibleName}">
+            <StackPanel Margin="0,0,0,10" AutomationProperties.Name="{x:Bind AccessibleName}">
                 <TextBlock Text="{x:Bind Text}" TextWrapping="Wrap" />
                 <TextBlock Text="{x:Bind Secondary}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             </StackPanel>
         </DataTemplate>
     </Page.Resources>
     <ScrollViewer>
-        <StackPanel Spacing="16" Padding="0,0,0,24">
-            <Grid>
-                <TextBlock Text="Overview" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
-                <Button HorizontalAlignment="Right" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
-                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+        <StackPanel Spacing="16" Padding="0,0,0,24" MaxWidth="1400" HorizontalAlignment="Stretch">
+            <!-- Header -->
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Overview" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                    <TextBlock x:Name="HeaderSubtitle" Style="{StaticResource PageSubtitleStyle}" Text="Firewall state and network activity on this computer." />
+                </StackPanel>
+                <Button Grid.Column="1" VerticalAlignment="Top" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                        <TextBlock Text="Refresh" />
+                    </StackPanel>
                 </Button>
             </Grid>
             <InfoBar x:Name="ErrorBar" Severity="Error" IsClosable="False" IsOpen="False" Title="Some information is not available" />
             <InfoBar x:Name="SyntheticBar" Severity="Informational" IsClosable="False" IsOpen="False" Title="Synthetic data"
                      Message="Everything shown is made up for testing; nothing describes this computer." />
 
-            <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="330" ItemHeight="250">
-                <Border Style="{StaticResource Card}" Margin="0,0,12,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Firewall" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="FirewallText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <!-- Hero: the score and the default-deny state of every profile -->
+            <Border x:Name="Hero" Background="{ThemeResource HeroBrush}" CornerRadius="12" Padding="24,20">
+                <Grid ColumnSpacing="28">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Background="#F2FFFFFF" CornerRadius="80" Padding="8" VerticalAlignment="Center">
+                        <controls:ScoreRing x:Name="Score" RingSize="112" RequestedTheme="Light" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                        <TextBlock Text="Firewall assessment" Foreground="#CCFFFFFF" FontSize="13" />
+                        <TextBlock x:Name="HeroTitle" Foreground="White" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="HeroDetail" Foreground="#E6FFFFFF" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left" />
+                        <HyperlinkButton Content="Open the assessment" Click="OnOpenAssessment" Padding="0" Margin="0,6,0,0" Foreground="White" />
                     </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Card}" Margin="0,0,12,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Who manages the firewall" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="ManagementText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Card}" Margin="0,0,12,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Assessment" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="ScoreText" Style="{StaticResource TitleTextBlockStyle}" />
-                        <ItemsControl x:Name="TopFindings" ItemTemplate="{StaticResource TextItemTemplate}" IsTabStop="False" />
-                        <HyperlinkButton Content="All findings" Click="OnOpenAssessment" Padding="0" />
-                    </StackPanel>
-                </Border>
-            </VariableSizedWrapGrid>
+                    <ItemsControl x:Name="ProfileList" Grid.Column="2" VerticalAlignment="Center" IsTabStop="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                </Grid>
+            </Border>
 
-            <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="330" ItemHeight="320">
-                <Border Style="{StaticResource Card}" Margin="0,0,12,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Top talkers (24 hours)" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <ItemsControl x:Name="TopTalkers" ItemTemplate="{StaticResource TextItemTemplate}" IsTabStop="False" />
+            <!-- Key figures -->
+            <Grid x:Name="KpiGrid" ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Background="{ThemeResource AccentSubtleBrush}" CornerRadius="6" Width="28" Height="28">
+                                <FontIcon Glyph="&#xE968;" FontSize="14" Foreground="{ThemeResource Series1Brush}" />
+                            </Border>
+                            <TextBlock Text="Connections, 24 h" Style="{StaticResource KpiLabelStyle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="KpiConnections" Style="{StaticResource KpiValueStyle}" Text="–" Margin="0,6,0,0" />
+                        <controls:Sparkline x:Name="SparkConnections" Height="34" ColorKey="Series1" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource Card}" Margin="0,0,12,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock x:Name="NewHeading" Text="New since your last visit" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+                <Border Grid.Column="1" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Background="{ThemeResource AccentSubtleBrush}" CornerRadius="6" Width="28" Height="28">
+                                <FontIcon Glyph="&#xE896;" FontSize="14" Foreground="{ThemeResource Series1Brush}" />
+                            </Border>
+                            <TextBlock Text="Data transferred, 24 h" Style="{StaticResource KpiLabelStyle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="KpiBytes" Style="{StaticResource KpiValueStyle}" Text="–" Margin="0,6,0,0" />
+                        <controls:Sparkline x:Name="SparkBytes" Height="34" ColorKey="Series1" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Background="{ThemeResource AccentSubtleBrush}" CornerRadius="6" Width="28" Height="28">
+                                <FontIcon Glyph="&#xECAA;" FontSize="14" Foreground="{ThemeResource Series1Brush}" />
+                            </Border>
+                            <TextBlock Text="Active programs, 24 h" Style="{StaticResource KpiLabelStyle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="KpiPrograms" Style="{StaticResource KpiValueStyle}" Text="–" Margin="0,6,0,0" />
+                        <TextBlock x:Name="KpiProgramsDetail" Style="{StaticResource KpiLabelStyle}" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="3" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Background="{ThemeResource StatusCriticalSubtleBrush}" CornerRadius="6" Width="28" Height="28">
+                                <FontIcon Glyph="&#xF140;" FontSize="14" Foreground="{ThemeResource StatusCriticalTextBrush}" />
+                            </Border>
+                            <TextBlock Text="Blocked attempts, 24 h" Style="{StaticResource KpiLabelStyle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="KpiBlocked" Style="{StaticResource KpiValueStyle}" Text="–" Margin="0,6,0,0" />
+                        <HyperlinkButton x:Name="KpiBlockedLink" Content="See what was blocked" Click="OnOpenBlocked" Padding="0" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Traffic over time and findings by severity -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" />
+                    <ColumnDefinition Width="*" MinWidth="320" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <StackPanel>
+                                <TextBlock Text="Network traffic" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                <TextBlock x:Name="TrafficSubtitle" Style="{StaticResource KpiLabelStyle}" Text="Bytes per hour, sent and received" />
+                            </StackPanel>
+                            <ComboBox x:Name="TrafficRange" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="OnTrafficRangeChanged"
+                                      AutomationProperties.Name="Traffic period" MinWidth="130">
+                                <x:String>Last 24 hours</x:String>
+                                <x:String>Last 7 days</x:String>
+                            </ComboBox>
+                        </Grid>
+                        <controls:AreaChart x:Name="TrafficChart" Height="290" BinaryScale="True" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="14">
+                        <StackPanel>
+                            <TextBlock Text="Findings by severity" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock Style="{StaticResource KpiLabelStyle}" Text="From the latest firewall assessment" />
+                        </StackPanel>
+                        <controls:DonutChart x:Name="SeverityDonut" RingSize="136" Thickness="16" />
+                        <ItemsControl x:Name="TopFindings" IsTabStop="False" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Top programs, top destinations, management -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="12">
+                        <StackPanel>
+                            <TextBlock Text="Top programs" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock Style="{StaticResource KpiLabelStyle}" Text="By data transferred, last 24 hours. Select one to see its connections." />
+                        </StackPanel>
+                        <controls:RankBars x:Name="TopTalkers" ColorKey="Series1" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="12">
+                        <StackPanel>
+                            <TextBlock Text="Top destinations" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock Style="{StaticResource KpiLabelStyle}" Text="Host names as observed (DNS) or the address, last 24 hours." />
+                        </StackPanel>
+                        <controls:RankBars x:Name="TopHosts" ColorKey="Series3" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Who manages the firewall" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                        <Border x:Name="ManagementPill" Style="{StaticResource PillStyle}" Background="{ThemeResource AccentSubtleBrush}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon x:Name="ManagementIcon" Glyph="&#xE770;" FontSize="12" />
+                                <TextBlock x:Name="ManagementText" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <ItemsControl x:Name="ManagementEvidence" IsTabStop="False" />
+                        <TextBlock x:Name="RulesReadText" Style="{StaticResource KpiLabelStyle}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- What is new and what stands out -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="2*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="NewHeading" Text="New since your last visit" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
                         <ItemsControl x:Name="NewItems" ItemTemplate="{StaticResource TextItemTemplate}" IsTabStop="False" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource Card}" Margin="0,0,12,12">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Worth a look" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock Text="Evidence to review, not a verdict. Select a connection of the program for details."
-                                   Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <ListView x:Name="Highlights" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnHighlightClick" MaxHeight="220"
+                <Border Grid.Column="1" Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="10">
+                        <StackPanel>
+                            <TextBlock Text="Worth a look" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock Text="Evidence to review, not a verdict. Select an entry to see the program's connections."
+                                       Style="{StaticResource KpiLabelStyle}" />
+                        </StackPanel>
+                        <ListView x:Name="Highlights" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnHighlightClick" MaxHeight="300"
                                   AutomationProperties.Name="Worth a look" ItemTemplate="{StaticResource TextItemTemplate}" />
                     </StackPanel>
                 </Border>
-            </VariableSizedWrapGrid>
+            </Grid>
         </StackPanel>
     </ScrollViewer>
 </Page>
