@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Windows-specific READ-ONLY adapters: ETW, socket tables, process identity, services.
+       Must never reference any API that changes firewall, WFP or audit configuration. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetAuditor.Platform.Tests" />
+  </ItemGroup>
+</Project>

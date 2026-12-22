@@ -49,6 +49,7 @@ Full specification: `docs/PROMPT.md` (the original build prompt). Plan: `docs/PL
   - PowerShell single-quoted strings use `PsEscaper.SingleQuoted`, which handles `'` and the typographic quotes U+2018, U+2019, U+201A and U+201B.
   - HTML exports encode every value.
   - CSV exports encode every value and neutralise formula injection: a leading `= + - @ \t \r` gets a `'` prefix.
+- Start child processes only by absolute path, e.g. `Path.Combine(Environment.SystemDirectory, "netsh.exe")`, with `UseShellExecute = false` and a trusted working directory. Never resolve through `PATH` or the current directory: the collector and RuleHelper run elevated (CWE-426).
 - Do not store command lines by default. If enabled, redact secrets.
 - Do not store WinINet query strings or headers. Strip them in the ETW handler.
 - Process identity is always (PID, process start time). Never key on PID alone.

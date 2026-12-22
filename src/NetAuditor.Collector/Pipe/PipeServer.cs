@@ -1,0 +1,214 @@
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using Microsoft.Win32.SafeHandles;
+using NetAuditor.Collector.Storage;
+using NetAuditor.Core;
+using NetAuditor.Core.Pipe;
+
+namespace NetAuditor.Collector.Pipe;
+
+/// <summary>
+/// Serves the read-only query protocol on a local named pipe.
+/// Security:
+/// <list type="bullet">
+/// <item>Remote clients are rejected by the pipe itself (PIPE_REJECT_REMOTE_CLIENTS) and by a deny ACE for NETWORK.</item>
+/// <item>Access is limited to SYSTEM, Administrators and one configured user. That user gets only
+///   read/write-data rights, not FILE_CREATE_PIPE_INSTANCE, so it cannot squat additional instances.</item>
+/// <item>The first instance is created with FILE_FLAG_FIRST_PIPE_INSTANCE: if anyone else already owns the name, the server refuses to start.</item>
+/// <item>Requests are size-limited, versioned, and restricted to the fixed verb list. There are no write verbs.</item>
+/// </list>
+/// </summary>
+public sealed partial class PipeServer(IOptions<CollectorOptions> options, CollectorState state, ILogger<PipeServer> log) : BackgroundService
+{
+    private const int MaxInstances = 4;
+    private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(30);
+
+    // FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE
+    private const string ClientAccessMask = "0x120083";
+
+    private readonly CollectorOptions _o = options.Value;
+    private readonly HistoryQueries _queries = new(options.Value.DatabasePath);
+    private int _firstInstanceCreated;
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        string? userSid = ResolveAllowedUser();
+        log.LogInformation("Pipe \\\\.\\pipe\\{Name}: access for SYSTEM, Administrators{User}.", _o.PipeName,
+            userSid is null ? "" : $" and {userSid}");
+        var listeners = Enumerable.Range(0, MaxInstances).Select(_ => ListenAsync(userSid, stoppingToken));
+        return Task.WhenAll(listeners);
+    }
+
+    private string? ResolveAllowedUser()
+    {
+        if (!string.IsNullOrWhiteSpace(_o.AllowedUserSid)) return new SecurityIdentifier(_o.AllowedUserSid).Value; // validates the SID syntax
+        if (Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService()) return null; // administrators only
+        return WindowsIdentity.GetCurrent().User?.Value; // console/development mode
+    }
+
+    private async Task ListenAsync(string? userSid, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream server;
+            try { server = CreatePipeServerInstance(userSid); }
+            catch (IOException ex)
+            {
+                log.LogCritical(ex, "Could not create the pipe instance. Another process may own the pipe name; the pipe is disabled.");
+                return;
+            }
+
+            await using (server)
+            {
+                try
+                {
+                    await server.WaitForConnectionAsync(ct);
+                    await ServeAsync(server, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception ex) when (ex is IOException or PipeProtocolException or JsonException or TimeoutException)
+                {
+                    log.LogWarning("Pipe client dropped: {Message}", ex.Message);
+                }
+            }
+        }
+    }
+
+    private async Task ServeAsync(NamedPipeServerStream server, CancellationToken ct)
+    {
+        while (server.IsConnected)
+        {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            idle.CancelAfter(IdleTimeout);
+            byte[]? request;
+            try { request = await PipeFraming.ReadAsync(server, PipeFraming.MaxRequestBytes, idle.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return; } // idle client
+            if (request is null) return;
+
+            var response = Handle(request);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(response, PipeJson.Options);
+            if (bytes.Length > PipeFraming.MaxResponseBytes)
+                bytes = JsonSerializer.SerializeToUtf8Bytes(Error("Response too large; request fewer rows."), PipeJson.Options);
+            await PipeFraming.WriteAsync(server, bytes, PipeFraming.MaxResponseBytes, ct);
+        }
+    }
+
+    private PipeResponse Handle(byte[] raw)
+    {
+        PipeRequest? request;
+        try { request = JsonSerializer.Deserialize<PipeRequest>(raw, PipeJson.Options); }
+        catch (JsonException) { return Error("Malformed request."); }
+        if (request is null) return Error("Empty request.");
+        if (request.Version != ProductInfo.PipeProtocolVersion) return Error($"Unsupported protocol version {request.Version}; server speaks {ProductInfo.PipeProtocolVersion}.");
+        if (!PipeVerbs.All.Contains(request.Verb)) return Error("Unknown verb.");
+
+        var args = request.Args ?? new Dictionary<string, string>();
+        try
+        {
+            object data = request.Verb switch
+            {
+                PipeVerbs.Status => Status(),
+                PipeVerbs.Connections => _queries.Connections(Since(args, TimeSpan.FromHours(1)), Limit(args, 100), Filter(args)),
+                PipeVerbs.Top => _queries.Top(Since(args, TimeSpan.FromHours(24)), args.GetValueOrDefault("by", "app"), Limit(args, 20)),
+                PipeVerbs.Processes => _queries.Processes(Limit(args, 100)),
+                PipeVerbs.Coverage => Coverage(),
+                _ => throw new InvalidOperationException("unreachable"),
+            };
+            return new PipeResponse(ProductInfo.PipeProtocolVersion, true, null, JsonSerializer.SerializeToElement(data, PipeJson.Options));
+        }
+        catch (ArgumentException ex) { return Error(ex.Message); }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            log.LogWarning(ex, "Query {Verb} failed.", request.Verb);
+            return Error("The history database is not available yet.");
+        }
+    }
+
+    private StatusInfo Status()
+    {
+        var s = state.Current;
+        var (first, flows) = _queries.Totals();
+        return new StatusInfo(ProductInfo.Name, ProductInfo.PipeProtocolVersion, s.StartedUtc, first, flows, s.ActiveFlows, s.TrackedProcesses, _o.DatabasePath, s.SqliteVersion);
+    }
+
+    private CoverageInfo Coverage()
+    {
+        var (firstStart, uptime) = _queries.Uptime();
+        return new CoverageInfo(firstStart, uptime, _queries.Health(), KnownBlindSpots);
+    }
+
+    private static readonly IReadOnlyList<string> KnownBlindSpots =
+    [
+        "Activity before the collector started is only partly visible: TCP connections still open at start are included from the socket table, with bytes counted from that moment.",
+        "WSL, Hyper-V and container traffic is attributed to the virtual-machine host process (or not seen) and is governed by the separate Hyper-V firewall.",
+        "VPN tunnels: traffic inside the tunnel is attributed to the application; the encrypted outer traffic is attributed to the VPN client.",
+        "Raw sockets and traffic from kernel-mode drivers are not attributed to a user-mode process.",
+        "Applications that resolve names with their own DNS-over-HTTPS bypass the Windows resolver: their hostnames show as unknown.",
+        "Full URLs are not visible: HTTPS encrypts the path.",
+        "UDP is connectionless: datagrams are grouped into flows that end after the UDP idle timeout (default 120 s).",
+        "Loopback (127.0.0.1, ::1) TCP connections are local IPC and are not recorded from socket snapshots.",
+    ];
+
+    private static DateTime Since(Dictionary<string, string> args, TimeSpan fallback)
+    {
+        if (!args.TryGetValue("since", out var text)) return DateTime.UtcNow - fallback;
+        if (text.Length is < 2 or > 6 || !int.TryParse(text[..^1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int n))
+            throw new ArgumentException("since must look like 30m, 12h or 7d.");
+        return DateTime.UtcNow - (text[^1] switch
+        {
+            'm' => TimeSpan.FromMinutes(n),
+            'h' => TimeSpan.FromHours(n),
+            'd' => TimeSpan.FromDays(n),
+            _ => throw new ArgumentException("since must end in m, h or d."),
+        });
+    }
+
+    private static int Limit(Dictionary<string, string> args, int fallback) =>
+        args.TryGetValue("limit", out var t) && int.TryParse(t, System.Globalization.CultureInfo.InvariantCulture, out int n) ? Math.Clamp(n, 1, 5000) : fallback;
+
+    private static string? Filter(Dictionary<string, string> args) =>
+        args.TryGetValue("filter", out var f) && !string.IsNullOrWhiteSpace(f) ? (f.Length <= 200 ? f : throw new ArgumentException("filter is limited to 200 characters.")) : null;
+
+    private static PipeResponse Error(string message) => new(ProductInfo.PipeProtocolVersion, false, message, null);
+
+    private unsafe NamedPipeServerStream CreatePipeServerInstance(string? userSid)
+    {
+        string sddl = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)" + (userSid is null ? "" : $"(A;;{ClientAccessMask};;;{userSid})");
+        var descriptor = new RawSecurityDescriptor(sddl);
+        var binary = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(binary, 0);
+
+        uint openMode = Interop.PIPE_ACCESS_DUPLEX | Interop.FILE_FLAG_OVERLAPPED;
+        if (Interlocked.Exchange(ref _firstInstanceCreated, 1) == 0) openMode |= Interop.FILE_FLAG_FIRST_PIPE_INSTANCE;
+
+        fixed (byte* sd = binary)
+        {
+            var attributes = new Interop.SECURITY_ATTRIBUTES { nLength = sizeof(Interop.SECURITY_ATTRIBUTES), lpSecurityDescriptor = sd };
+            nint handle = Interop.CreateNamedPipe(@"\\.\pipe\" + _o.PipeName, openMode,
+                Interop.PIPE_TYPE_BYTE | Interop.PIPE_READMODE_BYTE | Interop.PIPE_WAIT | Interop.PIPE_REJECT_REMOTE_CLIENTS,
+                MaxInstances, 64 * 1024, 64 * 1024, 0, &attributes);
+            if (handle == -1)
+                throw new IOException($"CreateNamedPipe failed with error {Marshal.GetLastPInvokeError()}.");
+            return new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: false, new SafePipeHandle(handle, ownsHandle: true));
+        }
+    }
+
+    /// <summary>Minimal interop kept local: the collector must not depend on firewall-capable code.</summary>
+    private static unsafe partial class Interop
+    {
+        public const uint PIPE_ACCESS_DUPLEX = 0x3, FILE_FLAG_OVERLAPPED = 0x40000000, FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
+        public const uint PIPE_TYPE_BYTE = 0, PIPE_READMODE_BYTE = 0, PIPE_WAIT = 0, PIPE_REJECT_REMOTE_CLIENTS = 0x8;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SECURITY_ATTRIBUTES { public int nLength; public void* lpSecurityDescriptor; public int bInheritHandle; }
+
+        [LibraryImport("kernel32.dll", EntryPoint = "CreateNamedPipeW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+        public static partial nint CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances, uint outBuffer, uint inBuffer, uint defaultTimeout, SECURITY_ATTRIBUTES* security);
+    }
+}
+
+

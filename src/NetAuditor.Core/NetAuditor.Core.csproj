@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pure logic: models, aggregation, correlation, evaluation, export. No Windows API calls. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetAuditor.Core.Tests" />
+  </ItemGroup>
+</Project>

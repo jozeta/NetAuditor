@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <!-- Windows service: collects network activity and stores history. Contains no firewall-writing code. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>NetAuditor.Collector</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
+    <ProjectReference Include="..\NetAuditor.Platform\NetAuditor.Platform.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLite" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetAuditor.Platform.Tests" />
+  </ItemGroup>
+</Project>
+

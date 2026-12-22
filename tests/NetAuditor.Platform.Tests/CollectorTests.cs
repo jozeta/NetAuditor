@@ -1,0 +1,183 @@
+using System.Buffers.Binary;
+using System.IO.Pipes;
+using System.Net;
+using System.Security.Principal;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using NetAuditor.Collector;
+using NetAuditor.Collector.Pipe;
+using NetAuditor.Collector.Storage;
+using NetAuditor.Core.Dns;
+using NetAuditor.Core.Flows;
+using NetAuditor.Core.Model;
+using NetAuditor.Core.Pipe;
+using NetAuditor.Core.Processes;
+
+namespace NetAuditor.Platform.Tests;
+
+public sealed class HistoryStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "na-store-" + Guid.NewGuid().ToString("N"));
+    private string Db => Path.Combine(_dir, "history.db");
+    private static readonly DateTime T0 = new(2026, 12, 22, 10, 0, 0, DateTimeKind.Utc);
+
+    private static FlowSnapshot Flow(long id, ProcessKey p, DateTime first, DateTime last, long sent, long recv) => new(id, p,
+        new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.0.10"), 50000, IPAddress.Parse("104.20.23.154"), 443),
+        FlowDirection.Outbound, DirectionBasis.ObservedHandshake, first, last, sent, recv, false, false);
+
+    [Fact]
+    public void Roundtrip_flow_hourly_and_dns_then_update_and_query()
+    {
+        var p = new ProcessKey(1234, T0.AddHours(-1));
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            long pid = store.UpsertProcess(new ProcessRecord { Key = p, ImagePath = @"C:\app\x.exe" }, "", T0);
+            Assert.Equal(pid, store.UpsertProcess(new ProcessRecord { Key = p, UserSid = "S-1-5-21-1" }, "", T0)); // same row, merged
+            var row = new FlowRow(Flow(1, p, T0, T0.AddSeconds(5), 100, 1000), pid, @"C:\app\x.exe", "", "example.com", HostnameSource.ObservedDnsSameProcess);
+            store.WriteBatch([row], [new FlowHourlyDelta(1, T0, 100, 1000, 1)],
+                [new DnsObservation(T0, 1234, "example.com", [IPAddress.Parse("104.20.23.154")])]);
+            // Second flush: more bytes for the same flow. Totals are replaced; hourly deltas add up.
+            store.WriteBatch([row with { Flow = Flow(1, p, T0, T0.AddSeconds(9), 150, 5000) }], [new FlowHourlyDelta(1, T0, 50, 4000, 0)], []);
+            Assert.Equal(2, store.NextFlowId());
+        }
+
+        var q = new HistoryQueries(Db);
+        var c = Assert.Single(q.Connections(T0.AddMinutes(-1), 10, null));
+        Assert.Equal((150L, 5000L, "example.com", "ObservedDnsSameProcess"), (c.BytesSent, c.BytesReceived, c.Hostname, c.HostnameSource));
+        Assert.Equal("104.20.23.154:443", c.RemoteEndpoint);
+        var top = Assert.Single(q.Top(T0, "app", 10));
+        Assert.Equal((1L, 150L, 5000L), (top.Flows, top.BytesSent, top.BytesReceived));
+        Assert.Empty(q.Connections(T0.AddMinutes(-1), 10, "no-such-app"));
+        Assert.Single(q.Connections(T0.AddMinutes(-1), 10, "EXAMPLE"));
+    }
+
+    [Fact]
+    public void Filter_is_bound_as_a_parameter_not_concatenated()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            var p = new ProcessKey(1, T0);
+            long pid = store.UpsertProcess(new ProcessRecord { Key = p, ImagePath = "a" }, "", T0);
+            store.WriteBatch([new FlowRow(Flow(1, p, T0, T0, 1, 1), pid, "a", "", null, HostnameSource.Unknown)], [], []);
+        }
+        Assert.Empty(new HistoryQueries(Db).Connections(T0.AddMinutes(-1), 10, "x') OR 1=1 --"));
+    }
+
+    [Fact]
+    public void Retention_removes_old_detail_but_keeps_recent_and_summary()
+    {
+        using var store = HistoryStore.Open(Db, secureDirectory: false);
+        var p = new ProcessKey(1, T0.AddDays(-40));
+        long pid = store.UpsertProcess(new ProcessRecord { Key = p, ImagePath = "a" }, "", T0);
+        store.WriteBatch([
+            new FlowRow(Flow(1, p, T0.AddDays(-40), T0.AddDays(-40), 1, 1), pid, "a", "", null, HostnameSource.Unknown),
+            new FlowRow(Flow(2, p, T0.AddDays(-1), T0.AddDays(-1), 1, 1), pid, "a", "", null, HostnameSource.Unknown)],
+            [new FlowHourlyDelta(1, T0.AddDays(-40), 1, 1, 1)], []);
+        var removed = store.ApplyRetention(T0, TimeSpan.FromDays(30), TimeSpan.FromDays(365));
+        Assert.Equal(1, removed.Flows);
+        Assert.Equal(0, removed.Hourly);
+    }
+
+    [Fact]
+    public void Sqlite_version_includes_the_pinned_cve_fixes()
+    {
+        using var store = HistoryStore.Open(Db, secureDirectory: false);
+        Assert.True(Version.Parse(store.SqliteVersion()) >= new Version(3, 54, 0), $"SQLite {store.SqliteVersion()} lacks fixes from 3.54.0");
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+}
+
+public sealed class PipeServerTests : IAsyncDisposable
+{
+    private readonly string _pipe = "NetAuditor.test." + Guid.NewGuid().ToString("N");
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "na-pipe-" + Guid.NewGuid().ToString("N"));
+    private readonly PipeServer _server;
+
+    public PipeServerTests()
+    {
+        var options = Options.Create(new CollectorOptions { PipeName = _pipe, DatabasePath = Path.Combine(_dir, "h.db"), SecureDataDirectory = false });
+        HistoryStore.Open(options.Value.DatabasePath, secureDirectory: false).Dispose(); // create schema
+        _server = new PipeServer(options, new CollectorState(), NullLogger<PipeServer>.Instance);
+        _server.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    // Same rights the CLI requests: read/write data only.
+    private NamedPipeClientStream NarrowClient() => new(".", _pipe,
+        PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.Synchronize,
+        PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
+
+    [Fact]
+    public void Client_requesting_generic_write_is_denied()
+    {
+        // GENERIC_WRITE includes FILE_CREATE_PIPE_INSTANCE, which the allowed user is not granted.
+        using var broad = new NamedPipeClientStream(".", _pipe, PipeDirection.InOut);
+        Assert.Throws<UnauthorizedAccessException>(() => broad.Connect(3000));
+    }
+
+    private async Task<PipeResponse> Send(object request)
+    {
+        using var client = NarrowClient();
+        await client.ConnectAsync(3000, TestContext.Current.CancellationToken);
+        await PipeFraming.WriteAsync(client, JsonSerializer.SerializeToUtf8Bytes(request, PipeJson.Options), PipeFraming.MaxRequestBytes, TestContext.Current.CancellationToken);
+        var raw = await PipeFraming.ReadAsync(client, PipeFraming.MaxResponseBytes, TestContext.Current.CancellationToken);
+        return JsonSerializer.Deserialize<PipeResponse>(raw!, PipeJson.Options)!;
+    }
+
+    [Fact]
+    public async Task Status_query_succeeds_for_the_allowed_user()
+    {
+        var r = await Send(new PipeRequest(1, PipeVerbs.Status, null));
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal("NetAuditor", r.Data!.Value.GetProperty("product").GetString());
+    }
+
+    [Fact]
+    public async Task Unknown_verb_and_wrong_version_are_rejected()
+    {
+        Assert.Equal("Unknown verb.", (await Send(new PipeRequest(1, "delete-everything", null))).Error);
+        Assert.StartsWith("Unsupported protocol version", (await Send(new PipeRequest(99, PipeVerbs.Status, null))).Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Invalid_arguments_are_rejected_with_a_message()
+    {
+        var r = await Send(new PipeRequest(1, PipeVerbs.Connections, new() { ["since"] = "1y; DROP" }));
+        Assert.False(r.Ok);
+    }
+
+    [Fact]
+    public async Task Oversized_request_closes_the_connection()
+    {
+        using var client = NarrowClient();
+        await client.ConnectAsync(3000, TestContext.Current.CancellationToken);
+        var header = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(header, PipeFraming.MaxRequestBytes + 1);
+        await client.WriteAsync(header, TestContext.Current.CancellationToken);
+        await client.FlushAsync(TestContext.Current.CancellationToken);
+        var buffer = new byte[1];
+        Assert.Equal(0, await client.ReadAsync(buffer, TestContext.Current.CancellationToken)); // server dropped us
+    }
+
+    [Fact]
+    public void Same_user_cannot_create_a_second_server_instance()
+    {
+        // The allowed user has read/write-data rights only, not FILE_CREATE_PIPE_INSTANCE,
+        // so it cannot squat an instance and impersonate the collector to other clients.
+        Assert.ThrowsAny<Exception>(() => new NamedPipeServerStream(_pipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _server.StopAsync(CancellationToken.None);
+        _server.Dispose();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+}
+

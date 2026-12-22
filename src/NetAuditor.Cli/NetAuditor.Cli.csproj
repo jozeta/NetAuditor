@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Headless CLI. Reads from the collector over the read-only pipe. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>netauditor</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
+    <ProjectReference Include="..\NetAuditor.Platform\NetAuditor.Platform.csproj" />
+  </ItemGroup>
+</Project>
+

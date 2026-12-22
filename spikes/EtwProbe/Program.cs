@@ -114,7 +114,9 @@ Console.WriteLine("WinINet request: " + WinInetGet($"https://example.com/{Marker
 Console.WriteLine("WinHTTP request: " + WinHttpGet("example.com", $"/{Marker}/winhttp?probe={Secret}"));
 
 // Short-lived process doing one request, then exiting.
-var curl = Process.Start(new ProcessStartInfo("curl.exe", "-s -o NUL https://example.com/") { UseShellExecute = false })!;
+// Absolute System32 path: this probe runs elevated, so never resolve executables through the search path.
+var curl = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "curl.exe"), "-s -o NUL https://example.com/")
+    { UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory })!;
 curl.WaitForExit();
 int curlPid = curl.Id;
 Console.WriteLine($"short-lived curl.exe pid={curlPid} exit={curl.ExitCode}");

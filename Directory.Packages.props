@@ -1,0 +1,11 @@
+<Project>
+  <!-- Central package versions. Licence, maintenance and vulnerability checks are in docs/DEPENDENCIES.md. -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <!-- Pinned explicitly: the default resolution (3.53.4) lacks CVE fixes released in 3.54.0. -->
+    <PackageVersion Include="SQLite" Version="3.55.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.1" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+  </ItemGroup>
+</Project>

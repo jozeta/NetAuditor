@@ -56,7 +56,9 @@ static class Program
         Console.WriteLine($"TCPv6 rows: {CountTable(true, Native.AF_INET6)}  UDPv4 rows: {CountTable(false, Native.AF_INET)}  UDPv6 rows: {CountTable(false, Native.AF_INET6)}");
 
         // Compare with netstat -ano (TCP+UDP, v4+v6).
-        var psi = new ProcessStartInfo("netstat", "-ano") { RedirectStandardOutput = true, UseShellExecute = false };
+        // Absolute System32 path: this probe may run elevated, so never resolve executables through the search path.
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netstat.exe"), "-ano")
+            { RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
         var lines = Process.Start(psi)!.StandardOutput.ReadToEnd().Split('\n').Select(l => l.Trim());
         int nTcp = lines.Count(l => l.StartsWith("TCP")), nUdp = lines.Count(l => l.StartsWith("UDP"));
         Console.WriteLine($"netstat -ano: TCP {nTcp}, UDP {nUdp} (taken a moment later; small drift expected)");

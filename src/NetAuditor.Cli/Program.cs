@@ -1,0 +1,169 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using NetAuditor.Cli;
+using NetAuditor.Core;
+using NetAuditor.Core.Model;
+using NetAuditor.Core.Pipe;
+using NetAuditor.Core.Processes;
+using NetAuditor.Platform.Processes;
+using NetAuditor.Platform.Sockets;
+
+// netauditor: headless access to the collector's history, plus direct read-only probes.
+var (command, options) = ParseArgs(args);
+bool json = options.ContainsKey("json");
+
+try
+{
+    switch (command)
+    {
+        case "status": await Query(PipeVerbs.Status, []); break;
+        case "connections": await Query(PipeVerbs.Connections, Pick("since", "limit", "filter")); break;
+        case "top": await Query(PipeVerbs.Top, Pick("since", "limit", "by")); break;
+        case "processes": await Query(PipeVerbs.Processes, Pick("limit")); break;
+        case "coverage": await Query(PipeVerbs.Coverage, []); break;
+        case "sockets": Sockets(options.ContainsKey("compare-netstat")); break;
+        default: Usage(); return command is "help" or "--help" or "-h" ? 0 : 2;
+    }
+    return 0;
+}
+catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException)
+{
+    Console.Error.WriteLine($"error: {ex.Message}");
+    if (ex is TimeoutException) Console.Error.WriteLine($"Is the collector running? (service {ProductInfo.CollectorServiceName}, pipe {ProductInfo.PipeName})");
+    return 1;
+}
+
+Dictionary<string, string> Pick(params string[] keys) =>
+    keys.Where(options.ContainsKey).ToDictionary(k => k, k => options[k]);
+
+async Task Query(string verb, Dictionary<string, string> queryArgs)
+{
+    using var client = CollectorClient.Connect(options.GetValueOrDefault("pipe", ProductInfo.PipeName), TimeSpan.FromSeconds(3));
+    var data = await client.QueryAsync(verb, queryArgs, CancellationToken.None);
+    if (json) { Console.WriteLine(JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true })); return; }
+
+    switch (verb)
+    {
+        case PipeVerbs.Status:
+            var s = data.Deserialize<StatusInfo>(PipeJson.Options)!;
+            Console.WriteLine($"{s.Product} collector, protocol v{s.ProtocolVersion}");
+            Console.WriteLine($"  running since   {Local(s.CollectorStartedUtc)}");
+            Console.WriteLine($"  history since   {Local(s.FirstDataUtc)}");
+            Console.WriteLine($"  flows stored    {s.FlowsStored:N0}   active {s.ActiveFlows:N0}   processes tracked {s.TrackedProcesses:N0}");
+            Console.WriteLine($"  database        {s.DatabasePath} (SQLite {s.SqliteVersion})");
+            break;
+        case PipeVerbs.Connections:
+            Table.Print(data.Deserialize<List<ConnectionRow>>(PipeJson.Options)!.Select(c => new[]
+            {
+                Local(c.LastSeenUtc, "HH:mm:ss"), $"{Path.GetFileName(c.ProcessPath ?? "?")} ({c.Pid})", c.Service ?? "",
+                $"{c.Protocol} {Arrow(c.Direction)}", c.RemoteEndpoint, c.Hostname is null ? "unknown" : $"{c.Hostname} [{Abbrev(c.HostnameSource)}]",
+                Bytes(c.BytesSent), Bytes(c.BytesReceived), c.Closed ? "closed" : "open",
+            }), "LAST", "PROCESS", "SERVICE", "PROTO", "REMOTE", "HOSTNAME [SOURCE]", "SENT", "RECV", "STATE");
+            Console.WriteLine("Hostname source: same = DNS answer to this process, other = DNS answer to another process (weaker).");
+            break;
+        case PipeVerbs.Top:
+            Table.Print(data.Deserialize<List<TopRow>>(PipeJson.Options)!.Select(t => new[]
+                { t.Key, t.Flows.ToString("N0", CultureInfo.CurrentCulture), Bytes(t.BytesSent), Bytes(t.BytesReceived) }),
+                options.GetValueOrDefault("by", "app").ToUpperInvariant(), "FLOWS", "SENT", "RECV");
+            break;
+        case PipeVerbs.Processes:
+            Table.Print(data.Deserialize<List<ProcessRow>>(PipeJson.Options)!.Select(p => new[]
+            {
+                p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path ?? "?", p.Services ?? "",
+                p.SignatureStatus ?? "pending", p.Publisher ?? "", p.FileVersion ?? "", p.Sha256 is null ? "" : p.Sha256[..12] + "…",
+            }), "PID", "STARTED", "PATH", "SERVICES", "SIGNATURE", "PUBLISHER", "VERSION", "SHA-256");
+            break;
+        case PipeVerbs.Coverage:
+            var cov = data.Deserialize<CoverageInfo>(PipeJson.Options)!;
+            Console.WriteLine($"Observation since {Local(cov.ObservationStartUtc)}, collector uptime {cov.CollectorUptime.TotalHours:F1} h");
+            Table.Print(cov.Sources.Select(h => new[]
+            {
+                h.Source, h.State, h.LastEventUtc is null ? "" : Local(h.LastEventUtc.Value, "HH:mm:ss"),
+                h.Events.ToString("N0", CultureInfo.CurrentCulture), h.EventsLost.ToString("N0", CultureInfo.CurrentCulture),
+                h.Errors.ToString("N0", CultureInfo.CurrentCulture), h.Detail ?? "",
+            }), "SOURCE", "STATE", "LAST EVENT", "EVENTS", "LOST", "ERRORS", "DETAIL");
+            Console.WriteLine("\nKnown blind spots:");
+            foreach (var b in cov.KnownBlindSpots) Console.WriteLine($"  - {b}");
+            break;
+    }
+}
+
+// Direct socket-table read, no collector needed. Used to validate against netstat.
+void Sockets(bool compare)
+{
+    var services = ServiceMap.Read();
+    var sockets = SocketTableReader.Read(pid => services.TryGetValue(pid, out var s) && s.Count > 1);
+    var names = ProcessInspector.Snapshot().ToDictionary(p => p.Pid, p => p.ExeName);
+    if (!compare)
+    {
+        Table.Print(sockets.OrderBy(s => s.Protocol).ThenBy(s => s.LocalPort).Select(s => new[]
+        {
+            s.Protocol.ToString(), $"{s.LocalAddress}:{s.LocalPort}", s.RemoteAddress is null ? "" : $"{s.RemoteAddress}:{s.RemotePort}",
+            s.TcpState?.ToString() ?? "", $"{names.GetValueOrDefault(s.Pid, "?")} ({s.Pid})",
+            ServiceAttribution.Resolve(services.TryGetValue(s.Pid, out var h) ? h : [], s.OwnerModule).Display,
+        }), "PROTO", "LOCAL", "REMOTE", "STATE", "PROCESS", "SERVICE");
+        return;
+    }
+
+    var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netstat.exe"), "-ano")
+    { RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
+    using var netstat = Process.Start(psi)!;
+    var lines = netstat.StandardOutput.ReadToEnd().Split('\n').Select(l => l.Trim()).ToList();
+    netstat.WaitForExit();
+    int tcp = sockets.Count(s => s.Protocol == TransportProtocol.Tcp), udp = sockets.Count - tcp;
+    int nsTcp = lines.Count(l => l.StartsWith("TCP", StringComparison.Ordinal)), nsUdp = lines.Count(l => l.StartsWith("UDP", StringComparison.Ordinal));
+    var svchost = sockets.Where(s => names.GetValueOrDefault(s.Pid, "").Equals("svchost.exe", StringComparison.OrdinalIgnoreCase)).ToList();
+    var attributions = svchost.Select(s => ServiceAttribution.Resolve(services.TryGetValue(s.Pid, out var h) ? h : [], s.OwnerModule).Kind).ToList();
+    Console.WriteLine($"Socket table  TCP {tcp,5}  UDP {udp,5}");
+    Console.WriteLine($"netstat -ano  TCP {nsTcp,5}  UDP {nsUdp,5}  (read a moment later; small drift is expected)");
+    Console.WriteLine($"svchost sockets: {svchost.Count}, service exact {attributions.Count(k => k == ServiceAttributionKind.Exact)}, " +
+                      $"ambiguous {attributions.Count(k => k == ServiceAttributionKind.Ambiguous)}, none {attributions.Count(k => k == ServiceAttributionKind.None)}");
+}
+
+static (string Command, Dictionary<string, string> Options) ParseArgs(string[] argv)
+{
+    var opts = new Dictionary<string, string>(StringComparer.Ordinal);
+    string cmd = argv.Length > 0 ? argv[0] : "help";
+    for (int i = 1; i < argv.Length; i++)
+    {
+        if (!argv[i].StartsWith("--", StringComparison.Ordinal)) continue;
+        string key = argv[i][2..];
+        bool hasValue = i + 1 < argv.Length && !argv[i + 1].StartsWith("--", StringComparison.Ordinal);
+        opts[key] = hasValue ? argv[++i] : "true";
+    }
+    return (cmd, opts);
+}
+
+static void Usage() => Console.WriteLine($"""
+    {ProductInfo.Name} CLI
+
+      status                                  collector status
+      connections [--since 1h] [--limit 100] [--filter text]
+      top [--by app|service|remote|host] [--since 24h] [--limit 20]
+      processes [--limit 100]                 processes with network activity, signature and hash
+      coverage                                data sources, lost events, blind spots
+      sockets [--compare-netstat]             read socket tables directly (no collector needed)
+
+      --json                                  raw JSON output
+    """);
+
+static string Local(DateTime utc, string format = "yyyy-MM-dd HH:mm:ss") =>
+    utc == DateTime.MinValue ? "-" : utc.ToLocalTime().ToString(format, CultureInfo.CurrentCulture);
+
+static string Bytes(long b) => b switch
+{
+    < 1024 => $"{b} B",
+    < 1024 * 1024 => $"{b / 1024.0:F1} KB",
+    < 1024L * 1024 * 1024 => $"{b / 1048576.0:F1} MB",
+    _ => $"{b / 1073741824.0:F2} GB",
+};
+
+static string Arrow(string direction) => direction switch { "Outbound" => "out", "Inbound" => "in", _ => "?" };
+
+static string Abbrev(string source) => source switch
+{
+    nameof(NetAuditor.Core.Dns.HostnameSource.ObservedDnsSameProcess) => "same",
+    nameof(NetAuditor.Core.Dns.HostnameSource.ObservedDnsOtherProcess) => "other",
+    _ => source,
+};

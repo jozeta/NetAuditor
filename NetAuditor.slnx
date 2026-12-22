@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NetAuditor.Cli/NetAuditor.Cli.csproj" />
+    <Project Path="src/NetAuditor.Collector/NetAuditor.Collector.csproj" />
+    <Project Path="src/NetAuditor.Core/NetAuditor.Core.csproj" />
+    <Project Path="src/NetAuditor.Platform/NetAuditor.Platform.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NetAuditor.Core.Tests/NetAuditor.Core.Tests.csproj" />
+    <Project Path="tests/NetAuditor.Platform.Tests/NetAuditor.Platform.Tests.csproj" />
+  </Folder>
+</Solution>
