@@ -64,6 +64,17 @@ public sealed partial class ChangesPage : Page, IAppPage
             MessageBar.IsOpen = true;
             return;
         }
+        // A rule changed outside the app since it was recorded is not reopened from the record: applying would
+        // silently put back the older definition.
+        var differences = recorded.DifferencesFrom(live);
+        if (differences.Count > 0)
+        {
+            MessageBar.Severity = InfoBarSeverity.Warning;
+            MessageBar.Message = "This rule was changed outside the app since it was recorded, so it is not opened for editing ("
+                + string.Join("; ", differences.Take(3)) + "). Review it on the Firewall rules page.";
+            MessageBar.IsOpen = true;
+            return;
+        }
         MainWindow.Instance?.Navigate("builder", recorded with { Enabled = live.Enabled });
     }
 

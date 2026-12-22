@@ -668,3 +668,25 @@ public class ReviewFixTests
         Assert.Contains("'ConfigCI'", author, StringComparison.Ordinal);
     }
 }
+
+public class LiveDifferenceTests
+{
+    private static readonly RuleDraft Draft = new()
+    {
+        Id = "0123456789abcdef0123456789abcdef", DisplayName = "x", Program = @"%ProgramFiles%\App\app.exe", Protocol = "TCP", RemotePorts = ["443"],
+    };
+
+    private static NetAuditor.Core.Pipe.RuleRow Row(RuleDraft d, string? remoteAddresses = null)
+    {
+        var r = d.ToFirewallRule();
+        return new(r.Id, r.DisplayName, r.Group, r.Direction.ToString(), r.Action.ToString(), r.Enabled, "Local", r.Profiles.ToString(), r.Program, r.Service, r.Package,
+            r.Protocol.ToString(), r.LocalPorts.ToString(), r.RemotePorts.ToString(), remoteAddresses ?? r.RemoteAddresses.ToString(), "Strong", "", [], "Used", null, 0, [], [], []);
+    }
+
+    [Fact]
+    public void An_unchanged_rule_has_no_differences() => Assert.Empty(Draft.DifferencesFrom(Row(Draft)));
+
+    [Fact]
+    public void A_rule_narrowed_outside_the_app_is_reported() =>
+        Assert.Contains(Draft.DifferencesFrom(Row(Draft, "192.0.2.1")), d => d.StartsWith("Remote addresses", StringComparison.Ordinal));
+}

@@ -123,7 +123,8 @@ public sealed partial class BuilderPage : Page, IAppPage
         Action = Enum.Parse<RuleAction>(TagOf(ActionBox)),
         Program = string.IsNullOrWhiteSpace(ProgramBox.Text) ? null : ProgramBox.Text.Trim(),
         Service = string.IsNullOrWhiteSpace(ServiceBox.Text) ? null : ServiceBox.Text.Trim(),
-        Protocol = TagOf(ProtocolBox),
+        // A protocol the form cannot show is kept, never replaced by what the combo box happens to show.
+        Protocol = _unrepresentable ? _original!.Protocol : TagOf(ProtocolBox),
         RemotePorts = List(RemotePortsBox),
         RemoteAddresses = List(RemoteAddressesBox),
         LocalPorts = List(LocalPortsBox),
@@ -196,13 +197,13 @@ public sealed partial class BuilderPage : Page, IAppPage
             _checked = draft;
             bool blocked = advice.Any(a => a.Severity == InfoBarSeverity.Error);
             ApplyButton.IsEnabled = !blocked && !_unrepresentable;
-            ExportButton.IsEnabled = true;
+            ExportButton.IsEnabled = !_unrepresentable;
         }
         catch (DataUnavailableException ex)
         {
             PreviewText.Text = $"The history could not be checked: {ex.Message}";
             _checked = draft;
-            ExportButton.IsEnabled = true;
+            ExportButton.IsEnabled = !_unrepresentable;
             ApplyButton.IsEnabled = false;
         }
         finally { Busy.IsActive = false; }

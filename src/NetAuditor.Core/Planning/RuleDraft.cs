@@ -51,6 +51,33 @@ public sealed partial record RuleDraft
         return m.Success ? m.Groups[1].Value : null;
     }
 
+    /// <summary>
+    /// Where the rule as it is now (a Firewall rules row) differs from this draft, field by field. Empty when
+    /// every field the row carries matches. Used before editing: a rule changed outside the app is not
+    /// silently reverted to an older definition.
+    /// </summary>
+    public IReadOnlyList<string> DifferencesFrom(Pipe.RuleRow live)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        var r = ToFirewallRule();
+        var diffs = new List<string>();
+        void Check(string field, string? expected, string? actual, StringComparison cmp = StringComparison.Ordinal)
+        {
+            if (!string.Equals(expected ?? "", actual ?? "", cmp)) diffs.Add($"{field}: recorded \"{expected}\", now \"{actual}\"");
+        }
+        Check("Direction", r.Direction.ToString(), live.Direction);
+        Check("Action", r.Action.ToString(), live.Action);
+        Check("Profiles", r.Profiles.ToString(), live.Profiles);
+        Check("Program", r.Program, live.Program, StringComparison.OrdinalIgnoreCase);
+        Check("Service", r.Service, live.Service, StringComparison.OrdinalIgnoreCase);
+        Check("Package", r.Package, live.Package, StringComparison.OrdinalIgnoreCase);
+        Check("Protocol", r.Protocol.ToString(), live.Protocol);
+        Check("Local ports", r.LocalPorts.ToString(), live.LocalPorts);
+        Check("Remote ports", r.RemotePorts.ToString(), live.RemotePorts);
+        Check("Remote addresses", r.RemoteAddresses.ToString(), live.RemoteAddresses);
+        return diffs;
+    }
+
     public static bool IsValidId(string? id) => id is not null && IdPattern().IsMatch(id);
 
     public static string NewId() => Guid.NewGuid().ToString("N");
