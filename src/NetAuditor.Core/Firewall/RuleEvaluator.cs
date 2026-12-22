@@ -90,7 +90,9 @@ public sealed class RuleEvaluator
             yes[RuleAction.AllowBypass].Clear(); maybe[RuleAction.AllowBypass].Clear();
         }
 
-        DefaultAction fallback = query.Direction == RuleDirection.Inbound ? profile.EffectiveInbound : profile.EffectiveOutbound;
+        // "Block all incoming connections" blocks inbound whatever the default action says.
+        DefaultAction fallback = inboundAllowsIgnored ? DefaultAction.Block
+            : query.Direction == RuleDirection.Inbound ? profile.EffectiveInbound : profile.EffectiveOutbound;
         var defaultDecision = fallback == DefaultAction.Allow ? Decision.Allow : Decision.Block;
         var candidates = maybe.Values.SelectMany(r => r).ToImmutableArray();
 
@@ -99,11 +101,17 @@ public sealed class RuleEvaluator
             return new Verdict(Decision.Unknown, EvaluationBasis.Unknown, [.. yes[RuleAction.AllowBypass]], candidates,
                 reasons.Append("An authenticated-bypass rule matches; it applies only to IPsec-authenticated traffic, which is not evaluated.").ToImmutableArray());
 
-        // 2. Block rules.
-        if (yes[RuleAction.Block].Count > 0)
-            return new Verdict(Decision.Block, EvaluationBasis.Evaluated, [.. yes[RuleAction.Block]], candidates, reasons.ToImmutable());
+        bool bypassPossible = maybe[RuleAction.AllowBypass].Count > 0;
 
-        bool blockPossible = maybe[RuleAction.Block].Count > 0 || maybe[RuleAction.AllowBypass].Count > 0;
+        // 2. Block rules. An undecided bypass rule could still override them.
+        if (yes[RuleAction.Block].Count > 0)
+        {
+            if (!bypassPossible) return new Verdict(Decision.Block, EvaluationBasis.Evaluated, [.. yes[RuleAction.Block]], candidates, reasons.ToImmutable());
+            reasons.Add("A block rule matches, but an authenticated-bypass rule may override it; its conditions could not be decided.");
+            return new Verdict(Decision.Unknown, EvaluationBasis.Unknown, [.. yes[RuleAction.Block]], candidates, reasons.ToImmutable());
+        }
+
+        bool blockPossible = maybe[RuleAction.Block].Count > 0;
 
         // 3. Allow rules.
         if (yes[RuleAction.Allow].Count > 0)
@@ -115,7 +123,7 @@ public sealed class RuleEvaluator
 
         // 4. Profile default. Undecided rules matter only if they could lead somewhere else.
         reasons.Add($"No rule decides: the {query.Profile} profile default ({(fallback == DefaultAction.Allow ? "allow" : "block")}) applies.");
-        bool allowPossible = maybe[RuleAction.Allow].Count > 0;
+        bool allowPossible = maybe[RuleAction.Allow].Count > 0 || bypassPossible;
         bool couldDiffer = defaultDecision == Decision.Block ? allowPossible && !inboundAllowsIgnored : blockPossible;
         if (couldDiffer)
         {
@@ -168,7 +176,7 @@ public sealed class RuleEvaluator
         else
         {
             if (ruleProgram is not null)
-                m = MatchLogic.And(m, queryProgram is null ? Match.Unknown : MatchLogic.From(ruleProgram == queryProgram));
+                m = MatchLogic.And(m, ProgramPaths.Compare(ruleProgram, queryProgram));
             if (rule.Package is not null)
                 m = MatchLogic.And(m, query.PackageSid is null ? Match.Unknown : MatchLogic.From(string.Equals(rule.Package, query.PackageSid, StringComparison.OrdinalIgnoreCase)));
         }

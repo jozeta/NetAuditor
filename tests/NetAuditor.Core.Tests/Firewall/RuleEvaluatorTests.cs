@@ -159,4 +159,37 @@ public class RuleEvaluatorTests
         var rule = Rule("hidden", ports: "80") with { Unreadable = UnreadableParts.PortsAndProtocol };
         Assert.Equal(Decision.Unknown, Evaluator([rule]).Evaluate(Inbound(81)).Decision);
     }
+
+    [Fact]
+    public void Undecided_bypass_rule_makes_a_block_unknown()
+    {
+        var bypass = Rule("bypass", RuleAction.AllowBypass) with { SecurityConditions = ["OverrideBlockRules"] };
+        Assert.Equal(Decision.Unknown, Evaluator([bypass, Rule("block", RuleAction.Block)]).Evaluate(Inbound(80)).Decision);
+        Assert.Equal(Decision.Unknown, Evaluator([bypass]).Evaluate(Inbound(80)).Decision); // default block, bypass may allow
+    }
+
+    [Fact]
+    public void Block_all_inbound_wins_over_a_default_inbound_allow()
+    {
+        FirewallProfileSettings[] p = [Profile(FirewallProfiles.Domain), Profile(FirewallProfiles.Private),
+            Profile(FirewallProfiles.Public, inbound: DefaultAction.Allow, allowInbound: GpoBool.False)];
+        Assert.Equal((Decision.Block, EvaluationBasis.Evaluated), (Evaluator([], p).Evaluate(Inbound(80)).Decision, Evaluator([], p).Evaluate(Inbound(80)).Basis));
+    }
+
+    [Theory]
+    [InlineData(@"%UnknownVar%\app.exe")]
+    [InlineData(@"C:\PROGRA~1\App\app.exe")]
+    [InlineData(@"..\..\app.exe")]
+    public void Unresolved_rule_paths_are_unknown_never_no(string program)
+    {
+        var v = Evaluator([Rule("r", program: program)]).Evaluate(Inbound(80, program: @"C:\Program Files\App\app.exe"));
+        Assert.Equal(Decision.Unknown, v.Decision);
+    }
+
+    [Fact]
+    public void Dot_segments_are_resolved_lexically()
+    {
+        var v = Evaluator([Rule("r", program: @"C:\Program Files\Other\..\App\.\app.exe")]).Evaluate(Inbound(80, program: @"C:\Program Files\App\app.exe"));
+        Assert.Equal(Decision.Allow, v.Decision);
+    }
 }

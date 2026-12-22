@@ -34,7 +34,7 @@ public static class RuleRelations
         if (!n.LocalAddresses.IsSubsetOf(b.LocalAddresses) || !n.RemoteAddresses.IsSubsetOf(b.RemoteAddresses)) return false;
 
         // Application, package, service.
-        if (broad.Program is not null && broad.Program != narrow.Program) return false;
+        if (broad.Program is not null && (broad.Program != narrow.Program || !ProgramPaths.IsResolved(broad.Program))) return false;
         if (b.Package is not null && !string.Equals(b.Package, n.Package, StringComparison.OrdinalIgnoreCase)) return false;
         if (b.Service is not null)
         {
@@ -72,7 +72,8 @@ public static class RuleRelations
         m = MatchLogic.And(m, x.RemoteAddresses.Overlaps(y.RemoteAddresses));
         if (m == Match.No) return m;
 
-        if (a.Program is not null && b.Program is not null && a.Program != b.Program) return Match.No;
+        if (a.Program is not null && b.Program is not null) m = MatchLogic.And(m, ProgramPaths.Compare(a.Program, b.Program));
+        if (m == Match.No) return m;
         if (x.Package is not null && y.Package is not null && !string.Equals(x.Package, y.Package, StringComparison.OrdinalIgnoreCase)) return Match.No;
         if (x.Service is not null && y.Service is not null && x.Service != "*" && y.Service != "*"
             && !string.Equals(x.Service, y.Service, StringComparison.OrdinalIgnoreCase)) return Match.No;

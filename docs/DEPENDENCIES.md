@@ -10,6 +10,7 @@ Last check: 2026-12-22. `dotnet list package --vulnerable --include-transitive` 
 | Microsoft.Data.Sqlite | 11.0.1 | Collector | History database | MIT | Microsoft (.NET), active |
 | SQLite (native library) | 3.55.0 | Collector | Native SQLite engine. Pinned because the default resolution (3.53.4) lacks CVE fixes from 3.54.0. A test asserts version ≥ 3.54.0. | Public domain | sqlite.org, active |
 | Microsoft.Extensions.Hosting.WindowsServices | 11.0.1 | Collector | Run as a Windows service, plus Event Log logging | MIT | Microsoft (.NET), active |
+| System.Management | 11.0.1 | Platform (Collector, CLI) | Read-only CIM queries of the effective firewall policy (`root\StandardCimv2`, context `PolicyStore=ActiveStore`), SecurityCenter2 and services. Chosen over Microsoft.Management.Infrastructure (archived repository) after the Phase 2 spike: same rule counts, same speed. Only `Get`/query methods are used. | MIT | Microsoft (.NET runtime), active |
 | xunit.v3 | 4.0.4 | tests only | Test framework on Microsoft.Testing.Platform | Apache-2.0 | active |
 
 ## Deliberately not used

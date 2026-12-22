@@ -77,7 +77,7 @@ Findings:
 
 ## 4. Effective rules and inventory
 
-- Bulk CIM with `CimOperationOptions.SetCustomOption("PolicyStore","ActiveStore")` via `Microsoft.Management.Infrastructure` 3.0.0 works on .NET 10. MMI's source repository was archived in 2024. The fallback is `System.Management` with an `IWbemContext` value, to be spiked in Phase 2 behind an `IFirewallReader` interface.
+- Bulk CIM with `CimOperationOptions.SetCustomOption("PolicyStore","ActiveStore")` via `Microsoft.Management.Infrastructure` 3.0.0 works on .NET 10. MMI's source repository was archived in 2024. The fallback is `System.Management` with an `IWbemContext` value, to be spiked in Phase 2 behind an `IFirewallReader` interface. **Phase 2 result:** System.Management 11.0.1 was chosen; both libraries returned 807 rules in about 290 ms and the RSOP context returned 0, which shows that store selection works.
 - Performance: 807 rules with all 7 filter classes took 0.83 s. Extrapolating, 2,000 rules should load in about 2 s, which leaves room for assessment within the 5 s goal.
 - Rule properties include `PolicyStoreSourceType`, `PolicyAppId`, `Owner` (package SID), `PackageFamilyName`, `RemoteDynamicKeywordAddresses`, `EdgeTraversalPolicy` and `Status`. Origin per rule comes from `PolicyStoreSourceType` and `PolicyStoreSource`.
 - Stores: `PersistentStore` and `RSOP` are readable. `RSOP` returned 0 rules and 0 profiles, which is evidence of no Group Policy firewall settings. `MDM` returned Access denied even elevated, so Phase 2 will test it as LocalSystem; registry evidence is the fallback.

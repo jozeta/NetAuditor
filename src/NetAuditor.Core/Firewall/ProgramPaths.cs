@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace NetAuditor.Core.Firewall;
 
@@ -6,13 +7,14 @@ namespace NetAuditor.Core.Firewall;
 /// Normalises program paths from firewall rules and from processes so they can be compared.
 /// Rules often store paths with environment variables (<c>%SystemRoot%\system32\svchost.exe</c>);
 /// processes report full paths. Variables are expanded with values supplied by the caller (Core
-/// makes no system calls), and comparison is case-insensitive, as on NTFS by default.
+/// makes no system calls), <c>.</c> and <c>..</c> segments are resolved lexically, and comparison is
+/// case-insensitive, as on NTFS by default.
 /// </summary>
-public static class ProgramPaths
+public static partial class ProgramPaths
 {
     /// <summary>
-    /// Returns the normalised path, or null for "Any". Unknown variables are kept verbatim, so such a
-    /// path never equals an expanded one by accident.
+    /// Returns the normalised path, or null for "Any". Unknown variables are kept verbatim; such a
+    /// path is not <see cref="IsResolved"/>, and comparisons with it are Unknown.
     /// </summary>
     public static string? Normalize(string? path, Func<string, string?> environment)
     {
@@ -20,9 +22,9 @@ public static class ProgramPaths
         if (string.IsNullOrWhiteSpace(path)) return null;
         string p = path.Trim().Trim('"');
         if (p.Equals("Any", StringComparison.OrdinalIgnoreCase) || p == "*") return null;
-        if (p.Equals("System", StringComparison.OrdinalIgnoreCase)) return "System";
+        if (p.Equals("System", StringComparison.OrdinalIgnoreCase)) return "SYSTEM";
 
-        var result = new StringBuilder(p.Length + 32);
+        var expanded = new StringBuilder(p.Length + 32);
         int i = 0;
         while (i < p.Length)
         {
@@ -30,18 +32,50 @@ public static class ProgramPaths
             int end = start < 0 ? -1 : p.IndexOf('%', start + 1);
             if (start < 0 || end < 0)
             {
-                result.Append(p, i, p.Length - i);
+                expanded.Append(p, i, p.Length - i);
                 break;
             }
-            result.Append(p, i, start - i);
+            expanded.Append(p, i, start - i);
             string name = p[(start + 1)..end];
-            result.Append(environment(name) is { Length: > 0 } value ? value : $"%{name}%");
+            expanded.Append(environment(name) is { Length: > 0 } value ? value : $"%{name}%");
             i = end + 1;
         }
-        // Collapse doubled separators and use one separator style, so "C:\\Windows\\" equals "C:\Windows\".
-        string normal = result.ToString().Replace('/', '\\');
-        while (normal.Contains(@"\\", StringComparison.Ordinal) && !normal.StartsWith(@"\\", StringComparison.Ordinal))
-            normal = normal.Replace(@"\\", @"\", StringComparison.Ordinal);
-        return normal.ToUpperInvariant();
+
+        // One separator style; keep a leading "\\" (UNC or device path) and drop empty and "." segments.
+        string text = expanded.ToString().Replace('/', '\\');
+        string prefix = text.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\" : "";
+        var segments = new List<string>();
+        foreach (var segment in text[prefix.Length..].Split('\\'))
+        {
+            if (segment.Length == 0 || segment == ".") continue;
+            if (segment == ".." && segments.Count > 1) { segments.RemoveAt(segments.Count - 1); continue; } // never above the drive
+            segments.Add(segment);
+        }
+        return (prefix + string.Join('\\', segments)).ToUpperInvariant();
     }
+
+    /// <summary>
+    /// A normalised path names one file without further interpretation: no unexpanded variable, no
+    /// <c>..</c> left (e.g. above the drive), no 8.3 short-name segment (<c>PROGRA~1</c>), and rooted.
+    /// </summary>
+    public static bool IsResolved(string normalized)
+    {
+        ArgumentNullException.ThrowIfNull(normalized);
+        if (normalized == "SYSTEM") return true;
+        if (normalized.Contains('%', StringComparison.Ordinal)) return false;
+        if (!(normalized.Length >= 3 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\')
+            && !normalized.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        return normalized.Split('\\').All(s => s != ".." && !ShortName().IsMatch(s));
+    }
+
+    /// <summary>Compares two normalised paths: Unknown if either is missing or not resolved.</summary>
+    public static Match Compare(string? a, string? b)
+    {
+        if (a is null || b is null) return Match.Unknown;
+        if (a == b && IsResolved(a)) return Match.Yes;
+        return IsResolved(a) && IsResolved(b) ? Match.No : Match.Unknown;
+    }
+
+    [GeneratedRegex(@"~\d", RegexOptions.CultureInvariant)]
+    private static partial Regex ShortName();
 }
