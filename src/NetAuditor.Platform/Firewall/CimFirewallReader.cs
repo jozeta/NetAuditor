@@ -62,17 +62,30 @@ public static class CimFirewallReader
 
         var result = ImmutableArray.CreateBuilder<FirewallRule>(ruleRows.Count);
         int withProblems = 0;
+        var missing = new Dictionary<UnreadableParts, int>();
+        var duplicateRuleIds = ruleRows.GroupBy(r => Str(r, "InstanceID") ?? "", StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (duplicateRuleIds.Count > 0)
+            problems.Add(new SourceProblem("Firewall rules", $"{duplicateRuleIds.Count} rule ID(s) occur more than once; their conditions cannot be joined reliably and are treated as unknown."));
         foreach (var row in ruleRows)
         {
             string id = Str(row, "InstanceID") ?? "";
             var unreadable = UnreadableParts.None;
             var negated = UnreadableParts.None;
 
-            // A missing filter row for a readable class means "no condition"; an unreadable class means unknown.
-            Dictionary<string, object?>? Filter(Dictionary<string, Dictionary<string, object?>>? index, UnreadableParts part)
+            // Every rule in ActiveStore has exactly one row in each filter class (verified through the
+            // association on 807 rules). A missing row therefore means the row was not returned (e.g. a
+            // partial, access-denied enumeration), and an ID shared by several rules cannot be joined
+            // safely: both make that part unknown, never "no condition".
+            Dictionary<string, object?>? Filter(FilterIndex? index, UnreadableParts part)
             {
-                if (index is null) { unreadable |= part; return null; }
-                if (!index.TryGetValue(id, out var f)) return null;
+                if (index is null || duplicateRuleIds.Contains(id)) { unreadable |= part; return null; }
+                if (index.Ambiguous.Contains(id) || !index.Rows.TryGetValue(id, out var f))
+                {
+                    unreadable |= part;
+                    missing[part] = missing.GetValueOrDefault(part) + 1;
+                    return null;
+                }
                 if (f.TryGetValue("IsNegated", out var n) && n is true) negated |= part;
                 return f;
             }
@@ -127,6 +140,8 @@ public static class CimFirewallReader
             if (ruleProblems.Any(p => !p.StartsWith("Negated", StringComparison.Ordinal))) withProblems++;
             result.Add(rule);
         }
+        foreach (var (part, count) in missing)
+            problems.Add(new SourceProblem("Firewall rules", $"{count} rule(s) had no {part} filter row (the class returned a partial result); those conditions are treated as unknown."));
         if (withProblems > 0)
             problems.Add(new SourceProblem("Firewall rules", $"{withProblems} rule(s) had values that could not be interpreted; those conditions are treated as unknown."));
         return result.ToImmutable();
@@ -307,13 +322,20 @@ public static class CimFirewallReader
         }
     }
 
-    private static Dictionary<string, Dictionary<string, object?>>? Index(List<Dictionary<string, object?>>? rows)
+    /// <summary>Filter rows by InstanceID. IDs that occur more than once are ambiguous and are not joined.</summary>
+    private sealed record FilterIndex(Dictionary<string, Dictionary<string, object?>> Rows, HashSet<string> Ambiguous);
+
+    private static FilterIndex? Index(List<Dictionary<string, object?>>? rows)
     {
         if (rows is null) return null;
         var index = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
-            if (row.TryGetValue("InstanceID", out var id) && id is string s) index[s] = row;
-        return index;
+        {
+            if (!row.TryGetValue("InstanceID", out var id) || id is not string s) continue;
+            if (!index.TryAdd(s, row)) ambiguous.Add(s);
+        }
+        return new FilterIndex(index, ambiguous);
     }
 
     private static string? Str(Dictionary<string, object?>? row, string name) =>
