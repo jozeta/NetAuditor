@@ -148,6 +148,7 @@ public sealed class ProgramPathChecks : ICheck
             string program = rules[0].Program!;
             var facts = context.Files?.Lookup(program);
             if (context.Files is not null && facts?.Exists is null) unverified.Add((program, facts?.SignatureDetail, rules.Count));
+            else if (facts is { UserWritable: null } && !InUserProfile.IsMatch(path)) unverified.Add((program, "write access could not be read", rules.Count));
             ImmutableArray<string> ruleIds = [.. rules.Select(r => r.Id)];
             string fix(string local) => rules.All(r => r.Origin.IsLocal()) ? local : RuleText.Fix(rules.First(r => !r.Origin.IsLocal()), local);
             ImmutableArray<string> evidence(string fact) =>

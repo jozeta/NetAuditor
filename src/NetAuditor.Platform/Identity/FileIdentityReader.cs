@@ -115,7 +115,10 @@ public sealed unsafe class FileIdentityReader
         string? device = _devices.DeviceForDrive(full[..2]);
         if (device is null) return null;
 
-        string ntPath = device + full[2..].TrimEnd('\\');
+        // Keep the backslash of a drive root ("C:\\" -> device + "\\"), trim it elsewhere.
+        string rest = full[2..];
+        if (rest.Length > 1) rest = rest.TrimEnd('\\');
+        string ntPath = device + rest;
         int status = Open(ntPath, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, out var handle,
             READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE, directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
         using (handle)
@@ -130,10 +133,20 @@ public sealed unsafe class FileIdentityReader
             try
             {
                 var bytes = new ReadOnlySpan<byte>(descriptor, (int)GetSecurityDescriptorLength(descriptor)).ToArray();
-                return new System.Security.AccessControl.RawSecurityDescriptor(bytes, 0).DiscretionaryAcl;
+                // A NULL DACL (none present) grants everyone full access: represent it as exactly that.
+                return new System.Security.AccessControl.RawSecurityDescriptor(bytes, 0).DiscretionaryAcl ?? EveryoneFullControl();
             }
             finally { LocalFree((nint)descriptor); }
         }
+    }
+
+    private static System.Security.AccessControl.RawAcl EveryoneFullControl()
+    {
+        var acl = new System.Security.AccessControl.RawAcl(System.Security.AccessControl.RawAcl.AclRevision, 1);
+        acl.InsertAce(0, new System.Security.AccessControl.CommonAce(System.Security.AccessControl.AceFlags.None,
+            System.Security.AccessControl.AceQualifier.AccessAllowed, unchecked((int)0x1F01FF), // FILE_ALL_ACCESS
+            new System.Security.Principal.SecurityIdentifier("S-1-1-0"), false, null));
+        return acl;
     }
 
     private static int Open(string ntPath, uint share, out SafeFileHandle handle) =>

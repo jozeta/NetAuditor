@@ -128,4 +128,11 @@ public class FirewallReaderTests
     [InlineData("S-1-5-32-545", true)]
     public void Only_known_privileged_accounts_are_administrative(string sid, bool nonAdmin) =>
         Assert.Equal(nonAdmin, FileFactsProvider.IsNonAdministrative(new System.Security.Principal.SecurityIdentifier(sid)));
+
+    [Fact]
+    public void Drive_root_acl_is_readable()
+    {
+        string root = Path.GetPathRoot(Environment.SystemDirectory)!;
+        Assert.NotNull(new FileIdentityReader().ReadDacl(root, directory: true, out _));
+    }
 }

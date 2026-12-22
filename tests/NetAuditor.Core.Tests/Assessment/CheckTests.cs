@@ -321,4 +321,12 @@ public class CheckTests
         Assert.Equal((Confidence.Unknown, Severity.Informational), (f.Confidence, f.Severity));
         Assert.Contains(f.Evidence, e => e.Contains("network", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Unknown_write_access_is_reported_as_unverified()
+    {
+        var facts = new Facts(new() { [@"C:\Tools\t.exe"] = new FileFacts(true, null, FileSignature.Valid, null) });
+        var f = Assert.Single(Run(new ProgramPathChecks(), Snapshot([Rule("t", program: @"C:\Tools\t.exe")]), facts));
+        Assert.Contains(f.Evidence, e => e.Contains("write access could not be read", StringComparison.Ordinal));
+    }
 }
