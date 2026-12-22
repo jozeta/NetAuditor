@@ -76,7 +76,7 @@ This combination has not been tested in the VM, so LocalSystem stays the default
 
 Windows removes every other privilege of LocalSystem from the service's token.
 
-> **Unverified:** the privilege list has not been run in the VM. If a source shows as degraded on the Coverage page after you install with `-RestrictPrivileges`, uninstall and install again without the switch.
+> **Verified in the VM** (Windows 11 26300, 2026-12-22): with `-RestrictPrivileges`, every source on the Coverage page reported OK or Running and traffic was recorded. If a source shows as degraded on another Windows build, uninstall and install again without the switch.
 
 ## Clear history
 
@@ -112,4 +112,4 @@ The script always:
 
 Pending automatic rollbacks, the scheduled tasks under `\NetAuditor\`, are left in place, because they protect a change you have not confirmed.
 
-> **Unverified:** `Install.ps1`, `Uninstall.ps1` and `Clear-History.ps1` have only been parse-checked, in PowerShell 7 and 5.1. They change services and the firewall, so they may only run in the disposable VM, never on the development computer. `Build-Package.ps1` was run, and the published app was started on synthetic data.
+> **Verified in the VM** (Windows 11 Pro 26300, Windows PowerShell 5.1, 2026-12-22) with `tests/vm-kit/Run-InstallTests.ps1`: install, refusal of a second install, service settings, admin-only folders, pipe access (installing user unelevated: yes; another user: no), Coverage, `netauditor report`, `Clear-History.ps1`, uninstall with `-KeepHistory -KeepRules`, reinstall with `-RestrictPrivileges`, and uninstall with `-RemoveHistory -RemoveRules -AllowOutboundAgain`. See `docs/vm-validation-install.md`. Not verified: "Clear history…" in Settings (through UAC) and detection of Group Policy or MDM rules (needs a managed VM).
