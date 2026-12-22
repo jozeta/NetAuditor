@@ -36,7 +36,7 @@ public sealed class CollectorWorker(
     private readonly Channel<(long ProcessRowId, ProcessKey Process, string Path)> _identityRequests = Channel.CreateBounded<(long, ProcessKey, string)>(
         new BoundedChannelOptions(10_000) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly HashSet<long> _identityRequested = [];
-    private long _identityDrops;
+    private long _identityDrops, _impossibleStarts;
     private readonly FileIdentityReader _identityReader = new();
 
     private volatile IReadOnlyDictionary<int, IReadOnlyList<string>> _services = new Dictionary<int, IReadOnlyList<string>>();
@@ -158,13 +158,23 @@ public sealed class CollectorWorker(
                 break;
             case ProcessStartEvent s:
                 // Capture details now: short-lived processes may be gone by the time traffic is flushed.
+                // The event is a claim (any running program can write events under this provider):
+                // check it against the live process with that PID.
                 var details = ProcessInspector.Inspect(s.Pid, s.ParentPid, startedBeforeCollector: false);
-                // The PID may already belong to a newer process: use live details only for this instance.
+                if (details is not null && details.Key.CreateTimeUtc < s.CreateTimeUtc - ProcessRegistry.StartTimeTolerance)
+                {
+                    // An older process still holds this PID, so a later start with it is impossible.
+                    if (Interlocked.Increment(ref _impossibleStarts) == 1)
+                        log.LogWarning("Ignored a process-start event for PID {Pid}: an older process still holds that PID. Events may be forged.", s.Pid);
+                    break;
+                }
+                // A newer process with this PID means the event's process already exited (PID reused).
                 if (details is not null && (details.Key.CreateTimeUtc - s.CreateTimeUtc).Duration() > ProcessRegistry.StartTimeTolerance) details = null;
                 _registry.Register(new ProcessRecord
                 {
                     Key = new ProcessKey(s.Pid, s.CreateTimeUtc),
                     ImagePath = details?.ImagePath ?? s.ImagePath,
+                    PathFromEventOnly = details?.ImagePath is null && s.ImagePath is not null,
                     ParentPid = s.ParentPid,
                     ParentKey = Known(_registry.Resolve(s.ParentPid, s.CreateTimeUtc)),
                     UserSid = details?.UserSid,
@@ -364,8 +374,10 @@ public sealed class CollectorWorker(
             new("Event queue", Interlocked.Read(ref _queueDrops) == 0 ? "OK" : "Dropping", null, 0, Interlocked.Read(ref _queueDrops), 0,
                 $"Capacity {_o.EventQueueCapacity}; dropped events are counted as lost."),
             new("Socket tables", _socketErrors == 0 ? "OK" : "Degraded", _lastSocketReadUtc, _socketReads, 0, _socketErrors, _lastSocketError),
-            new("Process attribution", "OK", null, _registry.Count, 0, Interlocked.Read(ref _unattributed),
-                "Errors = events whose process could not be identified (shown as unknown)."),
+            new("Process attribution", Interlocked.Read(ref _impossibleStarts) == 0 ? "OK" : "Suspicious", null, _registry.Count, 0, Interlocked.Read(ref _unattributed),
+                Interlocked.Read(ref _impossibleStarts) == 0
+                    ? "Errors = events whose process could not be identified (shown as unknown)."
+                    : $"{Interlocked.Read(ref _impossibleStarts)} process-start events were impossible (PID still held by an older process) and were ignored: events may be forged."),
             new("File identity", Interlocked.Read(ref _identityErrors) + Interlocked.Read(ref _identityDrops) == 0 ? "OK" : "Degraded", null,
                 _identityRequested.Count, Interlocked.Read(ref _identityDrops), Interlocked.Read(ref _identityErrors),
                 "Revocation is not checked online (no network access). Files on network paths or behind links are not opened."),

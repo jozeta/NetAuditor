@@ -7,6 +7,12 @@ public sealed record ProcessRecord
 {
     public required ProcessKey Key { get; init; }
     public string? ImagePath { get; init; }
+
+    /// <summary>
+    /// True if <see cref="ImagePath"/> comes only from an ETW event, which any running program could
+    /// have written. A path read from the live process replaces it.
+    /// </summary>
+    public bool PathFromEventOnly { get; init; }
     public ProcessKey? ParentKey { get; init; }
     public int ParentPid { get; init; }
     public string? UserSid { get; init; }
@@ -109,9 +115,14 @@ public sealed class ProcessRegistry
         return removed;
     }
 
+    private static bool TakeUpdatePath(ProcessRecord old, ProcessRecord update) =>
+        update.ImagePath is not null && (old.ImagePath is null || old.PathFromEventOnly || !update.PathFromEventOnly);
+
     private static ProcessRecord Merge(ProcessRecord old, ProcessRecord update) => old with
     {
-        ImagePath = update.ImagePath ?? old.ImagePath,
+        // A path read from the live process always wins over one that came only from an event.
+        ImagePath = TakeUpdatePath(old, update) ? update.ImagePath : old.ImagePath,
+        PathFromEventOnly = TakeUpdatePath(old, update) ? update.PathFromEventOnly : old.PathFromEventOnly,
         ParentKey = update.ParentKey ?? old.ParentKey,
         ParentPid = update.ParentPid != 0 ? update.ParentPid : old.ParentPid,
         UserSid = update.UserSid ?? old.UserSid,

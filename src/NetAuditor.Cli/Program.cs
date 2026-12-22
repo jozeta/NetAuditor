@@ -70,9 +70,9 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
         case PipeVerbs.Processes:
             Table.Print(data.Deserialize<List<ProcessRow>>(PipeJson.Options)!.Select(p => new[]
             {
-                p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path ?? "?", p.Services ?? "",
+                p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path is null ? "?" : p.PathUnverified ? $"{p.Path} (from event, unverified)" : p.Path, p.Services ?? "",
                 p.SignatureStatus ?? "pending", p.Publisher ?? "", p.FileVersion ?? "", p.Sha256 is not { Length: >= 12 } ? "" : p.Sha256[..12] + "…",
-                p.SignatureStatus is null ? "" : p.PathMatchesRunningProcess == true ? "path, process running" : "path only",
+                p.SignatureStatus is null ? "" : p.PathUnverified ? "unverified path" : p.PathMatchesRunningProcess == true ? "path, process running" : "path only",
             }), "PID", "STARTED", "PATH", "SERVICES", "SIGNATURE", "PUBLISHER", "VERSION", "SHA-256", "MATCHED BY");
             Console.WriteLine("Matched by: the identity is of the file at the process's path. \"process running\" = the process still reported that path when the file was checked. Neither proves the file is what ran.");
             break;

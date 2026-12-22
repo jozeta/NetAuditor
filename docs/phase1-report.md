@@ -22,7 +22,7 @@ All validation was **read-only**: the collector ran elevated in console mode aga
 
 ## Test results
 
-`dotnet test --solution NetAuditor.slnx`: **96 passed, 0 failed** (Core 64, Platform 32).
+`dotnet test --solution NetAuditor.slnx`: **98 passed, 0 failed** (Core 65, Platform 33).
 - **Core:**
   - address and port decoding;
   - process registry and PID reuse;
@@ -71,8 +71,8 @@ The working set is within target but close to it. Most of it is shared .NET runt
 
 ## Security review
 
-The background security reviews raised 19 findings over four rounds. All were addressed in commits `d837c77`, `38931d3`, `fe2ce2d` and `7450ecb`. Remaining limits are documented in the code and listed on the Coverage page:
-- **Faked events:** a program already running on the computer can write events under the providers read here. Its DNS answers never label other programs. Its network events cannot yet be told apart from real ones. The follow-up is to evaluate the kernel's own trace events (system logger mode) in the VM.
+The background security reviews raised 20 findings over five rounds. All were addressed in commits `d837c77`, `38931d3`, `fe2ce2d`, `7450ecb` and the final Phase 1 commit. Remaining limits are documented in the code and listed on the Coverage page:
+- **Faked events:** a program already running on the computer can write events under the providers read here. Its DNS answers never label other programs. A process-start event is checked against the live process with that PID: an impossible start (the PID is still held by an older process) is ignored and flagged on Coverage, and a path known only from an event is stored and shown as "unverified". Its network events cannot yet be told apart from real ones. The follow-up is to evaluate the kernel's own trace events (system logger mode) in the VM.
 - **Signature binding:** a program's signature is that of the file at its path when it was checked. The record says whether the process still reported that path at the time; this is a path match, not proof of content.
 
 ## Not verified
@@ -87,3 +87,4 @@ The background security reviews raised 19 findings over four rounds. All were ad
 
 - The CLI hand-parses its few options instead of using System.CommandLine (see `docs/DEPENDENCIES.md`).
 - Database schema v1 is the unreleased baseline. Incompatible development databases are refused, not migrated.
+

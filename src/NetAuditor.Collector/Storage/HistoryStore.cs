@@ -181,7 +181,7 @@ public sealed class HistoryStore : IDisposable
     {
         var required = new Dictionary<string, string[]>
         {
-            ["process"] = ["sha256", "path_matches_running"],
+            ["process"] = ["sha256", "path_matches_running", "path_unverified"],
             ["file_identity"] = ["sha256", "checked_ms"],
             ["flow"] = ["process_id"],
         };
@@ -212,7 +212,7 @@ public sealed class HistoryStore : IDisposable
                     id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, start_ms INTEGER NOT NULL, exit_ms INTEGER,
                     path TEXT, parent_pid INTEGER, parent_start_ms INTEGER, user_sid TEXT, package TEXT,
                     services TEXT, started_before_collector INTEGER NOT NULL, first_seen_ms INTEGER NOT NULL,
-                    sha256 TEXT, path_matches_running INTEGER,
+                    sha256 TEXT, path_matches_running INTEGER, path_unverified INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(pid, start_ms));
                 CREATE TABLE file_identity(
                     path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT,
@@ -275,10 +275,13 @@ public sealed class HistoryStore : IDisposable
     {
         ArgumentNullException.ThrowIfNull(p);
         using var cmd = Cmd("""
-            INSERT INTO process(pid, start_ms, exit_ms, path, parent_pid, parent_start_ms, user_sid, package, services, started_before_collector, first_seen_ms)
-            VALUES ($pid, $start, $exit, $path, $ppid, $pstart, $sid, $pkg, $svc, $before, $now)
+            INSERT INTO process(pid, start_ms, exit_ms, path, path_unverified, parent_pid, parent_start_ms, user_sid, package, services, started_before_collector, first_seen_ms)
+            VALUES ($pid, $start, $exit, $path, $unverified, $ppid, $pstart, $sid, $pkg, $svc, $before, $now)
             ON CONFLICT(pid, start_ms) DO UPDATE SET
-                exit_ms = COALESCE(excluded.exit_ms, exit_ms), path = COALESCE(excluded.path, path),
+                exit_ms = COALESCE(excluded.exit_ms, exit_ms),
+                -- a path read from the live process replaces one that came only from an event, never the reverse
+                path = CASE WHEN excluded.path IS NOT NULL AND (path IS NULL OR path_unverified = 1 OR excluded.path_unverified = 0) THEN excluded.path ELSE path END,
+                path_unverified = CASE WHEN excluded.path IS NOT NULL AND (path IS NULL OR path_unverified = 1 OR excluded.path_unverified = 0) THEN excluded.path_unverified ELSE path_unverified END,
                 user_sid = COALESCE(excluded.user_sid, user_sid), package = COALESCE(excluded.package, package),
                 services = CASE WHEN excluded.services <> '' THEN excluded.services ELSE services END
             RETURNING id;
@@ -287,6 +290,7 @@ public sealed class HistoryStore : IDisposable
         cmd.Parameters.AddWithValue("$start", Ms(p.Key.CreateTimeUtc));
         cmd.Parameters.AddWithValue("$exit", (object?)MsOrNull(p.ExitTimeUtc) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$path", (object?)p.ImagePath ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$unverified", p.PathFromEventOnly ? 1 : 0);
         cmd.Parameters.AddWithValue("$ppid", p.ParentPid);
         cmd.Parameters.AddWithValue("$pstart", (object?)MsOrNull(p.ParentKey?.CreateTimeUtc) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$sid", (object?)p.UserSid ?? DBNull.Value);

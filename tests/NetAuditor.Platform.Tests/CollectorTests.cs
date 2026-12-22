@@ -114,6 +114,21 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void Stored_event_path_is_marked_unverified_and_replaced_by_a_verified_one()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            var key = new ProcessKey(20, T0);
+            store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\claimed.exe", PathFromEventOnly = true }, "", T0);
+            Assert.True(new HistoryQueries(Db).Processes(10).Single().PathUnverified);
+            store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\real.exe" }, "", T0);
+            store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\forged.exe", PathFromEventOnly = true }, "", T0);
+        }
+        var row = new HistoryQueries(Db).Processes(10).Single();
+        Assert.Equal((@"C:\real.exe", false), (row.Path, row.PathUnverified));
+    }
+
+    [Fact]
     public void Directory_created_by_a_standard_user_is_not_trusted()
     {
         // Under %ProgramData% a standard user can pre-create the folder; such a folder must be moved aside.

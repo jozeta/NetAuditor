@@ -72,7 +72,10 @@ public sealed record ProcessRow(
     // True: while the file was pinned, the same process instance still reported this path as its
     // image. That is a path match, not proof that this content is what runs. False or null: the
     // identity is only of the file found at that path (e.g. the process had already exited).
-    bool? PathMatchesRunningProcess = null);
+    bool? PathMatchesRunningProcess = null,
+    // True: the path came only from an ETW event (any running program can write those) and could not
+    // be read from the live process. Shown as unverified; its signature is not this process's identity.
+    bool PathUnverified = false);
 
 /// <summary>Health of one data source, as shown on the Coverage page.</summary>
 public sealed record SourceHealthRow(string Source, string State, DateTime? LastEventUtc, long Events, long EventsLost, long Errors, string? Detail);

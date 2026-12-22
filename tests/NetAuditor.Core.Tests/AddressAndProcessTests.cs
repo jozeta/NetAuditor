@@ -117,6 +117,18 @@ public class ProcessRegistryTests
         Assert.Equal(1, registry.PruneExited(T0.AddMinutes(30)));
         Assert.Single(registry.Live());
     }
+
+    [Fact]
+    public void Path_from_the_live_process_replaces_an_event_path_but_never_the_reverse()
+    {
+        var registry = new ProcessRegistry();
+        var key = new ProcessKey(42, T0);
+        registry.Register(new ProcessRecord { Key = key, ImagePath = @"C:\claimed.exe", PathFromEventOnly = true });
+        registry.Register(new ProcessRecord { Key = key, ImagePath = @"C:\real.exe" });
+        Assert.Equal((@"C:\real.exe", false), (registry.Get(key)!.ImagePath, registry.Get(key)!.PathFromEventOnly));
+        registry.Register(new ProcessRecord { Key = key, ImagePath = @"C:\forged.exe", PathFromEventOnly = true });
+        Assert.Equal(@"C:\real.exe", registry.Get(key)!.ImagePath);
+    }
 }
 
 public class ServiceAttributionTests

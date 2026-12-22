@@ -94,7 +94,7 @@ public sealed class HistoryQueries(string databasePath)
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT p.pid, p.start_ms, p.exit_ms, p.path, p.parent_pid, p.user_sid, p.services,
-                   fi.sha256, fi.version, fi.sig_status, fi.publisher, p.first_seen_ms, p.path_matches_running
+                   fi.sha256, fi.version, fi.sig_status, fi.publisher, p.first_seen_ms, p.path_matches_running, p.path_unverified
             FROM process p
             LEFT JOIN file_identity fi ON fi.path = p.path AND fi.sha256 = p.sha256
             ORDER BY p.first_seen_ms DESC LIMIT $limit;
@@ -107,7 +107,7 @@ public sealed class HistoryQueries(string databasePath)
             rows.Add(new ProcessRow(r.GetInt32(0), HistoryStore.FromMs(r.GetInt64(1)),
                 r.IsDBNull(2) ? null : HistoryStore.FromMs(r.GetInt64(2)), Str(r, 3), r.GetInt32(4), Str(r, 5), Str(r, 6),
                 Str(r, 7), Str(r, 8), Str(r, 9), Str(r, 10), HistoryStore.FromMs(r.GetInt64(11)),
-                r.IsDBNull(12) ? null : r.GetInt64(12) == 1));
+                r.IsDBNull(12) ? null : r.GetInt64(12) == 1, r.GetInt64(13) == 1));
         }
         return rows;
     }
