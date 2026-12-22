@@ -7,9 +7,9 @@
     NavigationCacheMode="Required">
     <ScrollViewer>
         <StackPanel Spacing="12" MaxWidth="980" HorizontalAlignment="Left">
-            <TextBlock Text="Rule builder" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+            <TextBlock Text="Rule editor" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
             <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                       Text="Build one firewall rule, see what it would have matched in the recorded history, then apply it through RuleHelper (which asks for administrator permission and shows the exact change first) or export it as a PowerShell script. Nothing changes until you confirm in RuleHelper." />
+                       Text="Build one firewall rule, see what it would have matched in the recorded history, then apply it through RuleHelper (which asks for administrator permission and shows the exact change first) or export it as a PowerShell script. Nothing changes until you confirm in RuleHelper. To plan rules for many apps at once and see their combined effect, use the Rules builder." />
             <InfoBar x:Name="ModeBar" Severity="Informational" IsClosable="False" IsOpen="False" />
             <InfoBar x:Name="ResultBar" IsClosable="True" IsOpen="False" />
 

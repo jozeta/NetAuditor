@@ -16,7 +16,7 @@
             <StackPanel Spacing="2">
                 <TextBlock Text="Rules builder" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
                 <TextBlock Style="{StaticResource PageSubtitleStyle}" TextWrapping="Wrap"
-                           Text="Pick an app, allow or block it where it connects, and see at once what your rules would change in the recorded traffic. Nothing here changes the firewall: export the rules as a PowerShell script when you are done." />
+                           Text="Pick an app, allow or block it where it connects, and see at once what your rules would change in the recorded traffic. Nothing here changes the firewall: export the rules as a PowerShell script when you are done. To write one exact rule and apply it now, use the Rule editor." />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
                 <Button x:Name="UndoButton" Click="OnUndo" IsEnabled="False" AutomationProperties.Name="Undo the last change (Ctrl+Z)" ToolTipService.ToolTip="Undo the last change (Ctrl+Z)">

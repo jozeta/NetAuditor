@@ -24,7 +24,8 @@ Nothing is sent over the internet. Internet features are off by default. Each sa
 | **Exposure** | Listening ports and whether another computer could reach them, per profile |
 | **Blocked** | Traffic the firewall dropped (needs auditing, which is opt-in) |
 | **Coverage** | Which data sources work, lost events, blind spots. A missing source means missing data, not a clean bill |
-| **Rule builder** | Write one rule, check it against existing rules and observed traffic, apply it or export it as a script |
+| **Rule editor** | Write one rule, check it against existing rules and observed traffic, apply it or export it as a script |
+| **Rules builder** | Allow or block the apps seen on the network, turn off existing local rules in the plan, and see the combined effect on the recorded traffic; export the plan as a PowerShell script with backup, timed rollback and -Remove |
 | **Changes** | Every change made through RuleHelper, with undo |
 | **Ruleset** | Build a complete default-deny ruleset from what was observed, simulate it, apply it in stages, or produce a package for your administrator |
 | **Settings** | Theme, notification area, location data, knowledge file, privacy, **Clear history…** |
