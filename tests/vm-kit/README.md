@@ -26,3 +26,18 @@ rules disabled and a missing one only warned about; default deny with a register
 idempotent second run; -Remove (rules, re-enable, defaults, pending rollback); fail closed when one rule fails
 (a command-lookup hook makes one New-NetFirewallRule throw); the timed rollback restoring the backup by itself;
 then the NetAuditor.VmTests firewall-write tests.
+
+## Install, uninstall and clear history (`Run-InstallTests.ps1`)
+
+Build the package next to the harness, then run it in the VM the same way (elevated, variable set):
+
+```powershell
+installer\Build-Package.ps1 -Output artifacts\install-kit\package
+Copy-Item tests\vm-kit\Run-InstallTests.ps1 artifacts\install-kit\
+```
+
+It installs, checks the service (automatic, quoted path, restart on failure, service SID), the admin-only program
+and data folders, that the collector answers and records test traffic, the source health on Coverage, pipe access
+(the installing user unelevated: yes; a temporary second local user: no), `netauditor report`, Clear-History,
+uninstall keeping history and rules, a reinstall with -RestrictPrivileges (source health with the reduced
+privileges), and uninstall removing history and rules with -AllowOutboundAgain. Results: `install-results.txt`.

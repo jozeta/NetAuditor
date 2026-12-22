@@ -8,12 +8,14 @@
     - created rules: only rules in the local store whose group is <Product>, the group every rule this app
       creates gets. Rules from Group Policy or MDM, and all other rules, are never touched. The firewall is
       exported to a backup first. If an outbound default is Block, removing the allow rules would cut programs
-      off, so the script then asks whether to set that default back to Allow.
+      off, so the script then asks whether to set that default back to Allow (-AllowOutboundAgain or
+      -KeepOutboundBlock answer that question in advance, for an unattended uninstall).
   Pending automatic rollbacks (scheduled tasks under \<Product>\) are left in place: they protect an unconfirmed change.
 #>
 param(
     [switch] $KeepHistory, [switch] $RemoveHistory,
-    [switch] $KeepRules, [switch] $RemoveRules
+    [switch] $KeepRules, [switch] $RemoveRules,
+    [switch] $AllowOutboundAgain, [switch] $KeepOutboundBlock
 )
 $ErrorActionPreference = 'Stop'
 # Modules load only from the PowerShell and System32 folders, never through the PSModulePath this elevated process
@@ -65,6 +67,7 @@ function Get-TrustedDataFolders {
 
 if ($KeepHistory -and $RemoveHistory) { throw 'Give -KeepHistory or -RemoveHistory, not both.' }
 if ($KeepRules -and $RemoveRules) { throw 'Give -KeepRules or -RemoveRules, not both.' }
+if ($AllowOutboundAgain -and $KeepOutboundBlock) { throw 'Give -AllowOutboundAgain or -KeepOutboundBlock, not both.' }
 
 function Ask([string] $question) {
     while ($true) {
@@ -103,7 +106,8 @@ if ($removeRules) {
     if ($blocking.Count -gt 0) {
         $names = ($blocking | ForEach-Object Name) -join ', '
         Write-Host "Outbound connections are blocked by default on: $names. Without the created allow rules, programs that rely on them stop working."
-        if (Ask "Set the default outbound action back to Allow on $names?") {
+        $allowAgain = if ($AllowOutboundAgain) { $true } elseif ($KeepOutboundBlock) { $false } else { Ask "Set the default outbound action back to Allow on $names?" }
+        if ($allowAgain) {
             foreach ($p in $blocking) { Set-NetFirewallProfile -PolicyStore PersistentStore -Name $p.Name -DefaultOutboundAction Allow }
             Write-Host 'Default outbound action set to Allow.'
         }

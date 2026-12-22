@@ -94,7 +94,7 @@ You can also run it yourself as administrator.
 Run as administrator:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ProgramFiles%\NetAuditor\Uninstall.ps1" [-KeepHistory|-RemoveHistory] [-KeepRules|-RemoveRules]
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ProgramFiles%\NetAuditor\Uninstall.ps1" [-KeepHistory|-RemoveHistory] [-KeepRules|-RemoveRules] [-AllowOutboundAgain|-KeepOutboundBlock]
 ```
 
 Without switches, the script asks two questions.
