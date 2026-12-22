@@ -98,6 +98,28 @@ public partial class ArchitectureTests
         }
     }
 
+    /// <summary>
+    /// PowerShell variable names ignore case, so a script variable such as $removeRules is the -RemoveRules switch:
+    /// assigning to it silently discards what the administrator passed (found in the VM: -RemoveRules still asked).
+    /// No elevated installer script assigns to one of its own parameters.
+    /// </summary>
+    [Theory]
+    [InlineData("Install.ps1")]
+    [InlineData("Uninstall.ps1")]
+    [InlineData("Clear-History.ps1")]
+    public void Installer_scripts_never_overwrite_their_parameters(string name)
+    {
+        string text = File.ReadAllText(Path.Combine(RepoRoot(), "installer", name));
+        var param = Regex.Match(text, @"^param\((.*?)\)\s*$", RegexOptions.Singleline | RegexOptions.Multiline);
+        Assert.True(param.Success, $"{name} has no param block.");
+        string body = text[(param.Index + param.Length)..];
+        foreach (Match p in Regex.Matches(param.Groups[1].Value, @"\$(\w+)"))
+        {
+            var assignment = Regex.Match(body, @"\$" + p.Groups[1].Value + @"\b\s*(=[^=]|\+=|-=)", RegexOptions.IgnoreCase);
+            Assert.False(assignment.Success, $"{name} assigns to its parameter ${p.Groups[1].Value} (names ignore case): {(assignment.Success ? body.Substring(assignment.Index, Math.Min(60, body.Length - assignment.Index)) : "")}");
+        }
+    }
+
     /// <summary>Elevated installer scripts pin the module path and turn auto-loading off before any other cmdlet runs.</summary>
     [Theory]
     [InlineData("Install.ps1")]
