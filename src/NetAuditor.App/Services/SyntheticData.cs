@@ -171,6 +171,9 @@ public sealed class SyntheticData : IAuditorData
         return new RulesetSimulateResult(30, result with { Programs = [.. result.Programs.Take(300)] }, composed.Notes);
     }, ct);
 
+    public Task<NetAuditor.Core.Ruleset.PackageVerification> PackageVerifyAsync(PackageVerifyRequest request, CancellationToken ct) => Task.Run(() =>
+        NetAuditor.Core.Ruleset.PackageVerifier.Verify(request.Rules, new HashSet<string>(request.ChannelRuleIds, StringComparer.Ordinal), SyntheticRules(), Environment.GetEnvironmentVariable), ct);
+
     public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Task.Run(() =>
         new DriftStateInfo(NetAuditor.Core.Ruleset.DriftBaseline.Take(SyntheticRules(), SyntheticProfiles, [], _now), [.. SyntheticUsage().Values]), ct);
 

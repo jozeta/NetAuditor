@@ -164,6 +164,7 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.RulesetGenerate => RulesetGenerate(args),
                 PipeVerbs.RulesetSimulate => RulesetSimulate(args),
                 PipeVerbs.DriftState => DriftState(),
+                PipeVerbs.PackageVerify => PackageVerify(args),
                 _ => throw new InvalidOperationException("unreachable"),
             };
             return new PipeResponse(ProductInfo.PipeProtocolVersion, true, null, JsonSerializer.SerializeToElement(data, PipeJson.Options));

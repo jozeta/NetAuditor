@@ -43,6 +43,8 @@ public sealed record RulesetProject
     /// <summary>Programs that already got their one quiet "blocked" notification.</summary>
     public List<string> NotifiedBlockedApps { get; init; } = [];
     public DriftBaseline? Baseline { get; init; }
+    /// <summary>The last administrator's package exported, for "Verify package A on this device".</summary>
+    public CentralPackage? Package { get; init; }
 
     public const int MaxBytes = 8 * 1024 * 1024;
 

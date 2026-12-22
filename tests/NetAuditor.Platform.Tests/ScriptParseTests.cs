@@ -30,6 +30,10 @@ public class ScriptParseTests
         "Register-ScheduledTask", "Get-ScheduledTask", "Get-ScheduledTaskInfo", "Unregister-ScheduledTask",
         // Functions the scripts define themselves.
         "Initialize-AdminFolder", "Initialize-StateFolder", "Backup-FirewallPolicy", "Get-LocalRuleExact", "Get-ExportState", "Save-ExportState",
+        // Group Policy and Intune package scripts.
+        "Get-GPO", "New-GPO", "Backup-GPO", "Open-NetGPO", "Save-NetGPO", "Connect-MgGraph", "Get-MgContext", "Disconnect-MgGraph",
+        "Invoke-MgGraphRequest", "Read-Host", "Get-ChildItem", "Sort-Object", "Get-All", "Find-Template", "Find-Definition", "Find-Option",
+        "New-Instance", "Get-InstanceTemplateId", "New-RuleChildren",
         "Test-RuleTarget", "Add-ExportRule", "Register-FirewallRollback", "Unregister-FirewallRollback", "Get-FirewallRollbackState", "Test-DefaultsApplied", "Assert-CreatedByThisApp",
     };
 
@@ -43,7 +47,7 @@ public class ScriptParseTests
 
     public static TheoryData<string> Scripts()
     {
-        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback" };
+        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback", "gpo-a", "gpo-b", "intune-import" };
     }
 
     private static string Build(string kind)
@@ -75,9 +79,19 @@ public class ScriptParseTests
             "confirm-rollback" => PowerShellWriter.ConfirmRollbackScript(PowerShellWriter.RollbackTaskName("0123456789abcdef0123456789abcdef")),
             "appid-deploy" => AppIdTaggingWriter.DeploymentScript("{BF61FE40-8929-4FDF-9EC2-F7A767717F0B}.cip"),
             "appid-rules" => AppIdTaggingWriter.RulesScript([rule with { PolicyAppId = "NetAuditor" }], "abcdef0123456789abcdef0123456789"),
+            "gpo-a" => CentralPackageWriter.GroupPolicyRulesScript(HostilePackage(rule)),
+            "gpo-b" => CentralPackageWriter.GroupPolicyDefaultsScript(HostilePackage(rule)),
+            "intune-import" => CentralPackageWriter.IntuneImportScript(HostilePackage(rule)),
             _ => throw new ArgumentException(kind),
         };
     }
+
+    private static NetAuditor.Core.Ruleset.CentralPackage HostilePackage(RuleDraft rule) => new()
+    {
+        PackageId = "abcdef0123456789abcdef0123456789", Title = EvilLine, Target = NetAuditor.Core.Ruleset.CentralTarget.GroupPolicy,
+        Rules = [rule], ChannelRuleIds = [rule.Id], IgnoreLocalRules = true,
+        Defaults = [new(FirewallProfiles.Public, RuleDirection.Outbound, DefaultAction.Block), new(FirewallProfiles.Public, RuleDirection.Inbound, DefaultAction.Block)],
+    };
 
     [Theory]
     [MemberData(nameof(Scripts))]

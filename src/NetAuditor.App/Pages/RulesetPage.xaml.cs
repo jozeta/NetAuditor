@@ -290,6 +290,67 @@ public sealed partial class RulesetPage : Page, IAppPage
         ApplyText.Text = result.Message;
     });
 
+    // ---- administrator's package ----
+
+    private async void OnExportPackageClick(object sender, RoutedEventArgs e) => await App.Guard(ExportPackageAsync);
+
+    private async Task ExportPackageAsync()
+    {
+        Capture();
+        TrySave();
+        if (_context is null) return;
+        if (_project.Selection.ApprovedApps.Count > 0 && _generated.Count == 0) await GenerateAsync();
+        var target = PackageTarget.SelectedIndex == 1 ? CentralTarget.Intune : CentralTarget.GroupPolicy;
+        var profiles = (PkgDomain.IsChecked == true ? FirewallProfiles.Domain : 0) | (PkgPrivate.IsChecked == true ? FirewallProfiles.Private : 0)
+                       | (PkgPublic.IsChecked == true ? FirewallProfiles.Public : 0);
+        IReadOnlyList<ChannelRule> channel;
+        try
+        {
+            channel = target == CentralTarget.Intune ? ManagementChannel.ForIntune()
+                : ManagementChannel.ForGroupPolicy([.. DomainControllers.Text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]);
+        }
+        catch (ArgumentException ex) { Show(InfoBarSeverity.Warning, ex.Message); return; }
+
+        var composed = RulesetComposer.Compose(_project.Selection, _generated, _context.Essentials, _context.Existing);
+        CentralPackage package;
+        NetAuditor.Scripting.PackageFile[] files;
+        try
+        {
+            package = CentralPackageBuilder.Build(composed.Plan, target, channel, profiles, PkgOutbound.IsChecked == true, PkgInbound.IsChecked == true,
+                PkgIgnoreLocal.IsChecked == true, $"{NetAuditor.Core.ProductInfo.Name} default-deny", DateTime.UtcNow);
+            files = [.. NetAuditor.Scripting.CentralPackageWriter.Files(package)];
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { Show(InfoBarSeverity.Warning, ex.Message); return; }
+
+        var picker = new Windows.Storage.Pickers.FolderPicker { SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(MainWindow.Instance));
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder is null) return;
+        // Each package gets its own new folder, so an older package is never mixed with or overwritten by this one.
+        string dir = Path.Combine(folder.Path, $"{NetAuditor.Core.ProductInfo.Name}-package-{package.PackageId[..8]}");
+        Directory.CreateDirectory(dir);
+        foreach (var f in files)
+            await File.WriteAllTextAsync(Path.Combine(dir, f.Name), f.Text, NetAuditor.Scripting.PowerShellWriter.FileEncoding);
+
+        _project = _project with { Package = package };
+        TrySave();
+        PackageText.Text = $"Saved {files.Length} file(s) to {dir}: package A with {package.Rules.Length} rule(s) ({package.ChannelRuleIds.Length} for the management channel), "
+            + $"package B with {package.Defaults.Length} default setting(s). Start with RolloutGuide.md."
+            + (composed.Notes.Count > 0 ? Environment.NewLine + string.Join(Environment.NewLine, composed.Notes.Take(8)) : "");
+    }
+
+    private async void OnVerifyPackageClick(object sender, RoutedEventArgs e) => await App.Guard(async () =>
+    {
+        if (_project.Package is not { } package) { PackageText.Text = "No package was exported from this app yet. Export it, deploy package A, then verify here."; return; }
+        var result = await App.Data.PackageVerifyAsync(new PackageVerifyRequest([.. package.Rules], [.. package.ChannelRuleIds]), CancellationToken.None);
+        var problems = result.Rules.Where(r => r.State != PackageRuleState.Present).Take(15)
+            .Select(r => $"{r.State}: {r.DisplayName}{(r.Channel ? " (management channel)" : "")}. {r.Detail}");
+        PackageText.Text = result.Summary
+            + (result.Conflicts.Count > 0 ? Environment.NewLine + string.Join(Environment.NewLine, result.Conflicts.Take(10)) : "")
+            + (result.ReadyForB ? "" : Environment.NewLine + string.Join(Environment.NewLine, problems));
+    });
+
     // ---- drift ----
 
     private async void OnDriftClick(object sender, RoutedEventArgs e) => await App.Guard(DriftAsync);

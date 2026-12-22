@@ -96,6 +96,17 @@ public sealed partial class PipeServer
         return new RulesetSimulateResult(RulesetDays, result with { Programs = [.. result.Programs.Take(300)] }, [.. composed.Notes, .. problems]);
     }
 
+    private PackageVerification PackageVerify(Dictionary<string, string> args)
+    {
+        var view = RulesetView();
+        if (!args.TryGetValue("package", out var json) || json.Length > PipeFraming.MaxRequestBytes) throw new ArgumentException("package must be a package-A description (JSON).");
+        PackageVerifyRequest? request;
+        try { request = JsonSerializer.Deserialize<PackageVerifyRequest>(json, PipeJson.Options); }
+        catch (JsonException) { throw new ArgumentException("package is not valid JSON."); }
+        if (request is null || request.Rules.Count == 0 || request.Rules.Count > 5000) throw new ArgumentException("package must contain 1 to 5000 rules.");
+        return PackageVerifier.Verify(request.Rules, new HashSet<string>(request.ChannelRuleIds, StringComparer.Ordinal), view.Snapshot.Rules, view.Environment);
+    }
+
     private DriftStateInfo DriftState()
     {
         var view = RulesetView();

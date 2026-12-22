@@ -134,6 +134,29 @@
                     <Button x:Name="ReturnButton" Content="Return to the previous configuration…" Click="OnReturnClick" />
                 </StackPanel>
                 <TextBlock x:Name="ApplyText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+
+                <TextBlock Text="Package for the administrator" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,0" AutomationProperties.HeadingLevel="Level2" />
+                <TextBlock TextWrapping="Wrap"
+                           Text="For computers managed by Group Policy or Intune: package A (the allow rules and the management channel) and package B (default-deny), with scripts the administrator runs and a rollout guide. Nothing is deployed from here; GPOs are created unlinked and Intune policies unassigned. The files are untested until tried in a test domain or tenant." />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <ComboBox x:Name="PackageTarget" Header="Deployed with" SelectedIndex="0" MinWidth="160">
+                        <x:String>Group Policy</x:String><x:String>Intune</x:String>
+                    </ComboBox>
+                    <TextBox x:Name="DomainControllers" Header="Domain controller addresses (Group Policy)" PlaceholderText="10.0.0.10, 10.0.0.11" MinWidth="260" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <CheckBox x:Name="PkgDomain" Content="Domain" IsChecked="True" />
+                    <CheckBox x:Name="PkgPrivate" Content="Private" IsChecked="True" />
+                    <CheckBox x:Name="PkgPublic" Content="Public" IsChecked="True" />
+                    <CheckBox x:Name="PkgOutbound" Content="B: block outbound" IsChecked="True" />
+                    <CheckBox x:Name="PkgInbound" Content="B: block inbound" IsChecked="True" />
+                    <CheckBox x:Name="PkgIgnoreLocal" Content="B: ignore local rules" IsChecked="False" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Export the package…" Click="OnExportPackageClick" />
+                    <Button x:Name="VerifyButton" Content="Verify package A on this device" Click="OnVerifyPackageClick" />
+                </StackPanel>
+                <TextBlock x:Name="PackageText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
             </StackPanel>
         </ScrollViewer>
 

@@ -94,6 +94,9 @@ public sealed class CollectorData(string pipeName) : IAuditorData
 
     public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Query<DriftStateInfo>(PipeVerbs.DriftState, [], ct);
 
+    public Task<NetAuditor.Core.Ruleset.PackageVerification> PackageVerifyAsync(PackageVerifyRequest request, CancellationToken ct) =>
+        Query<NetAuditor.Core.Ruleset.PackageVerification>(PipeVerbs.PackageVerify, new() { ["package"] = JsonSerializer.Serialize(request, PipeJson.Options) }, ct);
+
     public async Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct) =>
         await Query<List<BlockedRow>>(PipeVerbs.Blocked, new() { ["since"] = Since(since), ["limit"] = "5000" }, ct);
 

@@ -35,10 +35,12 @@ public static class PipeVerbs
     public const string RulesetSimulate = "ruleset-simulate";
     /// <summary>A compact snapshot of rules, defaults and program identities, with rule usage, for the drift check. Read-only.</summary>
     public const string DriftState = "drift-state";
+    /// <summary>Checks package A of an administrator's package against this device's effective rules (arg "package": JSON). Read-only.</summary>
+    public const string PackageVerify = "package-verify";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
         { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic, DraftCheck,
-          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState };
+          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState, PackageVerify };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -358,4 +360,7 @@ public sealed record RulesetGenerateResult(List<Ruleset.GeneratedRule> Rules, Li
 public sealed record RulesetSimulateResult(int Days, Ruleset.SimulationResult Simulation, List<string> Notes);
 
 public sealed record DriftStateInfo(Ruleset.DriftBaseline Current, List<Ruleset.RuleUseFacts> Usage);
+
+/// <summary>What <c>package-verify</c> needs: the planned rules of package A and which of them are the management channel.</summary>
+public sealed record PackageVerifyRequest(List<Planning.RuleDraft> Rules, List<string> ChannelRuleIds);
 
