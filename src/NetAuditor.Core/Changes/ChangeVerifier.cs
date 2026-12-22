@@ -97,6 +97,11 @@ public enum ChangeStatus
     Failed,
     /// <summary>The backup was imported after a failure.</summary>
     RolledBack,
+    /// <summary>
+    /// Written just before the change script starts and replaced when it ends. Left behind only if RuleHelper
+    /// stopped mid-change: the firewall may be partly changed, and the backup is available.
+    /// </summary>
+    Applying,
 }
 
 /// <summary>What RuleHelper did, kept in the changes folder (administrators write, users read) for history and undo.</summary>
@@ -123,6 +128,15 @@ public sealed record ChangeRecord
     /// <summary>The automatic rollback is still waiting: the user can confirm until it runs.</summary>
     public bool RollbackPending(DateTime nowUtc) =>
         RollbackTask is not null && RollbackConfirmedUtc is null && Status != ChangeStatus.RolledBack && RollbackDueUtc is { } due && nowUtc < due;
+
+    /// <summary>Whether <paramref name="set"/> is exactly the undo recorded for this change (same operations and rollback), and it has not been undone yet.</summary>
+    public bool IsRecordedUndo(ChangeSet set)
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        if (Undo is null || UndoneBy is not null || !string.Equals(set.UndoOf, Applied.Id, StringComparison.Ordinal)) return false;
+        return set.RollbackMinutes == Undo.RollbackMinutes
+            && JsonSerializer.Serialize(set.Operations, Options) == JsonSerializer.Serialize(Undo.Operations, Options);
+    }
 
     /// <summary>The rollback time has passed without a confirmation: Windows has most likely restored the backup.</summary>
     public bool RollbackProbablyRan(DateTime nowUtc) =>

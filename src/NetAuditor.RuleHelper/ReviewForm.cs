@@ -100,6 +100,11 @@ internal sealed class ReviewForm : Form
         foreach (var op in p.Set.Operations) sb.Append("  ").Append(++i).Append(". ").AppendLine(ChangeDescriber.Describe(op, p.Before));
         sb.AppendLine();
         sb.AppendLine("Before applying, RuleHelper saves a complete backup of the firewall policy. Every change can be undone from the app's Changes page.");
+        if (p.Set.RollbackMinutes > 0)
+            sb.AppendLine().AppendLine("AUTOMATIC ROLLBACK: before changing anything, RuleHelper registers a one-time task that restores the backup "
+                + p.Set.RollbackMinutes.ToString(CultureInfo.CurrentCulture) + " minutes after the change, unless you confirm that everything still works. It also runs after a restart, without network, and if this window is closed.");
+        if (ChangeApplier.VerifiedUndoTarget(p.Set) is { } target && target.RollbackPending(DateTime.UtcNow))
+            sb.AppendLine().AppendLine("\"" + target.Applied.Title + "\" is still waiting for confirmation. Undoing it also cancels its automatic rollback.");
         if (SystemInformation.TerminalServerSession && p.Set.Operations.Any(CouldCutRemoteAccess))
             sb.AppendLine().AppendLine("WARNING: you are connected to this computer remotely. A block rule or default-deny setting can end the remote session with no way back in.");
         if (p.ReadProblems.Count > 0)

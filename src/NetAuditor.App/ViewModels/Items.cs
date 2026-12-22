@@ -239,6 +239,7 @@ public sealed class ChangeItem(NetAuditor.Core.Changes.ChangeRecord record)
         NetAuditor.Core.Changes.ChangeStatus.VerificationFailed => "Applied, differences found",
         NetAuditor.Core.Changes.ChangeStatus.Failed => "Failed",
         NetAuditor.Core.Changes.ChangeStatus.RolledBack => "Rolled back",
+        NetAuditor.Core.Changes.ChangeStatus.Applying => "Interrupted while applying: restore the backup",
         _ => record.Status.ToString(),
     }) + (record.UndoneBy is not null ? " · undone" : "") + (record.Applied.UndoOf is not null ? " · an undo" : "");
 

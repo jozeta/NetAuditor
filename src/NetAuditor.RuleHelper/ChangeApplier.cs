@@ -76,18 +76,29 @@ internal static class ChangeApplier
     internal static List<string> PendingRollbackConflicts(ChangeSet set, DateTime nowUtc)
     {
         var problems = new List<string>();
+        if (set.UndoOf is { } undoOf && (VerifiedUndoTarget(set) is null))
+            problems.Add($"This undo does not match the undo recorded for change {undoOf}, or that change was already undone.");
         if (!Directory.Exists(ProductInfo.ChangesDirectory)) return problems;
         foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
         {
             ChangeRecord record;
             try { record = ChangeRecord.Parse(File.ReadAllText(file)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { continue; }
-            if (!record.RollbackPending(nowUtc) || string.Equals(set.UndoOf, record.Applied.Id, StringComparison.Ordinal)) continue;
+            // Exempt only the undo RuleHelper itself recorded for that change, not anything that merely names it.
+            if (!record.RollbackPending(nowUtc) || record.IsRecordedUndo(set)) continue;
             problems.Add($"\"{record.Applied.Title}\" is waiting for your confirmation that everything works (automatic rollback at "
                 + record.RollbackDueUtc!.Value.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)
                 + "). Confirm it or let it roll back first; until then only its undo can be applied.");
         }
         return problems;
+    }
+
+    /// <summary>The change this set undoes, if the set is exactly the undo RuleHelper recorded for it.</summary>
+    internal static ChangeRecord? VerifiedUndoTarget(ChangeSet set)
+    {
+        if (set.UndoOf is not { } id || !RuleDraftIdOk(id)) return null;
+        try { return LoadRecord(id) is { } r && r.IsRecordedUndo(set) ? r : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
 
     /// <summary>Differences, between two reads, in the rules a change touches and in the profile defaults.</summary>
@@ -120,6 +131,18 @@ internal static class ChangeApplier
         WriteGate.EnsureAllowed();
         if (!prepared.CanApply) throw new InvalidOperationException("The change set did not pass validation.");
 
+        // One change at a time on this computer, even with two RuleHelper windows open.
+        using var mutex = new Mutex(false, $@"Global\{ProductInfo.Name}.RuleHelper.Apply");
+        bool owned;
+        try { owned = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
+        catch (AbandonedMutexException) { owned = true; }
+        if (!owned) throw new InvalidOperationException("Another change is being applied right now. Wait for it to finish, then review this change again.");
+        try { return ApplyLocked(prepared, progress); }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    private static ApplyResult ApplyLocked(PreparedChange prepared, Action<string> progress)
+    {
         var set = prepared.Set;
         string backupId = $"{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}-{set.Id[..8]}";
         AdminFolders.Ensure(ProductInfo.BackupsDirectory);
@@ -138,6 +161,7 @@ internal static class ChangeApplier
         var fresh = CimFirewallReader.ReadLocal().ToState();
         var stale = Staleness(set, prepared.Before, fresh);
         stale.AddRange(ChangeSetValidator.Validate(set, fresh, Environment.GetEnvironmentVariable));
+        stale.AddRange(PendingRollbackConflicts(set, DateTime.UtcNow));
         if (stale.Count > 0)
             throw new InvalidOperationException("The firewall changed while the change was being reviewed, so nothing was changed. Close this window and review the change again.\n"
                 + string.Join("\n", stale.Take(10)));
@@ -158,10 +182,19 @@ internal static class ChangeApplier
             {
                 progress($"Registering the automatic rollback ({set.RollbackMinutes} minutes)…");
                 rollbackTask = PowerShellWriter.RollbackTaskName(set.Id);
+                // The task fires at registration + minutes unless re-armed: that is the conservative due time.
+                rollbackDue = DateTime.UtcNow.AddMinutes(set.RollbackMinutes);
                 var (rollExit, rollOutput) = RunScript(set.Id + "-rollback", PowerShellWriter.RegisterRollbackScript(rollbackTask, backupFile, set.RollbackMinutes), TimeSpan.FromMinutes(2));
                 if (rollExit != 0 || !rollOutput.Contains("DONE", StringComparison.Ordinal))
                     throw new IOException($"The automatic rollback could not be registered, so nothing was changed. {rollOutput.Trim()}");
             }
+
+            // Visible to the app and to other RuleHelper runs even if this process stops mid-change.
+            SaveRecord(new ChangeRecord
+            {
+                Applied = set, Undo = undo, BackupId = backupId, AppliedUtc = DateTime.UtcNow, Status = ChangeStatus.Applying,
+                AppliedBy = WindowsIdentity.GetCurrent().Name, RollbackTask = rollbackTask, RollbackDueUtc = rollbackDue,
+            });
 
             progress("Applying the reviewed changes…");
             string scriptFile = Path.Combine(ProductInfo.ScriptsDirectory, set.Id + ".ps1");
@@ -189,18 +222,27 @@ internal static class ChangeApplier
         }
 
         bool rolledBackDuringChange = false;
+        string? restoreFailure = null;
         if (rollbackTask is not null)
         {
             // The countdown starts when the change is done, so a slow change never shortens the time to check.
-            var (rearmExit, rearmOutput) = RunScript(set.Id + "-rearm", PowerShellWriter.RearmRollbackScript(rollbackTask, backupFile, set.RollbackMinutes), TimeSpan.FromMinutes(2));
-            if (rearmOutput.Contains("RAN", StringComparison.Ordinal))
+            try
             {
-                // The rollback fired while the change was still running: restore again so no half-applied change remains.
-                Run(SystemTool("netsh.exe"), ["advfirewall", "import", backupFile], TimeSpan.FromMinutes(2));
-                rolledBackDuringChange = true;
+                var (rearmExit, rearmOutput) = RunScript(set.Id + "-rearm", PowerShellWriter.RearmRollbackScript(rollbackTask, backupFile, set.RollbackMinutes), TimeSpan.FromMinutes(2));
+                if (rearmOutput.Contains("RAN", StringComparison.Ordinal))
+                {
+                    // The rollback fired while the change was still running: restore again so no half-applied change remains.
+                    var (importExit, importOutput) = Run(SystemTool("netsh.exe"), ["advfirewall", "import", backupFile], TimeSpan.FromMinutes(2));
+                    if (importExit == 0) rolledBackDuringChange = true;
+                    else restoreFailure = $"The automatic rollback ran during the change, and restoring the backup again failed (netsh exit code {importExit}: {importOutput.Trim()}). The firewall may be partly changed: restore backup {backupId}.";
+                }
+                else if (rearmExit == 0 && rearmOutput.Contains("REARMED", StringComparison.Ordinal)) rollbackDue = DateTime.UtcNow.AddMinutes(set.RollbackMinutes);
+                // Otherwise the task keeps its first trigger: the conservative due time stays.
             }
-            else if (rearmExit == 0) rollbackDue = DateTime.UtcNow.AddMinutes(set.RollbackMinutes);
-            else rollbackDue = DateTime.UtcNow; // unknown: treat as due, so the app does not promise time it may not have
+            catch (Exception e) when (e is IOException or TimeoutException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+            {
+                // Keep the first trigger as the due time; the rollback is still pending until then.
+            }
         }
 
         progress("Reading the firewall back to verify…");
@@ -220,10 +262,11 @@ internal static class ChangeApplier
             status = rolledBackDuringChange ? ChangeStatus.RolledBack : exit != 0 ? ChangeStatus.Failed : ChangeStatus.VerificationFailed;
         }
         if (rolledBackDuringChange) problems = [.. problems.Prepend("The automatic rollback ran before the change finished; the backup was restored.")];
+        if (restoreFailure is not null) { problems = [.. problems.Prepend(restoreFailure)]; status = ChangeStatus.Failed; }
         if (exit != 0) problems = [.. problems.Prepend($"The script stopped with exit code {exit}.")];
 
         // Undoing a change that still waits for confirmation: its rollback task has nothing left to do.
-        if (set.UndoOf is { } undoneId && status == ChangeStatus.Verified && RuleDraftIdOk(undoneId))
+        if (status == ChangeStatus.Verified && VerifiedUndoTarget(set)?.Applied.Id is { } undoneId)
         {
             try
             {
@@ -243,7 +286,7 @@ internal static class ChangeApplier
             RollbackTask = rollbackTask, RollbackDueUtc = rollbackDue,
         };
         SaveRecord(record);
-        if (set.UndoOf is { } undone) MarkUndone(undone, set.Id);
+        if (set.UndoOf is { } undone && VerifiedUndoTarget(set) is not null) MarkUndone(undone, set.Id);
         return new ApplyResult(record, output);
     }
 
