@@ -6,4 +6,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="NetAuditor.Core.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Editable knowledge file for the details panel (shipped next to the app). -->
+    <None Include="knowledge.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

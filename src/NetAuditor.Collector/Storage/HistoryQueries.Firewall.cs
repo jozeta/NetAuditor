@@ -90,9 +90,10 @@ public sealed partial class HistoryQueries
         }
         var profileDays = new HashSet<(FirewallProfiles, DateOnly)>();
         var lost = new Dictionary<DateOnly, long>();
+        var blocked = new Dictionary<DateOnly, (long Seconds, long Lost)>();
         using (var cmd = c.CreateCommand())
         {
-            cmd.CommandText = "SELECT day_ms, domain_s, private_s, public_s, events_lost FROM observation_day;";
+            cmd.CommandText = "SELECT day_ms, domain_s, private_s, public_s, events_lost, blocked_s, blocked_lost FROM observation_day;";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -101,11 +102,13 @@ public sealed partial class HistoryQueries
                 if (r.GetInt64(2) > 0) profileDays.Add((FirewallProfiles.Private, day));
                 if (r.GetInt64(3) > 0) profileDays.Add((FirewallProfiles.Public, day));
                 if (r.GetInt64(4) > 0) lost[day] = r.GetInt64(4);
+                if (r.GetInt64(5) > 0 || r.GetInt64(6) > 0) blocked[day] = (r.GetInt64(5), r.GetInt64(6));
             }
         }
         return new ObservationCoverage
         {
-            Runs = runs.ToImmutable(), ProfileDays = profileDays, LostByDay = lost, BlockedTrafficObserved = blockedTrafficObserved, NowUtc = nowUtc,
+            Runs = runs.ToImmutable(), ProfileDays = profileDays, LostByDay = lost, BlockedByDay = blocked,
+            BlockedTrafficObserved = blockedTrafficObserved, NowUtc = nowUtc,
         };
     }
 
@@ -162,7 +165,7 @@ public sealed partial class HistoryQueries
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT f.id, f.first_seen_ms, p.path, f.service, f.protocol, f.direction, f.local_addr, f.local_port, f.remote_addr, f.remote_port,
-                   f.hostname, fr.credit, f.profile, f.bytes_sent, f.bytes_recv
+                   f.hostname, fr.credit, f.profile, f.bytes_sent, f.bytes_recv, p.path_unverified
             FROM flow_rule fr JOIN flow f ON f.id = fr.flow_id JOIN process p ON p.id = f.process_id
             WHERE fr.rule_id = $rule AND f.last_seen_ms >= $since
             ORDER BY f.first_seen_ms DESC LIMIT $limit;
@@ -176,7 +179,7 @@ public sealed partial class HistoryQueries
             rows.Add(new RuleTrafficRow(r.GetInt64(0), HistoryStore.FromMs(r.GetInt64(1)), S(r, 2), S(r, 3),
                 ((TransportProtocol)r.GetInt32(4)).ToString(), ((FlowDirection)r.GetInt32(5)).ToString(),
                 Ep(r.GetString(6), r.GetInt32(7))!, Ep(r.GetString(8), r.GetInt32(9))!, S(r, 10), ((RuleCredit)r.GetInt32(11)).ToString(),
-                r.IsDBNull(12) ? null : ((FirewallProfiles)r.GetInt32(12)).ToString(), r.GetInt64(13), r.GetInt64(14)));
+                r.IsDBNull(12) ? null : ((FirewallProfiles)r.GetInt32(12)).ToString(), r.GetInt64(13), r.GetInt64(14), r.GetInt64(15) == 1));
         return rows;
     }
 

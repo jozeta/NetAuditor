@@ -218,4 +218,35 @@ public class RuleUsageTests
         Assert.Equal(FirewallProfiles.Private | FirewallProfiles.Public, cov.ProfilesSince(T0));
         Assert.Equal(TimeSpan.FromDays(1), cov.UptimeSince(T0.AddDays(2)));
     }
+
+    [Fact]
+    public void Block_rules_are_measured_only_over_the_time_blocked_traffic_was_observed()
+    {
+        var deny = Rule("deny", RuleAction.Block, ports: "8080");
+        var noBlocked = Coverage(40) with { BlockedByDay = new Dictionary<DateOnly, (long, long)>(), BlockedTrafficObserved = true };
+        Assert.Equal(UsageClass.NotMeasurable, RuleUsageClassifier.Classify(deny, null, noBlocked, T0).Class); // "working now" is not history
+
+        var tenDays = Coverage(40) with
+        {
+            BlockedByDay = Enumerable.Range(30, 10).ToDictionary(d => DateOnly.FromDateTime(T0.AddDays(d)), _ => (86_400L, 0L)),
+        };
+        var c = RuleUsageClassifier.Classify(deny, null, tenDays, T0);
+        Assert.Equal(UsageClass.NoMatchingTraffic, c.Class);
+        Assert.False(c.DisableSuggested); // 10 days of blocked observation, not 40
+        Assert.Contains(c.Reasons, r => r.Contains("Blocked traffic was observed for 10 days", StringComparison.Ordinal));
+
+        var lossy = Coverage(40) with
+        {
+            BlockedByDay = Enumerable.Range(0, 40).ToDictionary(d => DateOnly.FromDateTime(T0.AddDays(d)), d => (86_400L, d == 5 ? 3L : 0L)),
+        };
+        Assert.False(RuleUsageClassifier.Classify(deny, null, lossy, T0).DisableSuggested);
+    }
+
+    [Fact]
+    public void Loopback_is_not_filtered_and_not_an_error()
+    {
+        var m = FlowRuleMatcher.Match(Evaluator(Rule("web", ports: "443")), Flow(remote: "127.0.0.1") with { LocalAddress = IPAddress.Loopback });
+        Assert.Equal(MatchOutcome.NotFiltered, m.Outcome);
+        Assert.Empty(m.Credits);
+    }
 }

@@ -46,7 +46,8 @@ public sealed partial class HistoryStore
             CREATE INDEX blocked_event_time ON blocked_event(time_ms);
             CREATE TABLE observation_day(
                 day_ms INTEGER PRIMARY KEY, uptime_s INTEGER NOT NULL, domain_s INTEGER NOT NULL, private_s INTEGER NOT NULL,
-                public_s INTEGER NOT NULL, events_lost INTEGER NOT NULL);
+                public_s INTEGER NOT NULL, events_lost INTEGER NOT NULL,
+                blocked_s INTEGER NOT NULL DEFAULT 0, blocked_lost INTEGER NOT NULL DEFAULT 0);
             """, tx);
     }
 
@@ -225,14 +226,21 @@ public sealed partial class HistoryStore
 
     // ---- observation coverage ------------------------------------------------------------------
 
-    /// <summary>Adds observed time to a day: collector uptime, time per active profile, and events lost.</summary>
-    public void AddObservation(DateOnly day, int uptimeSeconds, FirewallProfiles activeProfiles, long eventsLost)
+    /// <summary>
+    /// Adds observed time to a day: collector uptime, time per active profile, events lost, and the
+    /// time blocked traffic was really observed (with blocked events lost), so block rules are
+    /// measured only over that time.
+    /// </summary>
+    public void AddObservation(DateOnly day, int uptimeSeconds, FirewallProfiles activeProfiles, long eventsLost, int blockedSeconds = 0, long blockedLost = 0)
     {
         using var cmd = Cmd("""
-            INSERT INTO observation_day(day_ms, uptime_s, domain_s, private_s, public_s, events_lost) VALUES ($d, $u, $dom, $priv, $pub, $l)
+            INSERT INTO observation_day(day_ms, uptime_s, domain_s, private_s, public_s, events_lost, blocked_s, blocked_lost) VALUES ($d, $u, $dom, $priv, $pub, $l, $bs, $bl)
             ON CONFLICT(day_ms) DO UPDATE SET uptime_s = uptime_s + excluded.uptime_s, domain_s = domain_s + excluded.domain_s,
-                private_s = private_s + excluded.private_s, public_s = public_s + excluded.public_s, events_lost = events_lost + excluded.events_lost;
+                private_s = private_s + excluded.private_s, public_s = public_s + excluded.public_s, events_lost = events_lost + excluded.events_lost,
+                blocked_s = blocked_s + excluded.blocked_s, blocked_lost = blocked_lost + excluded.blocked_lost;
             """);
+        cmd.Parameters.AddWithValue("$bs", blockedSeconds);
+        cmd.Parameters.AddWithValue("$bl", blockedLost);
         cmd.Parameters.AddWithValue("$d", DayMs(day));
         cmd.Parameters.AddWithValue("$u", uptimeSeconds);
         cmd.Parameters.AddWithValue("$dom", (activeProfiles & FirewallProfiles.Domain) != 0 ? uptimeSeconds : 0);

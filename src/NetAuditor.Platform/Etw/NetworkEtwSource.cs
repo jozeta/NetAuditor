@@ -155,17 +155,18 @@ public sealed class NetworkEtwSource : IDisposable
         if (KindOf((int)e.ID) is not { } kind) return;
         // PID from the payload: the header PID is the thread context, wrong for ~89 % of these events.
         int pid = I32(e.PayloadByName("PID"));
-        // daddr/dport is the remote end in both directions (verified in Phase 0).
-        var remote = DecodeAddress(e.PayloadByName("daddr"));
-        var local = DecodeAddress(e.PayloadByName("saddr"));
-        int remotePort = DecodePort(e.PayloadByName("dport"));
-        int localPort = DecodePort(e.PayloadByName("sport"));
+        // Which end is remote depends on the event: see AddressDecoding.OrientKernelNetwork.
+        var daddr = DecodeAddress(e.PayloadByName("daddr"));
+        var saddr = DecodeAddress(e.PayloadByName("saddr"));
+        int dport = DecodePort(e.PayloadByName("dport"));
+        int sport = DecodePort(e.PayloadByName("sport"));
         long size = I64(e.PayloadByName("size"));
         var protocol = kind is NetworkEventKind.UdpSend or NetworkEventKind.UdpReceive ? TransportProtocol.Udp : TransportProtocol.Tcp;
+        var endpoints = AddressDecoding.OrientKernelNetwork(kind, protocol, saddr, sport, daddr, dport);
 
         Health.Network();
         NetworkEvent?.Invoke(new NetworkEvent(e.TimeStamp.ToUniversalTime(), pid, kind,
-            new FlowEndpoints(protocol, local, localPort, remote, remotePort), size));
+            endpoints, size));
     }
 
     private void HandleDns(TraceEvent e)

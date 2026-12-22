@@ -59,7 +59,7 @@ public sealed class CollectorWorker(
     private long _lastCheckedView = -1;
     private DateTime _changeWindowStart;
     private readonly List<FirewallLogEvent> _recentRuleEvents = [];
-    private long _notEvaluated, _disagreements, _lostAtLastObservation;
+    private long _notEvaluated, _notFiltered, _disagreements, _lostAtLastObservation, _blockedLostAtLastObservation;
     private DateTime _lastObservation;
     private volatile IReadOnlyList<ListeningEndpoint>? _listeners;
     private DateTime? _listenersReadUtc;
@@ -447,7 +447,8 @@ public sealed class CollectorWorker(
                 "Revocation is not checked online (no network access). Files on network paths or behind links are not opened."),
             new("Rule evaluation", view is null ? "Waiting" : "OK", view?.ReadUtc, _flowMatches.Count, 0, Interlocked.Read(ref _notEvaluated),
                 (view is null ? "Firewall rules not read yet. " : "")
-                + $"Errors = connections not evaluated (unknown direction or network profile). {Interlocked.Read(ref _disagreements)} observed connections that the evaluation says would be blocked."),
+                + $"Errors = connections not evaluated (unknown direction or network profile). {Interlocked.Read(ref _disagreements)} observed connections that the evaluation says would be blocked. "
+                + $"{Interlocked.Read(ref _notFiltered)} loopback connections (not filtered by Windows Firewall rules)."),
             new("History store", _storeErrors == 0 && _o.DataDirectoryWarning is null ? "OK" : "Degraded", now, 0, 0, _storeErrors,
                 _lastStoreError ?? _o.DataDirectoryWarning),
         };
@@ -468,7 +469,7 @@ public sealed class CollectorWorker(
             return null;
         }
         if (view is null) return null; // evaluated at a later flush, once the rules are read
-        var resolution = view.Network.Resolve(flow.Endpoints.LocalAddress);
+        var resolution = view.Network.Resolve(flow.Endpoints.LocalAddress, flow.Endpoints.RemoteAddress);
         FlowMatch match;
         if (flow.Direction == FlowDirection.Unknown)
             match = new FlowMatch(MatchOutcome.NotEvaluated, [], "The direction of this connection is not known, so it was not evaluated.", null);
@@ -482,7 +483,8 @@ public sealed class CollectorWorker(
                 Protocol = (int)flow.Endpoints.Protocol,
                 LocalAddress = flow.Endpoints.LocalAddress, LocalPort = flow.Endpoints.LocalPort,
                 RemoteAddress = flow.Endpoints.RemoteAddress, RemotePort = flow.Endpoints.RemotePort,
-                ProgramPath = record?.ImagePath,
+                // A path known only from an ETW event can be forged by any running program: unknown for evaluation.
+                ProgramPath = record is { PathFromEventOnly: false } ? record.ImagePath : null,
                 // Exact service name; "" = not a service; null = ambiguous (the evaluator answers Unknown).
                 ServiceName = service.Kind switch { ServiceAttributionKind.Exact => service.Services[0], ServiceAttributionKind.None => "", _ => null },
                 PackageSid = record?.PackageFamilyName is { } pfn ? NetAuditor.Platform.Firewall.NetworkContextReader.PackageSid(pfn) : null,
@@ -493,6 +495,7 @@ public sealed class CollectorWorker(
             _usage.Add(observed, match, id => view.HashByRule.GetValueOrDefault(id));
         }
         if (match.Outcome == MatchOutcome.NotEvaluated) Interlocked.Increment(ref _notEvaluated);
+        if (match.Outcome == MatchOutcome.NotFiltered) Interlocked.Increment(ref _notFiltered);
         if (match.Outcome == MatchOutcome.Disagreement) Interlocked.Increment(ref _disagreements);
         _flowMatches[flow.FlowId] = (match, view.HashByRule, now);
         return new FlowEvaluation(resolution.Profile, match);
@@ -512,7 +515,7 @@ public sealed class CollectorWorker(
         var evaluator = view?.Evaluator ?? new RuleEvaluator([], [], FirewallMonitor.ServiceEnvironment);
         for (int i = 0; i < 5000 && _monitor is not null && _monitor.TryDequeueBlocked(out var e); i++)
         {
-            var profile = view?.Network.Resolve(e.LocalAddress).Profile ?? FirewallProfiles.None;
+            var profile = view?.Network.Resolve(e.LocalAddress, e.RemoteAddress).Profile ?? FirewallProfiles.None;
             var attribution = BlockAttributor.Attribute(e, rules, evaluator, profile);
             _pendingBlocked.Add(new BlockedRecord(e, attribution, profile));
             if (view is null || attribution.RuleIds.IsEmpty || e.Direction is not { } direction) continue;
@@ -562,8 +565,12 @@ public sealed class CollectorWorker(
         long lost = etw.Health.EventsLost + Interlocked.Read(ref _queueDrops);
         try
         {
+            long blockedLost = _monitor?.BlockedDropped ?? 0;
             store.AddObservation(DateOnly.FromDateTime(now), seconds, _monitor?.Current?.Network.ActiveProfiles ?? FirewallProfiles.None,
-                Math.Max(0, lost - _lostAtLastObservation));
+                Math.Max(0, lost - _lostAtLastObservation),
+                blockedSeconds: _monitor?.BlockedTrafficObserved == true ? seconds : 0,
+                blockedLost: Math.Max(0, blockedLost - _blockedLostAtLastObservation));
+            _blockedLostAtLastObservation = blockedLost;
             _lastObservation = now;
             _lostAtLastObservation = lost;
         }

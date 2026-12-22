@@ -132,8 +132,18 @@ public sealed record ObservationCoverage
 
     public long LostSince(DateTime fromUtc) => LostByDay is null ? EventsLost
         : LostByDay.Where(d => d.Key >= DateOnly.FromDateTime(fromUtc)).Sum(d => d.Value);
-    /// <summary>Whether a blocked-traffic source (WFP drop events or audit events) was working.</summary>
+    /// <summary>Whether a blocked-traffic source (WFP drop events or audit events) is working now. Used only when <see cref="BlockedByDay"/> is not set.</summary>
     public bool BlockedTrafficObserved { get; init; }
+    /// <summary>Per UTC day: seconds a blocked-traffic source was working, and blocked events lost.</summary>
+    public IReadOnlyDictionary<DateOnly, (long Seconds, long Lost)>? BlockedByDay { get; init; }
+
+    /// <summary>Time blocked traffic was observed since a moment (whole days from that date).</summary>
+    public TimeSpan BlockedUptimeSince(DateTime fromUtc) => BlockedByDay is null
+        ? (BlockedTrafficObserved ? UptimeSince(fromUtc) : TimeSpan.Zero)
+        : TimeSpan.FromSeconds(BlockedByDay.Where(d => d.Key >= DateOnly.FromDateTime(fromUtc)).Sum(d => d.Value.Seconds));
+
+    public long BlockedLostSince(DateTime fromUtc) => BlockedByDay is null ? 0
+        : BlockedByDay.Where(d => d.Key >= DateOnly.FromDateTime(fromUtc)).Sum(d => d.Value.Lost);
     public required DateTime NowUtc { get; init; }
 
     public TimeSpan UptimeSince(DateTime fromUtc) => Runs.Aggregate(TimeSpan.Zero, (sum, r) =>
@@ -211,10 +221,18 @@ public static class RuleUsageClassifier
             reasons.Add("Authenticated-bypass rules apply only to IPsec-authenticated traffic, which is not observed.");
             return Result(UsageClass.NotMeasurable);
         }
-        if (rule.Action == RuleAction.Block && !coverage.BlockedTrafficObserved)
+        if (rule.Action == RuleAction.Block)
         {
-            reasons.Add("Blocked traffic was not observed (no working blocked-traffic source), so block rules cannot be measured.");
-            return Result(UsageClass.NotMeasurable);
+            // Block rules are measured only over the time blocked traffic was really observed.
+            var blockedUptime = coverage.BlockedUptimeSince(start);
+            if (blockedUptime <= TimeSpan.Zero)
+            {
+                reasons.Add("Blocked traffic was not observed (no working blocked-traffic source), so block rules cannot be measured.");
+                return Result(UsageClass.NotMeasurable);
+            }
+            uptime = blockedUptime < uptime ? blockedUptime : uptime;
+            if (blockedUptime < coverage.UptimeSince(start))
+                reasons.Add($"Blocked traffic was observed for {blockedUptime.TotalDays.ToString("0.#", CultureInfo.InvariantCulture)} days of the period only.");
         }
         if (uptime <= TimeSpan.Zero) { reasons.Add("The collector has not run since this version of the rule appeared."); return Result(UsageClass.NotMeasurable); }
 
@@ -243,7 +261,7 @@ public static class RuleUsageClassifier
         // No matching traffic.
         bool enoughDays = uptime.TotalDays >= MinimumDaysBeforeDisable;
         if (!enoughDays) reasons.Add($"Fewer than {MinimumDaysBeforeDisable} days observed: too early to suggest disabling.");
-        long lost = coverage.LostSince(start);
+        long lost = coverage.LostSince(start) + (rule.Action == RuleAction.Block ? coverage.BlockedLostSince(start) : 0);
         if (lost > 0) reasons.Add($"{lost} events were lost in the period; traffic may have been missed.");
         var missingProfiles = rule.Profiles & ~profiles & FirewallProfiles.All;
         if (missingProfiles != FirewallProfiles.None) reasons.Add($"Not observed on the {missingProfiles} profile(s).");

@@ -21,8 +21,9 @@ public static partial class NetworkContextReader
             if (nic.Supports(NetworkInterfaceComponent.IPv4)) index = props.GetIPv4Properties()?.Index;
             if (index is null && nic.Supports(NetworkInterfaceComponent.IPv6)) index = props.GetIPv6Properties()?.Index;
             if (index is null) continue;
+            var unicast = props.UnicastAddresses.Where(a => a.Address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6).ToList();
             interfaces.Add(new NetworkInterfaceInfo(index.Value, nic.Name, TypeOf(nic.NetworkInterfaceType),
-                [.. props.UnicastAddresses.Select(a => a.Address).Where(a => a.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)]));
+                [.. unicast.Select(a => a.Address)], [.. unicast.Select(a => a.PrefixLength)]));
         }
         return new NetworkContext(interfaces, profiles);
     }

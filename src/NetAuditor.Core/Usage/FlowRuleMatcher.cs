@@ -59,6 +59,8 @@ public enum MatchOutcome
     Unknown,
     /// <summary>Not evaluated, e.g. the network profile of the flow is not known.</summary>
     NotEvaluated,
+    /// <summary>Loopback traffic: Windows Firewall rules do not filter it for desktop programs.</summary>
+    NotFiltered,
 }
 
 public sealed record RuleCreditEntry(string RuleId, RuleCredit Credit);
@@ -75,6 +77,9 @@ public static class FlowRuleMatcher
     {
         ArgumentNullException.ThrowIfNull(evaluator);
         ArgumentNullException.ThrowIfNull(flow);
+        if (IPAddress.IsLoopback(flow.RemoteAddress) || IPAddress.IsLoopback(flow.LocalAddress))
+            return new FlowMatch(MatchOutcome.NotFiltered, [],
+                "Loopback traffic stays inside this computer; Windows Firewall rules do not filter it for desktop programs (Store apps need a loopback exemption).", null);
         if (flow.Profile is not (FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public))
             return new FlowMatch(MatchOutcome.NotEvaluated, [], "The network profile of this connection is not known, so it was not evaluated.", null);
 

@@ -49,6 +49,9 @@ public sealed class FirewallMonitor(ILogger log)
     /// <summary>True while WFP drop events (or audit events) are being read without errors.</summary>
     public bool BlockedTrafficObserved { get; private set; }
 
+    /// <summary>Blocked events dropped because the queue was full (counted as lost for block-rule usage).</summary>
+    public long BlockedDropped => Interlocked.Read(ref _blockedDropped);
+
     public bool TryDequeueBlocked(out BlockedEvent e) => _blocked.TryDequeue(out e!);
 
     public bool TryDequeueRuleEvent(out FirewallLogEvent e) => _ruleEvents.TryDequeue(out e!);

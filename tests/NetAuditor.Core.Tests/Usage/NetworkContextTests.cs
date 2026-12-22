@@ -43,4 +43,23 @@ public class NetworkContextTests
     {
         Assert.Equal(FirewallProfiles.Private | FirewallProfiles.Domain, Context.ActiveProfiles);
     }
+
+    [Fact]
+    public void Multicast_receive_resolves_by_the_senders_subnet_when_unambiguous()
+    {
+        var ctx = new NetworkContext(
+            [
+                new NetworkInterfaceInfo(21, "Ethernet", InterfaceTypes.Wired, [IPAddress.Parse("192.168.0.183"), IPAddress.Parse("fe80::1")], [24, 64]),
+                new NetworkInterfaceInfo(15, "WiFi", InterfaceTypes.Wireless, [IPAddress.Parse("10.1.1.5"), IPAddress.Parse("fe80::2")], [16, 64]),
+            ],
+            [new ConnectionProfile("Ethernet", 21, "LAN", FirewallProfiles.Private), new ConnectionProfile("WiFi", 15, "Cafe", FirewallProfiles.Public)]);
+        Assert.Equal(FirewallProfiles.Private, ctx.Resolve(IPAddress.Parse("224.0.0.251"), IPAddress.Parse("192.168.0.20")).Profile);
+        Assert.Equal(FirewallProfiles.Public, ctx.Resolve(IPAddress.Parse("239.255.255.250"), IPAddress.Parse("10.1.200.9")).Profile);
+        // fe80::/64 is on both interfaces: ambiguous, so unknown.
+        Assert.Equal(FirewallProfiles.None, ctx.Resolve(IPAddress.Parse("ff02::fb"), IPAddress.Parse("fe80::99")).Profile);
+        // A sender on no local subnet: unknown.
+        Assert.Equal(FirewallProfiles.None, ctx.Resolve(IPAddress.Parse("224.0.0.251"), IPAddress.Parse("192.168.2.26")).Profile);
+        // The sender's subnet is used only for multicast/broadcast local addresses.
+        Assert.Equal(FirewallProfiles.None, ctx.Resolve(IPAddress.Parse("192.0.2.1"), IPAddress.Parse("192.168.0.20")).Profile);
+    }
 }

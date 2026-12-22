@@ -53,7 +53,7 @@ Full specification: `docs/PROMPT.md` (the original build prompt). Plan: `docs/PL
 - Do not store command lines by default. If enabled, redact secrets.
 - Do not store WinINet query strings or headers. Strip them in the ETW handler.
 - Process identity is always (PID, process start time). Never key on PID alone.
-- Kernel-Network: use the **payload** `PID`, not the header PID. `daddr`/`dport` is the remote end in both directions. IPv4 values are little-endian `uint32`.
+- Kernel-Network: use the **payload** `PID`, not the header PID. `daddr`/`dport` is the remote end for TCP events and UDP send; for **UDP receive** (events 43/59) `saddr`/`sport` is the remote end (sender) — use `AddressDecoding.OrientKernelNetwork`. IPv4 values are little-endian `uint32`.
 - Store firewall **rule IDs**, never WFP filter IDs.
 - Keep dependencies few. Check the licence, maintenance status and vulnerabilities before adding one, and record it in `docs/DEPENDENCIES.md`.
 - Write tests first for Core.

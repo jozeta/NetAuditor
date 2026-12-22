@@ -1,0 +1,46 @@
+{
+  // Editable knowledge file for the details panel. Entries match on file name plus, where given,
+  // the Authenticode publisher and the service, so a file merely named like a known program is not
+  // explained as that program. "ifBlocked" says what might stop working if the program or
+  // destination were blocked. Keep statements short and factual; say less rather than guess.
+  "version": 1,
+  "programs": [
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "wuauserv", "what": "Windows Update service.", "ifBlocked": "Windows stops receiving security and feature updates." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "BITS", "what": "Background Intelligent Transfer Service: downloads for Windows Update and other programs.", "ifBlocked": "Updates and some app downloads stall." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "Dnscache", "what": "DNS Client service: resolves host names for all programs.", "ifBlocked": "Name resolution fails; almost nothing can connect by name." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "Dhcp", "what": "DHCP Client service: gets this computer's IP address.", "ifBlocked": "The computer may lose its network address." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "W32Time", "what": "Windows Time service: synchronises the clock (NTP).", "ifBlocked": "The clock drifts; sign-ins and certificates can fail." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "CryptSvc", "what": "Cryptographic Services: certificate revocation and root updates.", "ifBlocked": "Certificate checks can fail or be slow." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "DoSvc", "what": "Delivery Optimization: shares Windows and Store update downloads.", "ifBlocked": "Updates download only from Microsoft, not from peers." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "WpnService", "what": "Windows Push Notifications.", "ifBlocked": "App notifications stop arriving." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "LanmanWorkstation", "what": "SMB client: connects to file shares.", "ifBlocked": "Network drives and shared folders are unreachable." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "SSDPSRV", "what": "SSDP Discovery: finds UPnP devices on the local network.", "ifBlocked": "Media devices and some printers are not discovered." },
+    { "file": "svchost.exe", "publisher": "Microsoft Windows", "service": "fdPHost", "what": "Function Discovery Provider Host: network discovery.", "ifBlocked": "Other computers and devices may not appear in Network." },
+    { "file": "lsass.exe", "publisher": "Microsoft Windows", "what": "Local Security Authority: sign-in and Kerberos authentication.", "ifBlocked": "Domain sign-in and network authentication fail." },
+    { "file": "System", "what": "The Windows kernel: file sharing (SMB server), NetBIOS and other kernel-mode network traffic.", "ifBlocked": "File and printer sharing from this computer stop." },
+    { "file": "msedge.exe", "publisher": "Microsoft Corporation", "what": "Microsoft Edge web browser.", "ifBlocked": "Web browsing in Edge stops." },
+    { "file": "msedgewebview2.exe", "publisher": "Microsoft Corporation", "what": "Microsoft Edge WebView2: shows web content inside other apps.", "ifBlocked": "Apps built on WebView2 (Teams, Outlook, widgets…) lose online content." },
+    { "file": "chrome.exe", "publisher": "Google LLC", "what": "Google Chrome web browser.", "ifBlocked": "Web browsing in Chrome stops." },
+    { "file": "firefox.exe", "publisher": "Mozilla Corporation", "what": "Mozilla Firefox web browser.", "ifBlocked": "Web browsing in Firefox stops." },
+    { "file": "OneDrive.exe", "publisher": "Microsoft Corporation", "what": "Microsoft OneDrive sync client.", "ifBlocked": "Files stop syncing with OneDrive." },
+    { "file": "ms-teams.exe", "publisher": "Microsoft Corporation", "what": "Microsoft Teams.", "ifBlocked": "Chat, calls and meetings in Teams stop." },
+    { "file": "OUTLOOK.EXE", "publisher": "Microsoft Corporation", "what": "Microsoft Outlook e-mail and calendar.", "ifBlocked": "Mail and calendar stop syncing." },
+    { "file": "steam.exe", "publisher": "Valve Corp.", "what": "Steam game client.", "ifBlocked": "Store, downloads and online play through Steam stop." },
+    { "file": "MsMpEng.exe", "publisher": "Microsoft Corporation", "what": "Microsoft Defender Antivirus engine.", "ifBlocked": "Cloud protection and signature updates stop." },
+    { "file": "SearchHost.exe", "publisher": "Microsoft Corporation", "what": "Windows Search user interface (web results).", "ifBlocked": "Web results in Start search disappear; local search still works." }
+  ],
+  "destinations": [
+    { "hostSuffix": "windowsupdate.com", "what": "Windows Update download servers.", "ifBlocked": "Windows updates fail." },
+    { "hostSuffix": "update.microsoft.com", "what": "Windows Update service.", "ifBlocked": "Windows updates fail." },
+    { "hostSuffix": "delivery.mp.microsoft.com", "what": "Microsoft content delivery for updates and Store apps.", "ifBlocked": "Updates and Store downloads fail." },
+    { "hostSuffix": "events.data.microsoft.com", "what": "Microsoft diagnostic data (telemetry) endpoint.", "ifBlocked": "Diagnostic data is not sent; Windows keeps working." },
+    { "hostSuffix": "login.microsoftonline.com", "what": "Microsoft Entra ID / Microsoft account sign-in.", "ifBlocked": "Sign-in to Microsoft 365 and work accounts fails." },
+    { "hostSuffix": "office.com", "what": "Microsoft 365 web services.", "ifBlocked": "Office online features stop." },
+    { "hostSuffix": "googleapis.com", "what": "Google APIs, used by many Google products.", "ifBlocked": "Google apps and services lose features." },
+    { "hostSuffix": "gstatic.com", "what": "Google static content (scripts, fonts, images).", "ifBlocked": "Many web pages load incompletely." },
+    { "hostSuffix": "steamcontent.com", "what": "Steam download servers.", "ifBlocked": "Game downloads and updates fail." },
+    { "hostSuffix": "akamaiedge.net", "what": "Akamai content delivery network, shared by many companies.", "ifBlocked": "Content from many unrelated sites can fail: the name does not say whose content it is." },
+    { "hostSuffix": "cloudfront.net", "what": "Amazon CloudFront content delivery network, shared by many companies.", "ifBlocked": "Content from many unrelated sites can fail: the name does not say whose content it is." },
+    { "hostSuffix": "time.windows.com", "what": "Windows time server (NTP).", "ifBlocked": "The clock may drift." }
+  ]
+}

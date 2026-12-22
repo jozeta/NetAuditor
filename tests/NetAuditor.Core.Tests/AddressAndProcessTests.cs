@@ -7,6 +7,26 @@ namespace NetAuditor.Core.Tests;
 
 public class AddressDecodingTests
 {
+    [Fact]
+    public void Udp_receive_reports_the_sender_as_saddr_so_it_is_the_remote_end()
+    {
+        var me = IPAddress.Parse("192.168.0.183");
+        var dns = IPAddress.Parse("192.168.0.1");
+        // DNS reply received: saddr = the server (remote), daddr = this computer.
+        var reply = AddressDecoding.OrientKernelNetwork(NetworkEventKind.UdpReceive, TransportProtocol.Udp, dns, 53, me, 51220);
+        var query = AddressDecoding.OrientKernelNetwork(NetworkEventKind.UdpSend, TransportProtocol.Udp, me, 51220, dns, 53);
+        Assert.Equal(query, reply); // same flow, so received bytes join the query's flow
+        Assert.Equal((me, 51220, dns, 53), (reply.LocalAddress, reply.LocalPort, reply.RemoteAddress, reply.RemotePort));
+
+        // TCP: daddr is the remote end in both directions (Phase 0).
+        var tcp = AddressDecoding.OrientKernelNetwork(NetworkEventKind.TcpReceive, TransportProtocol.Tcp, me, 50000, dns, 443);
+        Assert.Equal((me, dns), (tcp.LocalAddress, tcp.RemoteAddress));
+
+        // Multicast received: the group is the local destination, the sender is remote.
+        var mdns = AddressDecoding.OrientKernelNetwork(NetworkEventKind.UdpReceive, TransportProtocol.Udp, IPAddress.Parse("192.168.0.20"), 5353, IPAddress.Parse("224.0.0.251"), 5353);
+        Assert.True(AddressDecoding.IsMulticastOrBroadcast(mdns.LocalAddress));
+    }
+
     [Theory]
     [InlineData(3070273728u, "192.168.0.183")]   // observed in Phase 0
     [InlineData(2585203816u, "104.20.23.154")]

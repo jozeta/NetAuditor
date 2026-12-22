@@ -159,7 +159,9 @@ public sealed record RuleTrafficRow(
     string Credit,
     string? Profile,
     long BytesSent,
-    long BytesReceived);
+    long BytesReceived,
+    // True: the program path came only from an ETW event and is not verified (see ProcessRow).
+    bool PathUnverified = false);
 
 public sealed record BlockedRow(
     DateTime TimeUtc,

@@ -136,7 +136,7 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
         case PipeVerbs.RuleTraffic:
             Table.Print(data.Deserialize<List<RuleTrafficRow>>(PipeJson.Options)!.Select(t => new[]
             {
-                Local(t.FirstSeenUtc), Path.GetFileName(t.ProcessPath ?? "?"), t.Service ?? "", $"{t.Protocol} {Arrow(t.Direction)}",
+                Local(t.FirstSeenUtc), (t.PathUnverified ? "[unverified] " : "") + Path.GetFileName(t.ProcessPath ?? "?"), t.Service ?? "", $"{t.Protocol} {Arrow(t.Direction)}",
                 t.RemoteEndpoint, t.Hostname ?? "", t.Credit, t.Profile ?? "?", Bytes(t.BytesSent + t.BytesReceived),
             }), "FIRST SEEN", "PROCESS", "SERVICE", "PROTO", "REMOTE", "HOSTNAME", "CREDIT", "PROFILE", "BYTES");
             Console.WriteLine("Credit: Sole = the only matching rule; Shared = one of several matching rules (Windows uses one, unnamed); Possible = could not be decided.");
