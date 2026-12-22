@@ -5,8 +5,8 @@
   Always: stops and removes the collector service, removes "%ProgramFiles%\<Product>" and the Start menu shortcut.
   Asked (or given as switches):
     - history: the observation database. Firewall backups and change records are always kept.
-    - created rules: only rules in the local store whose group is <Product>, the group every rule this app
-      creates gets. Rules from Group Policy or MDM, and all other rules, are never touched. The firewall is
+    - created rules: only rules in the local store whose group is exactly <Product> and whose description carries
+      the "[<Product> id=...]" marker, as every rule this app creates does. Rules from Group Policy or MDM, and all other rules, are never touched. The firewall is
       exported to a backup first. If an outbound default is Block, removing the allow rules would cut programs
       off, so the script then asks whether to set that default back to Allow (-AllowOutboundAgain or
       -KeepOutboundBlock answer that question in advance, for an unattended uninstall).
@@ -79,12 +79,16 @@ function Ask([string] $question) {
 
 $dataDir = Join-Path $ProgramData $Product
 $target = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) $Product
-$created = @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object { $_.Group -eq $Product })
+# Rules this app created: in the local store, in the group named exactly $Product, and carrying the marker every rule
+# the app writes puts in its description. A rule someone else put in a group of that name is left alone.
+$created = @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object {
+    $_.Group -ceq $Product -and $_.Description -and $_.Description -cmatch ('\[' + [regex]::Escape($Product) + ' id=[0-9a-f]{32}\]') })
 
 $deleteHistory = if ($RemoveHistory) { $true } elseif ($KeepHistory) { $false } else { Ask 'Delete the observed history (connections, DNS names, rule usage)?' }
 $deleteRules = $false   # not $removeRules: PowerShell names ignore case, so that would be the -RemoveRules switch
 if ($created.Count -gt 0) {
-    Write-Host "$($created.Count) firewall rule(s) created by $Product are in the local store."
+    Write-Host "$($created.Count) firewall rule(s) created by $Product are in the local store:"
+    $created | Sort-Object DisplayName | ForEach-Object { Write-Host "  $($_.DisplayName)" }
     $deleteRules = if ($RemoveRules) { $true } elseif ($KeepRules) { $false } else { Ask 'Remove these rules? Keeping them keeps the firewall as it is now' }
 }
 

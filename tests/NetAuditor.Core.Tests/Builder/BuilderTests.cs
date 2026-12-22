@@ -137,6 +137,35 @@ public class BuilderPlannerTests
         Assert.Throws<InvalidDataException>(() => BuilderPlanner.ParsePlan(BuilderPlanner.PlanToJson(good with { DefaultDenyOutbound = (FirewallProfiles)64 })));
     }
 
+    /// <summary>
+    /// A pipe client can send JSON the C# types never produce: nulls, and enum numbers that name no value (the
+    /// string-enum converter accepts numbers). All are refused as invalid data, never passed on or thrown as a crash.
+    /// </summary>
+    [Theory]
+    [InlineData("rules", null, "[null]")]
+    [InlineData("rules/0", "scope", "99")]
+    [InlineData("rules/0", "action", "7")]
+    [InlineData("rules/0", "direction", "5")]
+    [InlineData("rules/0", "profiles", "64")]
+    [InlineData("rules/0", "destinations", "[null]")]
+    [InlineData("rules/0", "ports", "[null]")]
+    [InlineData("rules/0", "protocol", "null")]
+    [InlineData("rules/0", "appLabel", "null")]
+    public void A_plan_with_nulls_or_unknown_values_is_refused(string path, string? property, string json)
+    {
+        var good = new BuilderPlan { Rules = [B.Rule(TestFlows.Browser, RuleAction.Allow, BuilderScope.Internet)] };
+        var root = System.Text.Json.Nodes.JsonNode.Parse(BuilderPlanner.PlanToJson(good))!.AsObject();
+        var value = System.Text.Json.Nodes.JsonNode.Parse(json);
+        if (property is null) root[path] = value;
+        else
+        {
+            var rule = root["rules"]![0]!.AsObject();
+            string key = rule.Select(p => p.Key).FirstOrDefault(k => k.Equals(property, StringComparison.OrdinalIgnoreCase)) ?? property;
+            rule[key] = value;
+        }
+        Assert.Throws<InvalidDataException>(() => BuilderPlanner.ParsePlan(root.ToJsonString()));
+    }
+
     [Theory]
     [InlineData("8.8.8.8")]
     [InlineData("1.1.1.1")]
@@ -203,9 +232,30 @@ public class BuilderPlannerTests
             DisableRules = [new WeakeningRule("{a}", "a", "turned off in the rules builder")],
         });
         int section = script.IndexOf("# ---- Existing local rules this export turns off", StringComparison.Ordinal);
-        int gate = script.IndexOf("if ($off.Count -gt 0 -and $Failed.Count -gt 0)", StringComparison.Ordinal);
+        int gate = script.IndexOf("if ($off.Count -gt 0 -and ($Failed.Count -gt 0 -or $missing.Count -gt 0))", StringComparison.Ordinal);
         int disable = script.IndexOf("$rule | Disable-NetFirewallRule", section, StringComparison.Ordinal);
         Assert.True(section > 0 && section < gate && gate < disable);
+    }
+
+    /// <summary>
+    /// A rule declined under -Confirm, or skipped because a switched-off rule of that name exists, is not a failure, yet
+    /// the plan is still incomplete: existing rules stay on and the defaults stay as they are (security review finding).
+    /// </summary>
+    [Fact]
+    public void The_export_checks_its_rules_are_present_before_turning_off_or_blocking()
+    {
+        var draft = BuilderPlanner.ToDrafts(B.Rule(TestFlows.Browser, RuleAction.Allow, BuilderScope.Internet))[0];
+        string script = PowerShellWriter.StandaloneExport(new ExportRequest
+        {
+            ExportId = RuleDraft.NewId(), Title = "t", Rules = [draft],
+            DisableRules = [new WeakeningRule("{a}", "a", "turned off in the rules builder")],
+            DefaultDenyOutbound = FirewallProfiles.Public,
+        });
+        Assert.Contains("$ExportRules = @('" + draft.RuleName + "')", script, StringComparison.Ordinal);
+        int defaults = script.IndexOf("# ---- Profile defaults", StringComparison.Ordinal);
+        int check = script.IndexOf("elseif (@(Get-MissingExportRules).Count -gt 0)", defaults, StringComparison.Ordinal);
+        int block = script.IndexOf("Set the default action to Block", defaults, StringComparison.Ordinal);
+        Assert.True(defaults > 0 && defaults < check && check < block);
     }
 
     [Fact]

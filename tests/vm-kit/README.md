@@ -41,3 +41,13 @@ and data folders, that the collector answers and records test traffic, the sourc
 (the installing user unelevated: yes; a temporary second local user: no), `netauditor report`, Clear-History,
 uninstall keeping history and rules, a reinstall with -RestrictPrivileges (source health with the reduced
 privileges), and uninstall removing history and rules with -AllowOutboundAgain. Results: `install-results.txt`.
+
+## Group Policy and MDM detection (`Run-PolicyTests.ps1`)
+
+Needs Windows Pro or higher (local Group Policy). Kit layout: `cli\` (self-contained `dotnet publish src/NetAuditor.Cli
+-r win-x64 --self-contained`), `exports\` (output of the generator, which now also writes `export-policy.ps1`), and the
+harness. It adds a rule and a profile setting to the local Group Policy object and checks that `netauditor audit`
+reports Group Policy management with evidence, that `netauditor rules` lists the rule with origin GroupPolicy, and
+that an export asking to turn the rule off leaves it alone. It then tries an MDM rule through the local MDM bridge
+(as SYSTEM); if Windows accepts it, it checks that the audit reports Mixed. Everything is removed at the end.
+Results: `policy-results.txt`.

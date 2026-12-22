@@ -193,7 +193,10 @@ try {
     Write-Result '5  history restarted' ($before -and $after -and [long]$after.flowsStored -lt [long]$before.flowsStored -and ([datetime]$after.firstDataUtc).ToUniversalTime() -ge $clearedAt.AddSeconds(-5)) $(if ($before -and $after) { "flows $($before.flowsStored) -> $($after.flowsStored); history since $($after.firstDataUtc)" })
 
     # ---- 6. Uninstall keeping history and rules.
-    New-NetFirewallRule -Name "$Product-VmTest-Rule" -DisplayName "$Product VM test rule" -Group $Product -Direction Outbound -Action Allow -Program '%SystemRoot%\System32\curl.exe' -RemoteAddress '203.0.113.0/24' -PolicyStore PersistentStore | Out-Null
+    # One rule as the app writes it (group and id marker), and a decoy in the same group without the marker, which
+    # was not created by the app and must survive every uninstall.
+    New-NetFirewallRule -Name "$Product-VmTest-Rule" -DisplayName "$Product VM test rule" -Group $Product -Description ("VM test [{0} id={1}]" -f $Product, [guid]::NewGuid().ToString('N')) -Direction Outbound -Action Allow -Program '%SystemRoot%\System32\curl.exe' -RemoteAddress '203.0.113.0/24' -PolicyStore PersistentStore | Out-Null
+    New-NetFirewallRule -Name "$Product-VmTest-Decoy" -DisplayName "$Product VM test decoy (not created by the app)" -Group $Product -Description 'made by another tool' -Direction Outbound -Action Allow -Program '%SystemRoot%\System32\curl.exe' -RemoteAddress '203.0.113.0/24' -PolicyStore PersistentStore | Out-Null
     $r = Invoke-Script (Join-Path $Target 'Uninstall.ps1') '-KeepHistory -KeepRules' '6-uninstall-keep.txt'
     Write-Result '6  Uninstall -KeepHistory -KeepRules exit code 0' ($r.Code -eq 0) "exit $($r.Code)"
     Write-Result '6  service, program folder and shortcut removed' (-not (Get-Service $Service -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $Target) -and -not (Test-Path -LiteralPath $Shortcut))
@@ -221,7 +224,9 @@ try {
     Set-NetFirewallProfile -Name Private -PolicyStore PersistentStore -DefaultOutboundAction Block
     $r = Invoke-Script (Join-Path $Target 'Uninstall.ps1') '-RemoveHistory -RemoveRules -AllowOutboundAgain' '8-uninstall-remove.txt'
     Write-Result '8  Uninstall -RemoveHistory -RemoveRules -AllowOutboundAgain exit code 0' ($r.Code -eq 0) "exit $($r.Code)"
-    Write-Result '8  created rules removed' (@(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { $_.Group -eq $Product }).Count -eq 0)
+    Write-Result '8  created rules removed' ($null -eq (Get-NetFirewallRule -Name "$Product-VmTest-Rule" -PolicyStore PersistentStore -ErrorAction SilentlyContinue))
+    Write-Result '8  a rule in the group without the app marker kept' ($null -ne (Get-NetFirewallRule -Name "$Product-VmTest-Decoy" -PolicyStore PersistentStore -ErrorAction SilentlyContinue))
+    Remove-NetFirewallRule -Name "$Product-VmTest-Decoy" -PolicyStore PersistentStore -ErrorAction SilentlyContinue
     Write-Result '8  firewall backed up first' (@(Get-ChildItem -LiteralPath (Join-Path $DataDir 'backups') -Filter 'pre-uninstall-*.wfw' -ErrorAction SilentlyContinue).Count -gt 0)
     Write-Result '8  Private outbound default back to Allow' ([string](Get-NetFirewallProfile -Name Private -PolicyStore PersistentStore).DefaultOutboundAction -eq 'Allow') "was $privateBefore"
     Write-Result '8  history deleted' (@(Get-ChildItem -LiteralPath $DataDir -Filter 'history.db*' -ErrorAction SilentlyContinue).Count -eq 0)

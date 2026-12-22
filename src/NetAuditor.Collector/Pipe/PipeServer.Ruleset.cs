@@ -101,7 +101,7 @@ public sealed partial class PipeServer
     {
         var view = RulesetView();
         var apps = BuilderInventory.Build(RulesetFlows(), IdentityLookup());
-        var existing = BuilderReplayFor(fresh: true).ExistingRules(r => string.Equals(r.Group, ProductInfo.FirewallRuleGroup, StringComparison.Ordinal));
+        var existing = BuilderReplayFor(fresh: true, out _).ExistingRules(r => string.Equals(r.Group, ProductInfo.FirewallRuleGroup, StringComparison.Ordinal));
         return new BuilderContextInfo(RulesetDays, [.. apps.Take(MaxApplications)], apps.Count > MaxApplications, [.. view.Snapshot.Profiles], view.ReadUtc,
             [.. existing.Take(BuilderContextInfo.MaxExistingRules)], existing.Count > BuilderContextInfo.MaxExistingRules);
     }
@@ -113,28 +113,53 @@ public sealed partial class PipeServer
         BuilderPlan plan;
         try { plan = BuilderPlanner.ParsePlan(json); }
         catch (InvalidDataException e) { throw new ArgumentException(e.Message); }
-        var effect = BuilderReplayFor().Simulate(plan);
+        var replay = BuilderReplayFor(fresh: false, out var workLock);
+        BuilderEffect effect;
+        lock (workLock) effect = replay.Simulate(plan);   // one builder computation at a time: at most one core
         return effect with { Apps = [.. effect.Apps.Take(MaxApplications)] };
     }
 
     // The rules builder replays the history after every click. Matching the history against today's rules is the
     // expensive part, so it is kept for a short while and rebuilt when the rules were read again.
+    // Any client allowed on the pipe can ask for this work, and it runs in the LocalSystem collector, so: one builder
+    // computation runs at a time (one core at most); opening the page reuses a replay built in the last few seconds,
+    // so a client asking in a loop cannot keep rebuilding; and an unused replay is released after its lifetime.
     private static readonly TimeSpan BuilderReplayLifetime = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan BuilderMinRebuildInterval = TimeSpan.FromSeconds(10);
     private readonly Lock _builderReplayLock = new();
     private (BuilderReplay Replay, DateTime RulesReadUtc, DateTime BuiltUtc)? _builderReplay;
+    private Timer? _builderReplayExpiry;
 
     /// <param name="fresh">Rebuild now (the page was opened or refreshed), so it starts from the current history.</param>
-    private BuilderReplay BuilderReplayFor(bool fresh = false)
+    /// <param name="workLock">Hold it while computing with the replay: builder work runs one request at a time.</param>
+    private BuilderReplay BuilderReplayFor(bool fresh, out Lock workLock)
     {
+        workLock = _builderReplayLock;
         var view = RulesetView();
         lock (_builderReplayLock)
         {
-            if (!fresh && _builderReplay is { } cached && cached.RulesReadUtc == view.ReadUtc && DateTime.UtcNow - cached.BuiltUtc < BuilderReplayLifetime)
-                return cached.Replay;
+            _builderReplayExpiry ??= new Timer(_ => ReleaseBuilderReplay());
+            _builderReplayExpiry.Change(BuilderReplayLifetime, Timeout.InfiniteTimeSpan);
+            if (_builderReplay is { } cached && cached.RulesReadUtc == view.ReadUtc)
+            {
+                var age = DateTime.UtcNow - cached.BuiltUtc;
+                if (age < (fresh ? BuilderMinRebuildInterval : BuilderReplayLifetime)) return cached.Replay;
+            }
             var replay = new BuilderReplay(view.Snapshot.Rules, view.Snapshot.Profiles, RulesetFlows(), view.Environment);
             _builderReplay = (replay, view.ReadUtc, DateTime.UtcNow);
             return replay;
         }
+    }
+
+    private void ReleaseBuilderReplay()
+    {
+        lock (_builderReplayLock) _builderReplay = null;
+    }
+
+    public override void Dispose()
+    {
+        _builderReplayExpiry?.Dispose();
+        base.Dispose();
     }
 
     private PackageVerification PackageVerify(Dictionary<string, string> args)

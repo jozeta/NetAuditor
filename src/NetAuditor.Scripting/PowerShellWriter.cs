@@ -299,6 +299,17 @@ public static class PowerShellWriter
         sb.Append("$RollbackTask = ").AppendLine(PsEscaper.SingleQuoted(task));
         sb.Append("$WeakeningRules = ").AppendLine(PsEscaper.Array(r.WeakeningRules.Select(w => w.Name)));
         sb.Append("$DisableRules = ").AppendLine(PsEscaper.Array(r.DisableRules.Select(w => w.Name)));
+        sb.Append("$ExportRules = ").AppendLine(PsEscaper.Array(r.Rules.Select(d => d.RuleName)));
+        sb.AppendLine("""
+            # This export's rules that are not in the local store and enabled right now: failed, declined under -Confirm,
+            # or skipped because a rule of that name already existed but is switched off. Existing rules are turned off and
+            # defaults set to Block only when none is missing. Under -WhatIf nothing is created, so nothing counts as missing.
+            function Get-MissingExportRules {
+                if ($WhatIfPreference) { return }
+                $enabled = @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object { [string]$_.Enabled -eq 'True' } | ForEach-Object { $_.Name })
+                $ExportRules | Where-Object { $enabled -cnotcontains $_ }
+            }
+            """);
         sb.Append("$Cmdlet = $PSCmdlet\n");
         sb.AppendLine("""
             $Created = New-Object Collections.Generic.List[string]
@@ -484,9 +495,10 @@ public static class PowerShellWriter
                     if (-not ($local | Where-Object { $_.Name -ceq $name })) { Write-Warning ("Rule {0} is not in the local store; it was left alone." -f $name) }
                 }
                 $off = @($local | Where-Object { $DisableRules -ccontains $_.Name -and [string]$_.Enabled -eq 'True' })
-                if ($off.Count -gt 0 -and $Failed.Count -gt 0) {
+                $missing = @(Get-MissingExportRules)
+                if ($off.Count -gt 0 -and ($Failed.Count -gt 0 -or $missing.Count -gt 0)) {
                     # Fail closed: the plan's new rules are incomplete, so the rules it replaces stay on.
-                    Write-Warning 'Some rules failed, so no existing rule was switched off. Fix the failures and run the script again.'
+                    Write-Warning 'Some rules of this export failed or are not present and enabled, so no existing rule was switched off. Fix that and run the script again.'
                     $DisableSkipped = $true
                 } elseif ($off.Count -gt 0) {
                     $state = Get-ExportState
@@ -514,6 +526,9 @@ public static class PowerShellWriter
                 if ($rollbackState -eq 'Ran') { Unregister-FirewallRollback $RollbackTask; $rollbackState = 'None' }   # an old, finished rollback
                 if ($Failed.Count -gt 0) {
                     Write-Warning 'Some rules failed, so the profile defaults were not changed. Fix the failures and run the script again.'
+                    $DefaultsSkipped = $true
+                } elseif (@(Get-MissingExportRules).Count -gt 0) {
+                    Write-Warning ('These rules of this export are not present and enabled, so the profile defaults were not changed: ' + (@(Get-MissingExportRules) -join ', ') + '. Create or enable them and run the script again.')
                     $DefaultsSkipped = $true
                 } elseif ($rollbackState -eq 'Pending') {
                     # A pending rollback must keep restoring the configuration from before the first run;

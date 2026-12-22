@@ -34,7 +34,7 @@ public class ScriptParseTests
         "Get-GPO", "New-GPO", "Backup-GPO", "Open-NetGPO", "Save-NetGPO", "Connect-MgGraph", "Get-MgContext", "Disconnect-MgGraph",
         "Invoke-MgGraphRequest", "Read-Host", "Get-ChildItem", "Sort-Object", "Get-All", "Find-Template", "Find-Definition", "Find-Option",
         "New-Instance", "Get-InstanceTemplateId", "New-RuleChildren",
-        "Test-RuleTarget", "Add-ExportRule", "Register-FirewallRollback", "Unregister-FirewallRollback", "Get-FirewallRollbackState", "Test-DefaultsApplied", "Assert-CreatedByThisApp",
+        "Test-RuleTarget", "Add-ExportRule", "Get-MissingExportRules", "Register-FirewallRollback", "Unregister-FirewallRollback", "Get-FirewallRollbackState", "Test-DefaultsApplied", "Assert-CreatedByThisApp",
     };
 
     private static RuleDraft Hostile(string id) => new()

@@ -1,4 +1,4 @@
-// Generates the rules-builder exports for the VM test kit from a fixed test plan, through the same code the app uses.
+﻿// Generates the rules-builder exports for the VM test kit from a fixed test plan, through the same code the app uses.
 using System.Collections.Immutable;
 using NetAuditor.Core;
 using NetAuditor.Core.Builder;
@@ -44,6 +44,14 @@ ExportRequest Request(string id, int rollback) => new()
 // Main export (10-minute rollback, confirmed by the harness) and a second one whose 2-minute rollback is left to run.
 File.WriteAllText(Path.Combine(outDir, "export-main.ps1"), PowerShellWriter.StandaloneExport(Request(RuleDraft.NewId(), 10)), PowerShellWriter.FileEncoding);
 File.WriteAllText(Path.Combine(outDir, "export-rollback.ps1"), PowerShellWriter.StandaloneExport(Request(RuleDraft.NewId(), 2)), PowerShellWriter.FileEncoding);
+
+// Policy test (Run-PolicyTests.ps1): an export with no new rules that only asks to turn off the rule the harness
+// creates in the local Group Policy. The script must leave it alone: it disables local-store rules only.
+File.WriteAllText(Path.Combine(outDir, "export-policy.ps1"), PowerShellWriter.StandaloneExport(new ExportRequest
+{
+    ExportId = RuleDraft.NewId(), Title = "Policy rule VM test", Rules = [],
+    DisableRules = [new WeakeningRule(prefix + "-Gpo-Block", prefix + " GPO block", "turned off in the rules builder")], RollbackMinutes = 10,
+}), PowerShellWriter.FileEncoding);
 
 // What the harness checks: the expected firewall rules, one line each.
 var expected = drafts.Select(d => string.Join('|', d.RuleName, d.Action, d.Direction, d.Protocol, string.Join(',', d.RemotePorts.IsDefault ? [] : d.RemotePorts),

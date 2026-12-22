@@ -71,7 +71,15 @@ public static class BuilderPlanner
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var rule in plan.Rules)
         {
+            // JSON can carry nulls the record's types do not allow, and enum numbers that name no value: both are refused
+            // here, so nothing later (ToDrafts maps an unknown scope to "any address") ever sees them.
+            if (rule is null) throw new InvalidDataException("The plan has an empty rule.");
             if (!RuleDraft.IsValidId(rule.Id) || !ids.Add(rule.Id)) throw new InvalidDataException("A rule in the plan has a missing, invalid or repeated ID.");
+            if (!Enum.IsDefined(rule.Action) || !Enum.IsDefined(rule.Direction) || !Enum.IsDefined(rule.Scope) || (rule.Profiles & ~FirewallProfiles.All) != 0)
+                throw new InvalidDataException("A rule in the plan has an unknown action, direction, scope or profile.");
+            if (rule.Protocol is null || rule.AppLabel is null
+                || (!rule.Destinations.IsDefault && rule.Destinations.Any(d => d is null)) || (!rule.Ports.IsDefault && rule.Ports.Any(p => p is null)))
+                throw new InvalidDataException("A rule in the plan has an empty value.");
             var normalized = rule with
             {
                 Destinations = rule.Destinations.IsDefault ? [] : rule.Destinations,
