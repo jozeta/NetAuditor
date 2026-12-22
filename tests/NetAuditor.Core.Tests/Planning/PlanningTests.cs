@@ -358,7 +358,8 @@ public class ChangeSetTests
         var lookalike = Created(Draft) with { Description = "no marker" };
         Assert.NotEmpty(ChangeSetValidator.Validate(Set(ChangeOperation.Remove(Draft.RuleName)), State(lookalike)));
         Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.Remove(Draft.RuleName)), State(Created(Draft))));
-        Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] })), State(Created(Draft))));
+        Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] }, Draft)), State(Created(Draft))));
+        Assert.NotEmpty(ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] })), State(Created(Draft))));
     }
 
     [Fact]
@@ -397,6 +398,8 @@ public class ChangeSetTests
         Assert.Equal(
             [ChangeKind.SetDefaultAction, ChangeKind.EnableRule, ChangeKind.UpdateCreatedRule, ChangeKind.RemoveCreatedRule],
             undo.Operations.Select(o => o.Kind));
+        // Undoing the update expects the rule exactly as the change left it.
+        Assert.Equal(["8443"], undo.Operations.Single(o => o.Kind == ChangeKind.UpdateCreatedRule).Expected!.RemotePorts);
         Assert.Equal(DefaultAction.NotConfigured, undo.Operations[0].Action);
         Assert.Equal(["443"], undo.Operations[2].Rule!.RemotePorts);
     }
@@ -721,4 +724,16 @@ public class UpdateFreshnessTests
     [Fact]
     public void An_update_of_an_unchanged_rule_is_accepted() =>
         Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] }, Draft)), State(Draft.ToFirewallRule())));
+}
+
+public class IcmpFreshnessTests
+{
+    [Fact]
+    public void Only_a_changed_ICMP_type_is_still_a_difference()
+    {
+        var d = new RuleDraft { Id = "0123456789abcdef0123456789abcdef", DisplayName = "x", Program = @"C:\a.exe", Protocol = "ICMPv4", IcmpTypes = ["8"] };
+        Assert.Empty(ChangeVerifier.Differences(d, d.ToFirewallRule() with { IcmpTypes = ["8"] }, _ => null));
+        Assert.NotEmpty(ChangeVerifier.Differences(d, d.ToFirewallRule() with { IcmpTypes = ["8", "0"] }, _ => null));
+        Assert.Empty(ChangeVerifier.Differences(d with { IcmpTypes = [] }, d.ToFirewallRule() with { IcmpTypes = ["Any"] }, _ => null));
+    }
 }

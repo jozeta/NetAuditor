@@ -90,7 +90,7 @@ public class FirewallWriteTests
         RequireVm();
         var draft = Rule("update");
         var created = ApplyVerified(Set("create", ChangeOperation.Create(draft)));
-        var updated = ApplyVerified(Set("update", ChangeOperation.Update(draft with { RemotePorts = ["9443"] })));
+        var updated = ApplyVerified(Set("update", ChangeOperation.Update(draft with { RemotePorts = ["9443"] }, draft)));
         ApplyVerified(updated.Undo!);
         var rule = CimFirewallReader.ReadLocal().ToState().Find(draft.RuleName)!;
         Assert.Empty(ChangeVerifier.Differences(draft, rule, Environment.GetEnvironmentVariable));

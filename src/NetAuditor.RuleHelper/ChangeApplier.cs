@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text;
 using NetAuditor.Core;
 using NetAuditor.Core.Changes;
+using NetAuditor.Core.Firewall;
 using NetAuditor.Platform.Firewall;
 using NetAuditor.Scripting;
 
@@ -66,6 +67,28 @@ internal static class ChangeApplier
         return new PreparedChange(set, before, violations, [.. view.Problems.Select(p => $"{p.Source}: {p.Message}")], script, backups);
     }
 
+    /// <summary>Differences, between two reads, in the rules a change touches and in the profile defaults.</summary>
+    internal static List<string> Staleness(ChangeSet set, FirewallState reviewed, FirewallState now)
+    {
+        var problems = new List<string>();
+        var ids = set.Operations.Select(o => o.RuleId ?? o.Rule?.RuleName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in ids)
+        {
+            var a = reviewed.Find(id);
+            var b = now.Find(id);
+            if ((a is null) != (b is null) || (a is not null && b is not null && RuleFingerprint.Compute(a) != RuleFingerprint.Compute(b)))
+                problems.Add($"The rule {id} changed.");
+        }
+        foreach (var p in now.Profiles)
+        {
+            var old = reviewed.Profiles.FirstOrDefault(x => x.Profile == p.Profile);
+            if (old is null || old.DefaultInboundAction != p.DefaultInboundAction || old.DefaultOutboundAction != p.DefaultOutboundAction
+                || old.AllowLocalFirewallRules != p.AllowLocalFirewallRules || old.Enabled != p.Enabled)
+                problems.Add($"The {p.Profile} profile settings changed.");
+        }
+        return problems;
+    }
+
     /// <summary>Applies a prepared, reviewed change. Throws before touching anything when the write gate is closed.</summary>
     public static ApplyResult Apply(PreparedChange prepared, Action<string> progress)
     {
@@ -86,8 +109,18 @@ internal static class ChangeApplier
         if (backupExit != 0 || !File.Exists(backupFile))
             throw new IOException($"The backup failed, so nothing was changed. netsh exit code {backupExit}: {backupOutput.Trim()}");
 
-        // The undo plan comes from the state read before the change.
-        var undo = UndoPlanner.Plan(set, prepared.Before, backupId);
+        // The user reviewed the change against the state read when the window opened. Read it again now: if a rule
+        // this change touches, or a profile default, changed in the meantime, stop before changing anything.
+        progress("Checking that nothing changed during the review…");
+        var fresh = CimFirewallReader.ReadLocal().ToState();
+        var stale = Staleness(set, prepared.Before, fresh);
+        stale.AddRange(ChangeSetValidator.Validate(set, fresh, Environment.GetEnvironmentVariable));
+        if (stale.Count > 0)
+            throw new InvalidOperationException("The firewall changed while the change was being reviewed, so nothing was changed. Close this window and review the change again.\n"
+                + string.Join("\n", stale.Take(10)));
+
+        // The undo plan comes from the state read just before the change.
+        var undo = UndoPlanner.Plan(set, fresh, backupId);
 
         progress("Applying the reviewed changes…");
         string scriptFile = Path.Combine(ProductInfo.ScriptsDirectory, set.Id + ".ps1");

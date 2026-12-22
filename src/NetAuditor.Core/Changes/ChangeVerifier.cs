@@ -52,6 +52,12 @@ public static class ChangeVerifier
     }
 
     /// <summary>Conditions of the created rule that differ from the draft.</summary>
+    /// <summary>ICMP types as a set: order and case do not matter, and "Any" is the same as none listed.</summary>
+    private static HashSet<string> IcmpSet(IEnumerable<string> types) =>
+        new(types.Select(t => t.Trim()).Where(t => t.Length > 0 && !t.Equals("Any", StringComparison.OrdinalIgnoreCase)), StringComparer.OrdinalIgnoreCase);
+
+    private static string Icmp(IEnumerable<string> types) => IcmpSet(types) is { Count: > 0 } set ? string.Join(", ", set.Order(StringComparer.Ordinal)) : "any";
+
     public static IReadOnlyList<string> Differences(RuleDraft expected, FirewallRule actual, Func<string, string?> environment)
     {
         ArgumentNullException.ThrowIfNull(expected);
@@ -74,6 +80,8 @@ public static class ChangeVerifier
         if (!string.Equals(actual.Service, want.Service, StringComparison.OrdinalIgnoreCase)) d.Add($"service is {actual.Service ?? "any"}, expected {want.Service ?? "any"}.");
         if (!string.Equals(actual.Package, want.Package, StringComparison.OrdinalIgnoreCase)) d.Add($"package is {actual.Package ?? "any"}, expected {want.Package ?? "any"}.");
         if (!string.Equals(actual.PolicyAppId ?? "", want.PolicyAppId ?? "", StringComparison.Ordinal)) d.Add($"App Control tag is \"{actual.PolicyAppId}\", expected \"{want.PolicyAppId}\".");
+        if (!IcmpSet(actual.IcmpTypes).SetEquals(IcmpSet(want.IcmpTypes)))
+            d.Add($"ICMP types are {Icmp(actual.IcmpTypes)}, expected {Icmp(want.IcmpTypes)}.");
         if (actual.InterfaceTypes != want.InterfaceTypes) d.Add($"interface types are {actual.InterfaceTypes}, expected {want.InterfaceTypes}.");
         return d;
     }

@@ -155,6 +155,8 @@ public static partial class ChangeSetValidator
                     v.AddRange(RuleDraftValidator.Validate(op.Rule).Where(p => p.IsError).Select(p => $"{at} ({op.Rule.DisplayName}): {p.Text}"));
                     RequireOurs(op.Rule.RuleName, state, at, v);
                     if (op.RuleId is not null && !string.Equals(op.RuleId, op.Rule.RuleName, StringComparison.Ordinal)) v.Add($"{at}: the rule ID does not match the rule.");
+                    if (op.Expected is null)
+                        v.Add($"{at}: an update must say which version of the rule it replaces. Open the rule again.");
                     if (state.Find(op.Rule.RuleName) is { } live)
                     {
                         // An update replaces the whole rule: conditions the builder cannot express would be dropped.
@@ -234,7 +236,8 @@ public static class UndoPlanner
                     var old = before.Find(op.RuleId ?? op.Rule!.RuleName);
                     var draft = old is null ? null : RuleDraft.FromCreatedRule(old);
                     if (draft is null) { needsBackup = true; break; }
-                    ops.Add(op.Kind == ChangeKind.UpdateCreatedRule ? ChangeOperation.Update(draft) : ChangeOperation.Create(draft));
+                    // Undoing an update expects the rule exactly as this change left it; any later edit makes RuleHelper refuse.
+                    ops.Add(op.Kind == ChangeKind.UpdateCreatedRule ? ChangeOperation.Update(draft, op.Rule) : ChangeOperation.Create(draft));
                     break;
                 case ChangeKind.DisableRule:
                     if (before.Find(op.RuleId!) is { Enabled: true }) ops.Add(ChangeOperation.Enable(op.RuleId!));
