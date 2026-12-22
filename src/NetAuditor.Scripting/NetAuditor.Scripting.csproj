@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Text generators for PowerShell scripts that change firewall configuration (exports, RuleHelper's
+    apply scripts, Group Policy and Intune packages). This project only produces strings: it runs
+    nothing, writes no files and calls no Windows API (ArchitectureTests enforce this). It is the one
+    place outside RuleHelper allowed to name configuration-changing cmdlets.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetAuditor.Core.Tests" />
+  </ItemGroup>
+</Project>

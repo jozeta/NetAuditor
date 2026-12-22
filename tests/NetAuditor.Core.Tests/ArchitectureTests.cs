@@ -31,6 +31,7 @@ public partial class ArchitectureTests
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
         {
             if (file.Contains($"{Path.DirectorySeparatorChar}NetAuditor.RuleHelper{Path.DirectorySeparatorChar}", StringComparison.Ordinal)) continue;
+            if (file.Contains(ScriptingFolder, StringComparison.Ordinal)) continue; // text only: see the next test
             if (IsBuildOutput().IsMatch(file)) continue;
             var text = File.ReadAllText(file);
             foreach (var token in ForbiddenOutsideRuleHelper)
@@ -38,6 +39,37 @@ public partial class ArchitectureTests
                     offenders.Add($"{Path.GetRelativePath(root, file)}: {token}");
         }
         Assert.True(offenders.Count == 0, "Configuration-changing calls outside RuleHelper:\n" + string.Join("\n", offenders));
+    }
+
+    private static readonly string ScriptingFolder = $"{Path.DirectorySeparatorChar}NetAuditor.Scripting{Path.DirectorySeparatorChar}";
+
+    // NetAuditor.Scripting may name configuration-changing cmdlets because it only writes script text
+    // that RuleHelper runs after review, or that the user runs elsewhere. It must not be able to run
+    // anything itself: no processes, files, registry, CIM/WMI, COM, native calls or reflection loading.
+    private static readonly string[] ForbiddenInScripting =
+    [
+        "System.Diagnostics.Process", "Process.Start", "ProcessStartInfo", "System.IO.File", "File.", "Directory.", "FileStream",
+        "Registry", "System.Management", "Microsoft.Management", "DllImport", "LibraryImport", "ComImport", "Marshal.",
+        "Assembly.Load", "Activator.", "System.Net.Http", "Socket", "Environment.SetEnvironmentVariable",
+    ];
+
+    [Fact]
+    public void Scripting_only_produces_text()
+    {
+        var root = RepoRoot();
+        var folder = Path.Combine(root, "src", "NetAuditor.Scripting");
+        var offenders = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(folder, "*.cs", SearchOption.AllDirectories).Where(f => !IsBuildOutput().IsMatch(f)))
+        {
+            // String literals are the scripts themselves; only the C# code outside them must stay inert.
+            var code = StringLiteral().Replace(File.ReadAllText(file), "\"\"");
+            foreach (var token in ForbiddenInScripting)
+                if (Regex.IsMatch(code, @"(?<![A-Za-z0-9_])" + Regex.Escape(token))) // whole identifiers: "backupFile." is not "File."
+                    offenders.Add($"{Path.GetRelativePath(root, file)}: {token}");
+        }
+        var project = File.ReadAllText(Path.Combine(folder, "NetAuditor.Scripting.csproj"));
+        if (project.Contains("PackageReference", StringComparison.Ordinal)) offenders.Add("NetAuditor.Scripting.csproj: package references");
+        Assert.True(offenders.Count == 0, "Scripting must only build text:\n" + string.Join("\n", offenders));
     }
 
     [Fact]
@@ -58,6 +90,11 @@ public partial class ArchitectureTests
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "NetAuditor.slnx"))) dir = dir.Parent;
         return dir?.FullName ?? throw new InvalidOperationException("Repository root not found.");
     }
+
+    // Regular, verbatim, raw and character literals. Approximate: it only has to separate script text
+    // from the C# code that builds it in this one small project.
+    [GeneratedRegex(@"""""""[\s\S]*?""""""|@""(?:[^""]|"""")*""|\$?""(?:[^""\\\n]|\\.)*""|'(?:[^'\\]|\\.)'")]
+    private static partial Regex StringLiteral();
 
     [GeneratedRegex(@"[\\/](bin|obj)[\\/]")]
     private static partial Regex IsBuildOutput();

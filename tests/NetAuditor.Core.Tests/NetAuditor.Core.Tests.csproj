@@ -8,6 +8,7 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="..\..\src\NetAuditor.Core\NetAuditor.Core.csproj" />
+    <ProjectReference Include="..\..\src\NetAuditor.Scripting\NetAuditor.Scripting.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

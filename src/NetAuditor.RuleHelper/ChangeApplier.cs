@@ -1,0 +1,170 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Principal;
+using System.Text;
+using NetAuditor.Core;
+using NetAuditor.Core.Changes;
+using NetAuditor.Platform.Firewall;
+using NetAuditor.Scripting;
+
+namespace NetAuditor.RuleHelper;
+
+/// <summary>A change set read once from disk, validated against the firewall as it is now.</summary>
+internal sealed record PreparedChange(
+    ChangeSet Set, FirewallState Before, IReadOnlyList<string> Violations, IReadOnlyList<string> ReadProblems,
+    string Script, IReadOnlyDictionary<string, string> BackupFiles)
+{
+    public bool CanApply => Violations.Count == 0;
+}
+
+internal sealed record ApplyResult(ChangeRecord Record, string Output);
+
+/// <summary>
+/// Prepare → review (in the window) → apply. Apply is: gate, backup, write the reviewed script to the
+/// admin-only folder, run it with Windows PowerShell by absolute path, read back, verify, record.
+/// </summary>
+internal static class ChangeApplier
+{
+    public static readonly TimeSpan ScriptTimeout = TimeSpan.FromMinutes(5);
+
+    private static string SystemTool(params string[] parts) => Path.Combine([Environment.SystemDirectory, .. parts]);
+
+    /// <summary>Reads the change set file once (the app wrote it to a folder the user controls), with a size cap.</summary>
+    /// <exception cref="InvalidDataException">Too large or malformed.</exception>
+    public static ChangeSet ReadChangeSet(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length > ChangeSetJson.MaxBytes) throw new InvalidDataException("The change set is larger than 4 MiB.");
+        var buffer = new byte[ChangeSetJson.MaxBytes + 1];
+        int total = 0, read;
+        while (total < buffer.Length && (read = stream.Read(buffer, total, buffer.Length - total)) > 0) total += read;
+        if (total > ChangeSetJson.MaxBytes) throw new InvalidDataException("The change set is larger than 4 MiB.");
+        return ChangeSetJson.Parse(new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(buffer, 0, total));
+    }
+
+    public static PreparedChange Prepare(ChangeSet set)
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        var view = CimFirewallReader.ReadLocal();
+        var before = view.ToState();
+        var violations = ChangeSetValidator.Validate(set, before).ToList();
+
+        var backups = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var op in set.Operations.Where(o => o.Kind == ChangeKind.RestoreBackup && o.BackupId is not null))
+        {
+            string file = Path.Combine(ProductInfo.BackupsDirectory, op.BackupId + ".wfw");
+            if (File.Exists(file)) backups[op.BackupId!] = file;
+            else violations.Add($"The backup {op.BackupId} does not exist in {ProductInfo.BackupsDirectory}.");
+        }
+
+        string script = "";
+        if (violations.Count == 0)
+        {
+            try { script = PowerShellWriter.ChangeSetScript(set, backups); }
+            catch (ArgumentException e) { violations.Add(e.Message); }
+        }
+        return new PreparedChange(set, before, violations, [.. view.Problems.Select(p => $"{p.Source}: {p.Message}")], script, backups);
+    }
+
+    /// <summary>Applies a prepared, reviewed change. Throws before touching anything when the write gate is closed.</summary>
+    public static ApplyResult Apply(PreparedChange prepared, Action<string> progress)
+    {
+        ArgumentNullException.ThrowIfNull(prepared);
+        ArgumentNullException.ThrowIfNull(progress);
+        WriteGate.EnsureAllowed();
+        if (!prepared.CanApply) throw new InvalidOperationException("The change set did not pass validation.");
+
+        var set = prepared.Set;
+        string backupId = $"{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}-{set.Id[..8]}";
+        AdminFolders.Ensure(ProductInfo.BackupsDirectory);
+        AdminFolders.Ensure(ProductInfo.ScriptsDirectory);
+        AdminFolders.Ensure(ProductInfo.ChangesDirectory, usersRead: true);
+
+        progress("Backing up the current firewall policy…");
+        string backupFile = Path.Combine(ProductInfo.BackupsDirectory, backupId + ".wfw");
+        var (backupExit, backupOutput) = Run(SystemTool("netsh.exe"), ["advfirewall", "export", backupFile], TimeSpan.FromMinutes(2));
+        if (backupExit != 0 || !File.Exists(backupFile))
+            throw new IOException($"The backup failed, so nothing was changed. netsh exit code {backupExit}: {backupOutput.Trim()}");
+
+        // The undo plan comes from the state read before the change.
+        var undo = UndoPlanner.Plan(set, prepared.Before, backupId);
+
+        progress("Applying the reviewed changes…");
+        string scriptFile = Path.Combine(ProductInfo.ScriptsDirectory, set.Id + ".ps1");
+        File.WriteAllText(scriptFile, prepared.Script, PowerShellWriter.FileEncoding);
+        var (exit, output) = Run(
+            SystemTool("WindowsPowerShell", "v1.0", "powershell.exe"),
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile], ScriptTimeout);
+
+        progress("Reading the firewall back to verify…");
+        IReadOnlyList<string> problems;
+        ChangeStatus status;
+        try
+        {
+            var after = CimFirewallReader.ReadLocal().ToState();
+            problems = ChangeVerifier.Verify(set, after, Environment.GetEnvironmentVariable);
+            status = exit != 0 || !output.Contains("DONE", StringComparison.Ordinal) ? ChangeStatus.Failed
+                   : problems.Count > 0 ? ChangeStatus.VerificationFailed : ChangeStatus.Verified;
+        }
+        catch (Exception e) when (e is System.Management.ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            problems = [$"The firewall could not be read back: {e.Message}"];
+            status = exit != 0 ? ChangeStatus.Failed : ChangeStatus.VerificationFailed;
+        }
+        if (exit != 0) problems = [.. problems.Prepend($"The script stopped with exit code {exit}.")];
+
+        var record = new ChangeRecord
+        {
+            Applied = set, Undo = undo, BackupId = backupId, AppliedUtc = DateTime.UtcNow, Status = status,
+            Problems = [.. problems], AppliedBy = WindowsIdentity.GetCurrent().Name,
+        };
+        SaveRecord(record);
+        if (set.UndoOf is { } undone) MarkUndone(undone, set.Id);
+        return new ApplyResult(record, output);
+    }
+
+    /// <summary>Imports the backup taken before a failed change, and marks the record as rolled back.</summary>
+    public static (int ExitCode, string Output) RestoreBackup(ChangeRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        WriteGate.EnsureAllowed();
+        if (!ChangeSetValidator.BackupIdPattern().IsMatch(record.BackupId)) throw new InvalidDataException("The backup ID is not valid.");
+        string file = Path.Combine(ProductInfo.BackupsDirectory, record.BackupId + ".wfw");
+        if (!File.Exists(file)) throw new FileNotFoundException("The backup file is missing.", file);
+        var result = Run(SystemTool("netsh.exe"), ["advfirewall", "import", file], TimeSpan.FromMinutes(2));
+        if (result.ExitCode == 0) SaveRecord(record with { Status = ChangeStatus.RolledBack });
+        return result;
+    }
+
+    private static void SaveRecord(ChangeRecord record) =>
+        File.WriteAllText(Path.Combine(ProductInfo.ChangesDirectory, record.Applied.Id + ".json"), record.ToJson(), new UTF8Encoding(false));
+
+    private static void MarkUndone(string undoneId, string byId)
+    {
+        if (!Core.Planning.RuleDraft.IsValidId(undoneId)) return;
+        string file = Path.Combine(ProductInfo.ChangesDirectory, undoneId + ".json");
+        if (!File.Exists(file)) return;
+        var record = ChangeRecord.Parse(File.ReadAllText(file));
+        SaveRecord(record with { UndoneBy = byId });
+    }
+
+    /// <summary>Starts a system tool by absolute path, never through PATH or the current directory (CWE-426).</summary>
+    private static (int ExitCode, string Output) Run(string exe, string[] arguments, TimeSpan timeout)
+    {
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = Environment.SystemDirectory,
+        };
+        foreach (var a in arguments) psi.ArgumentList.Add(a);
+        using var process = Process.Start(psi) ?? throw new IOException($"{exe} could not be started.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(timeout))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new TimeoutException($"{Path.GetFileName(exe)} did not finish within {timeout.TotalMinutes:0} minutes and was stopped.");
+        }
+        return (process.ExitCode, stdout.Result + (stderr.Result.Length > 0 ? Environment.NewLine + stderr.Result : ""));
+    }
+}

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Firewall-writing tests. They run ONLY in a disposable Windows VM, elevated, with
+    NETAUDITOR_ALLOW_FIREWALL_WRITES=1; everywhere else they are skipped. One test runs everywhere:
+    it proves the write path throws before touching anything when the variable is not set.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <ProjectReference Include="..\..\src\NetAuditor.RuleHelper\NetAuditor.RuleHelper.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

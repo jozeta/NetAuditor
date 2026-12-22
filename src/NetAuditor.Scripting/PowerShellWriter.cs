@@ -1,0 +1,563 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+using NetAuditor.Core;
+using NetAuditor.Core.Changes;
+using NetAuditor.Core.Export;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Planning;
+
+namespace NetAuditor.Scripting;
+
+/// <summary>An existing rule on the target that would weaken the exported ruleset (identified by its rule Name).</summary>
+public sealed record WeakeningRule(string Name, string DisplayName, string Reason);
+
+/// <summary>What the standalone export script contains (prompt §9).</summary>
+public sealed record ExportRequest
+{
+    /// <summary>32 lowercase hex characters. -Remove removes only rules carrying this ID.</summary>
+    public required string ExportId { get; init; }
+    public required string Title { get; init; }
+    public ImmutableArray<RuleDraft> Rules { get; init; } = [];
+    public ImmutableArray<WeakeningRule> WeakeningRules { get; init; } = [];
+    /// <summary>Profiles whose default outbound action the script sets to Block. Off (None) by default.</summary>
+    public FirewallProfiles DefaultDenyOutbound { get; init; }
+    /// <summary>Profiles whose default inbound action the script sets to Block. Off (None) by default.</summary>
+    public FirewallProfiles DefaultDenyInbound { get; init; }
+    public int RollbackMinutes { get; init; } = 10;
+    public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Writes PowerShell for Windows PowerShell 5.1 and PowerShell 7 using only the built-in NetSecurity
+/// and ScheduledTasks modules. Every value goes through <see cref="PsEscaper"/>; nothing is concatenated
+/// into code unescaped. Save the result with <see cref="FileEncoding"/> (UTF-8 with BOM, which 5.1 needs
+/// to read non-ASCII text correctly).
+/// </summary>
+public static class PowerShellWriter
+{
+    public static readonly Encoding FileEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+
+    private const string Store = "-PolicyStore PersistentStore";
+
+    /// <summary>The marker that ties a rule to one export, for -Remove.</summary>
+    public static string ExportMarker(string exportId) => $"[{ProductInfo.Name} export={exportId}]";
+
+    /// <summary>One <c>New-NetFirewallRule</c> command for a draft, every condition named explicitly.</summary>
+    public static string NewRuleCommand(RuleDraft d, string? extraDescription = null)
+    {
+        ArgumentNullException.ThrowIfNull(d);
+        string description = OneLine(d.FullDescription + (extraDescription is null ? "" : " " + extraDescription));
+        var sb = new StringBuilder("New-NetFirewallRule");
+        void Arg(string name, string value) => sb.Append(" -").Append(name).Append(' ').Append(PsEscaper.SingleQuoted(value));
+        void List(string name, ImmutableArray<string> values) { if (!values.IsDefaultOrEmpty) sb.Append(" -").Append(name).Append(' ').Append(PsEscaper.Array(values)); }
+
+        Arg("Name", d.RuleName);
+        Arg("DisplayName", OneLine(d.DisplayName));
+        Arg("Description", description);
+        Arg("Group", ProductInfo.FirewallRuleGroup);
+        Arg("Direction", d.Direction.ToString());
+        Arg("Action", d.Action.ToString());
+        Arg("Enabled", d.Enabled ? "True" : "False");
+        Arg("Profile", ProfileText(d.Profiles));
+        if (!string.IsNullOrEmpty(d.Program)) Arg("Program", d.Program);
+        if (!string.IsNullOrEmpty(d.Service)) Arg("Service", d.Service);
+        if (!string.IsNullOrEmpty(d.PackageSid)) Arg("Package", d.PackageSid);
+        if (!string.IsNullOrEmpty(d.PolicyAppId)) Arg("PolicyAppId", d.PolicyAppId);
+        Arg("Protocol", ProtocolText(d.Protocol));
+        List("LocalPort", d.LocalPorts);
+        List("RemotePort", d.RemotePorts);
+        List("LocalAddress", d.LocalAddresses);
+        List("RemoteAddress", d.RemoteAddresses);
+        List("IcmpType", d.IcmpTypes);
+        if (d.InterfaceTypes != InterfaceTypes.Any) Arg("InterfaceType", d.InterfaceTypes.ToString());
+        return sb.ToString();
+    }
+
+    public static string ProfileText(FirewallProfiles profiles) =>
+        (profiles & FirewallProfiles.All) == FirewallProfiles.All ? "Any"
+        : string.Join(", ", new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public }.Where(p => profiles.HasFlag(p)));
+
+    private static string ProtocolText(string protocol) => IpProtocol.Parse(protocol).ToString();
+
+    /// <summary>Descriptions and names become one line: Windows shows them on one line, and a line break would hide text in the review.</summary>
+    private static string OneLine(string text) => string.Join(' ', text.Split((char[])['\r', '\n', '\u2028', '\u2029', '\u0085'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+
+    private static string Num(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    // ---------------------------------------------------------------- shared script parts
+
+    /// <summary>
+    /// Functions every generated script uses: an admin-only state folder (refuses reparse points and
+    /// folders owned by anyone but SYSTEM or Administrators), and the absolute path to netsh.exe.
+    /// </summary>
+    private static void Prelude(StringBuilder sb)
+    {
+        sb.AppendLine("""
+            Set-StrictMode -Version 2.0
+            $ErrorActionPreference = 'Stop'
+            $Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
+            $AdminSids = @('S-1-5-18', 'S-1-5-32-544')   # SYSTEM, Administrators
+
+            # Creates (or checks) a folder only SYSTEM and Administrators can change. A folder that already
+            # exists must be owned by one of them and must not be a link: otherwise someone else could have
+            # prepared it to swap the backup or the rollback script.
+            function Initialize-AdminFolder([string]$Path) {
+                if (Test-Path -LiteralPath $Path) {
+                    $item = Get-Item -LiteralPath $Path -Force
+                    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw "$Path is not a plain folder. Remove it and run the script again."
+                    }
+                    $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                    if ($AdminSids -notcontains $owner) { throw "$Path is owned by $owner, not by SYSTEM or Administrators. Remove it and run the script again." }
+                } else {
+                    New-Item -ItemType Directory -Path $Path | Out-Null
+                }
+                $acl = New-Object Security.AccessControl.DirectorySecurity
+                $acl.SetAccessRuleProtection($true, $false)
+                foreach ($sid in $AdminSids) {
+                    $id = New-Object Security.Principal.SecurityIdentifier $sid
+                    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+                }
+                $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+                Set-Acl -LiteralPath $Path -AclObject $acl
+            }
+
+            # Every level below ProgramData is secured, so no other user can rename a folder in the chain.
+            """);
+        sb.Append("$StateRoot = Join-Path $env:ProgramData ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.Name));
+        sb.AppendLine("""
+            function Initialize-StateFolder([string]$Name) {
+                Initialize-AdminFolder $StateRoot
+                $path = Join-Path $StateRoot $Name
+                Initialize-AdminFolder $path
+                return $path
+            }
+
+            # Rule names are matched exactly: -Name accepts wildcards, and a rule name is attacker-controlled text.
+            function Get-LocalRuleExact([string]$Name) {
+                return @(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { $_.Name -ceq $Name })
+            }
+
+            function Backup-FirewallPolicy([string]$Folder, [string]$Id) {
+                $file = Join-Path $Folder ('{0}-{1}.wfw' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $Id.Substring(0, 8))
+                & $Netsh advfirewall export $file | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $file)) { throw "The firewall backup failed (netsh exit code $LASTEXITCODE). Nothing was changed." }
+                return $file
+            }
+            """);
+    }
+
+    /// <summary>
+    /// Registers a one-time SYSTEM task that imports the backup after the given minutes. It runs after a
+    /// restart (StartWhenAvailable), without network, and whether or not any app is running. The script
+    /// refuses to continue when the task cannot be registered.
+    /// </summary>
+    private static void RollbackFunctions(StringBuilder sb)
+    {
+        string taskPath = PsEscaper.SingleQuoted($"\\{ProductInfo.Name}\\");
+        sb.AppendLine(CultureInfo.InvariantCulture, $$"""
+            $RollbackTaskPath = {{taskPath}}
+
+            function Register-FirewallRollback([string]$TaskName, [string]$BackupFile, [int]$Minutes) {
+                $action = New-ScheduledTaskAction -Execute $Netsh -Argument ('advfirewall import "{0}"' -f $BackupFile)
+                $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes($Minutes)
+                $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+                $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+                Register-ScheduledTask -TaskName $TaskName -TaskPath $RollbackTaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+                if (-not (Get-ScheduledTask -TaskName $TaskName -TaskPath $RollbackTaskPath -ErrorAction SilentlyContinue)) {
+                    throw 'The rollback task could not be registered. Nothing further was changed.'
+                }
+            }
+
+            function Unregister-FirewallRollback([string]$TaskName) {
+                Unregister-ScheduledTask -TaskName $TaskName -TaskPath $RollbackTaskPath -Confirm:$false -ErrorAction SilentlyContinue
+            }
+            """);
+    }
+
+    // ---------------------------------------------------------------- standalone export (§9)
+
+    // Part of -Remove: restores the defaults this export changed (outbound only; inbound never back to Allow).
+    private const string RemoveDefaultsPart = """
+                foreach ($d in @($state.Defaults)) {
+                    if ($d.Direction -eq 'Inbound' -and $d.Previous -eq 'Allow') {
+                        Write-Warning ("The inbound default of the {0} profile was Allow before. This script never sets inbound to Allow; restore the backup {1} with 'netsh advfirewall import' if that is really wanted." -f $d.Profile, $state.Backup)
+                        continue
+                    }
+                    if ($Cmdlet.ShouldProcess($d.Profile, ('Restore the {0} default to {1}' -f $d.Direction, $d.Previous))) {
+                        if ($d.Direction -eq 'Outbound') { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultOutboundAction $d.Previous }
+                        else { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultInboundAction $d.Previous }
+                    }
+                }
+            """ + "\n";
+
+    public static string StandaloneExport(ExportRequest r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        if (!RuleDraft.IsValidId(r.ExportId)) throw new ArgumentException("The export ID must be 32 lowercase hex characters.", nameof(r));
+        var problems = r.Rules.SelectMany(d => RuleDraftValidator.Validate(d).Where(p => p.IsError).Select(p => $"{d.DisplayName}: {p.Text}")).ToList();
+        if (problems.Count > 0) throw new ArgumentException("The ruleset contains invalid rules:\n" + string.Join("\n", problems), nameof(r));
+
+        bool defaults = r.DefaultDenyOutbound != FirewallProfiles.None || r.DefaultDenyInbound != FirewallProfiles.None;
+        string marker = ExportMarker(r.ExportId);
+        string task = $"Rollback-{r.ExportId[..8]}";
+        var sb = new StringBuilder();
+
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("#Requires -Version 5.1");
+        sb.AppendLine("<#");
+        sb.AppendLine(".SYNOPSIS");
+        sb.Append("    ").AppendLine(PsEscaper.Comment($"{r.Title}: Windows Firewall rules exported by {ProductInfo.Name}."));
+        sb.AppendLine(".DESCRIPTION");
+        sb.Append("    Export ").Append(r.ExportId).Append(", created ").Append(r.CreatedUtc.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture)).AppendLine(".");
+        sb.Append("    Creates ").Append(Num(r.Rules.Length)).AppendLine(" rule(s) in the local firewall policy, after backing up the current policy.");
+        sb.AppendLine("    Rules that already exist are skipped, so the script can run again safely.");
+        if (defaults)
+        {
+            sb.AppendLine("    ALSO CHANGES PROFILE DEFAULTS (selected separately):");
+            if (r.DefaultDenyOutbound != FirewallProfiles.None) sb.Append("      default outbound action Block on: ").AppendLine(ProfileText(r.DefaultDenyOutbound));
+            if (r.DefaultDenyInbound != FirewallProfiles.None) sb.Append("      default inbound action Block on: ").AppendLine(ProfileText(r.DefaultDenyInbound));
+            sb.Append("    The defaults are applied last, after a rollback task is registered that restores the backup after ")
+              .Append(Num(r.RollbackMinutes)).AppendLine(" minutes.");
+            sb.AppendLine("    Run the script again with -ConfirmWorking once everything works, to cancel the rollback.");
+        }
+        sb.AppendLine(".PARAMETER Remove");
+        sb.AppendLine("    Removes only the rules of this export, enables again the rules this export disabled, and restores the outbound defaults it changed.");
+        sb.AppendLine(".PARAMETER DisableWeakeningRules");
+        sb.AppendLine("    Disables the existing allow rules listed below that would weaken this ruleset. Off unless given.");
+        if (defaults)
+        {
+            sb.AppendLine(".PARAMETER ConfirmWorking");
+            sb.AppendLine("    Cancels the timed rollback after the defaults were changed and everything was checked.");
+        }
+        sb.AppendLine(".NOTES");
+        sb.AppendLine("    Rules in this export:");
+        int n = 0;
+        foreach (var d in r.Rules) sb.Append("      ").Append(Num(++n)).Append(". ").AppendLine(PsEscaper.Comment(ChangeDescriber.Summary(d)));
+        if (!r.WeakeningRules.IsEmpty)
+        {
+            sb.AppendLine("    Existing rules that would weaken this ruleset (disabled only with -DisableWeakeningRules):");
+            foreach (var w in r.WeakeningRules) sb.Append("      - ").AppendLine(PsEscaper.Comment($"{w.DisplayName} ({w.Name}): {w.Reason}"));
+        }
+        sb.AppendLine("#>");
+        sb.Append("[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]\nparam(\n    [switch]$Remove,\n    [switch]$DisableWeakeningRules");
+        if (defaults) sb.Append(",\n    [switch]$ConfirmWorking");
+        sb.AppendLine("\n)");
+        sb.AppendLine();
+        Prelude(sb);
+        if (defaults) RollbackFunctions(sb);
+
+        sb.Append("$ExportId = ").AppendLine(PsEscaper.SingleQuoted(r.ExportId));
+        sb.Append("$ExportMarker = ").AppendLine(PsEscaper.SingleQuoted(marker));
+        sb.Append("$RuleGroup = ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup));
+        sb.Append("$RollbackTask = ").AppendLine(PsEscaper.SingleQuoted(task));
+        sb.Append("$WeakeningRules = ").AppendLine(PsEscaper.Array(r.WeakeningRules.Select(w => w.Name)));
+        sb.Append("$Cmdlet = $PSCmdlet\n");
+        sb.AppendLine("""
+            $Created = New-Object Collections.Generic.List[string]
+            $Skipped = New-Object Collections.Generic.List[string]
+            $Failed  = New-Object Collections.Generic.List[string]
+            $StateFile = $null
+
+            function Get-ExportState {
+                if (-not $script:StateFile -or -not (Test-Path -LiteralPath $script:StateFile)) {
+                    return [pscustomobject]@{ DisabledRules = @(); Defaults = @(); Backup = $null }
+                }
+                return Get-Content -LiteralPath $script:StateFile -Raw | ConvertFrom-Json
+            }
+
+            function Save-ExportState($State) {
+                $State | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $script:StateFile -Encoding UTF8
+            }
+            """);
+
+        if (defaults)
+            sb.AppendLine("""
+                # ---- -ConfirmWorking: cancel the timed rollback and stop.
+                if ($ConfirmWorking) {
+                    if ($Cmdlet.ShouldProcess($RollbackTask, 'Cancel the timed rollback')) {
+                        Unregister-FirewallRollback $RollbackTask
+                        Write-Host 'The rollback was cancelled. The new firewall configuration stays.'
+                    }
+                    return
+                }
+                """);
+
+        // -Remove
+        sb.AppendLine("""
+            # ---- -Remove: only this export's rules, identified by the export marker in the description.
+            if ($Remove) {
+                if (-not $WhatIfPreference) { $StateFile = Join-Path (Initialize-StateFolder 'exports') ($ExportId + '.json') }
+                $state = Get-ExportState
+                $ours = @(Get-NetFirewallRule -Group $RuleGroup -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
+                          Where-Object { $_.Description -and $_.Description.Contains($ExportMarker) })
+                foreach ($rule in $ours) {
+                    if ($Cmdlet.ShouldProcess($rule.DisplayName, 'Remove firewall rule')) {
+                        try { Remove-NetFirewallRule -Name $rule.Name -PolicyStore PersistentStore; $Created.Add($rule.DisplayName) }
+                        catch { $Failed.Add($rule.DisplayName); Write-Warning ("Could not remove {0}: {1}" -f $rule.DisplayName, $_) }
+                    }
+                }
+                foreach ($name in @($state.DisabledRules)) {
+                    if ($Cmdlet.ShouldProcess($name, 'Enable the rule this export disabled')) {
+                        try { Get-LocalRuleExact $name | Enable-NetFirewallRule } catch { Write-Warning ("Could not enable {0}: {1}" -f $name, $_) }
+                    }
+                }
+            """);
+        if (defaults) sb.Append(RemoveDefaultsPart);
+        sb.AppendLine("""
+                if (-not $WhatIfPreference -and $StateFile -and (Test-Path -LiteralPath $StateFile)) { Remove-Item -LiteralPath $StateFile }
+                Write-Host ("Removed: {0}   Failed: {1}" -f $Created.Count, $Failed.Count)
+                return
+            }
+            """);
+
+        // Local rules ignored?
+        var profilesUsed = r.Rules.Aggregate(FirewallProfiles.None, (a, d) => a | d.Profiles) | r.DefaultDenyOutbound | r.DefaultDenyInbound;
+        sb.Append("# ---- Stop if central policy makes Windows ignore local rules on the profiles this export uses.\n$UsedProfiles = ")
+          .AppendLine(PsEscaper.Array(new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public }.Where(p => profilesUsed.HasFlag(p)).Select(p => p.ToString())));
+        sb.AppendLine("""
+            $ignored = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $UsedProfiles -contains [string]$_.Name -and [string]$_.AllowLocalFirewallRules -eq 'False' })
+            if ($ignored.Count -gt 0) {
+                throw ("Central policy (Group Policy or MDM) tells Windows to ignore local firewall rules on: {0}. Rules created by this script would have no effect. Use the Group Policy or Intune export instead." -f (($ignored | ForEach-Object { $_.Name }) -join ', '))
+            }
+
+            # ---- Back up the current policy first.
+            $Backup = $null
+            if (-not $WhatIfPreference) {
+                $StateFile = Join-Path (Initialize-StateFolder 'exports') ($ExportId + '.json')
+                $Backup = Backup-FirewallPolicy (Initialize-StateFolder 'backups') $ExportId
+                Write-Host "Backup of the current firewall policy: $Backup"
+            }
+
+            function Test-RuleTarget([string]$Program, [string]$Service, [string]$DisplayName) {
+                if ($Program -and $Program -ne 'System') {
+                    $expanded = [Environment]::ExpandEnvironmentVariables($Program)
+                    if (-not (Test-Path -LiteralPath $expanded)) { Write-Warning ("{0}: the program {1} does not exist on this computer. The rule is created anyway." -f $DisplayName, $expanded) }
+                }
+                if ($Service -and -not (Get-Service -Name $Service -ErrorAction SilentlyContinue)) {
+                    Write-Warning ("{0}: the service {1} does not exist on this computer. The rule is created anyway." -f $DisplayName, $Service)
+                }
+            }
+
+            function Add-ExportRule([string]$Name, [string]$DisplayName, [string]$Program, [string]$Service, [scriptblock]$Create) {
+                if (Get-NetFirewallRule -Name $Name -PolicyStore PersistentStore -ErrorAction SilentlyContinue) {
+                    $Skipped.Add($DisplayName); return
+                }
+                Test-RuleTarget $Program $Service $DisplayName
+                if ($Cmdlet.ShouldProcess($DisplayName, 'Create firewall rule')) {
+                    try { & $Create | Out-Null; $Created.Add($DisplayName) }
+                    catch { $Failed.Add($DisplayName); Write-Warning ("Could not create {0}: {1}" -f $DisplayName, $_) }
+                }
+            }
+
+            """);
+
+        n = 0;
+        foreach (var d in r.Rules)
+        {
+            n++;
+            sb.Append("# ---- Rule ").Append(Num(n)).Append(" of ").Append(Num(r.Rules.Length)).Append(": ").AppendLine(PsEscaper.Comment(d.DisplayName));
+            sb.Append("# What: ").AppendLine(PsEscaper.Comment(ChangeDescriber.Summary(d)));
+            if (!string.IsNullOrWhiteSpace(d.Description)) sb.Append("# Why:  ").AppendLine(PsEscaper.Comment(d.Description));
+            sb.Append("Add-ExportRule -Name ").Append(PsEscaper.SingleQuoted(d.RuleName))
+              .Append(" -DisplayName ").Append(PsEscaper.SingleQuoted(OneLine(d.DisplayName)))
+              .Append(" -Program ").Append(PsEscaper.SingleQuoted(d.Program ?? ""))
+              .Append(" -Service ").Append(PsEscaper.SingleQuoted(d.Service ?? ""))
+              .AppendLine(" -Create {");
+            sb.Append("    ").Append(NewRuleCommand(d, marker)).Append(' ').AppendLine(Store);
+            sb.AppendLine("}");
+            sb.AppendLine();
+        }
+
+        // Weakening rules.
+        sb.AppendLine("""
+            # ---- Existing allow rules that would weaken this ruleset.
+            $weak = @(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { $WeakeningRules -ccontains $_.Name -and [string]$_.Enabled -eq 'True' })
+            if ($weak.Count -gt 0) {
+                Write-Host 'These enabled rules would weaken the ruleset:'
+                $weak | ForEach-Object { Write-Host ('  - {0} ({1})' -f $_.DisplayName, $_.Name) }
+                if ($DisableWeakeningRules) {
+                    $state = Get-ExportState
+                    $disabled = New-Object Collections.Generic.List[string]
+                    foreach ($x in @($state.DisabledRules)) { $disabled.Add([string]$x) }
+                    foreach ($rule in $weak) {
+                        if ($Cmdlet.ShouldProcess($rule.DisplayName, 'Disable firewall rule')) {
+                            $rule | Disable-NetFirewallRule
+                            if (-not $disabled.Contains($rule.Name)) { $disabled.Add($rule.Name) }
+                        }
+                    }
+                    if (-not $WhatIfPreference) { $state.DisabledRules = $disabled.ToArray(); Save-ExportState $state }
+                } else {
+                    Write-Host 'They were left enabled. Run again with -DisableWeakeningRules to disable them (-Remove enables them again).'
+                }
+            }
+
+            """);
+
+        if (defaults)
+        {
+            sb.AppendLine("# ---- Profile defaults: last, and only with a registered rollback.");
+            sb.Append("$Defaults = @(");
+            var items = new List<string>();
+            foreach (var p in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public })
+            {
+                if (r.DefaultDenyOutbound.HasFlag(p)) items.Add($"@{{ Profile = {PsEscaper.SingleQuoted(p.ToString())}; Direction = 'Outbound' }}");
+                if (r.DefaultDenyInbound.HasFlag(p)) items.Add($"@{{ Profile = {PsEscaper.SingleQuoted(p.ToString())}; Direction = 'Inbound' }}");
+            }
+            sb.Append(string.Join(", ", items)).AppendLine(")");
+            sb.Append("$RollbackMinutes = ").AppendLine(Num(r.RollbackMinutes));
+            sb.AppendLine("""
+                if ($Failed.Count -gt 0) {
+                    Write-Warning 'Some rules failed, so the profile defaults were not changed. Fix the failures and run the script again.'
+                } elseif ($Cmdlet.ShouldProcess(($Defaults | ForEach-Object { '{0} {1}' -f $_.Profile, $_.Direction }) -join ', ', 'Set the default action to Block')) {
+                    if ($Backup) { Register-FirewallRollback $RollbackTask $Backup $RollbackMinutes }
+                    $state = Get-ExportState
+                    $state.Backup = $Backup
+                    $previous = New-Object Collections.Generic.List[object]
+                    foreach ($x in @($state.Defaults)) { $previous.Add($x) }
+                    foreach ($d in $Defaults) {
+                        $profile = Get-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore
+                        $old = if ($d.Direction -eq 'Outbound') { [string]$profile.DefaultOutboundAction } else { [string]$profile.DefaultInboundAction }
+                        if (-not ($previous | Where-Object { $_.Profile -eq $d.Profile -and $_.Direction -eq $d.Direction })) {
+                            $previous.Add([pscustomobject]@{ Profile = $d.Profile; Direction = $d.Direction; Previous = $old })
+                        }
+                        if ($d.Direction -eq 'Outbound') { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultOutboundAction Block }
+                        else { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultInboundAction Block }
+                    }
+                    $state.Defaults = $previous.ToArray()
+                    if (-not $WhatIfPreference) { Save-ExportState $state }
+                    Write-Host ''
+                    Write-Host ("The default action is now Block. The previous configuration is restored automatically in {0} minutes." -f $RollbackMinutes) -ForegroundColor Yellow
+                    Write-Host 'Check that everything you need still works, then run this script again with -ConfirmWorking to keep the change.' -ForegroundColor Yellow
+                }
+
+                """);
+        }
+
+        sb.AppendLine("""
+            Write-Host ''
+            Write-Host ('Created: {0}   Skipped (already present): {1}   Failed: {2}' -f $Created.Count, $Skipped.Count, $Failed.Count)
+            if ($Failed.Count -gt 0) { Write-Host ('Failed: ' + ($Failed -join '; ')); exit 1 }
+            """);
+        return sb.ToString();
+    }
+
+    // ---------------------------------------------------------------- RuleHelper change sets
+
+    /// <summary>
+    /// The script RuleHelper shows and then runs for a validated change set. It stops at the first error;
+    /// RuleHelper then verifies, and offers to restore the backup it made before running it.
+    /// Removal re-checks in the script that the rule carries this app's group and marker.
+    /// </summary>
+    /// <param name="backupFiles">Backup ID → absolute path of the .wfw file in the admin-only backup folder (for RestoreBackup).</param>
+    public static string ChangeSetScript(ChangeSet set, IReadOnlyDictionary<string, string> backupFiles)
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        ArgumentNullException.ThrowIfNull(backupFiles);
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.Append("# ").AppendLine(PsEscaper.Comment($"{ProductInfo.Name} change set {set.Id}: {set.Title}"));
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.Append("$RuleGroup = ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup));
+        sb.AppendLine("""
+            $Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
+
+            # Refuses to touch a rule this app did not create, even if the change set was altered after review.
+            function Assert-CreatedByThisApp([string]$Name, [string]$Marker) {
+                $rule = Get-NetFirewallRule -Name $Name -PolicyStore PersistentStore
+                if ($rule.Group -ne $RuleGroup -or -not $rule.Description -or -not $rule.Description.Contains($Marker)) {
+                    throw "The rule $Name was not created by this app. Nothing more is changed."
+                }
+            }
+
+            # Exact match: -Name accepts wildcards. Throws unless exactly one local rule has this name.
+            function Get-LocalRuleExact([string]$Name) {
+                $found = @(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { $_.Name -ceq $Name })
+                if ($found.Count -ne 1) { throw "Expected one local rule named $Name, found $($found.Count). Nothing more is changed." }
+                return $found[0]
+            }
+
+            """);
+        int i = 0;
+        foreach (var op in set.Operations)
+        {
+            i++;
+            sb.Append("# ---- Change ").Append(Num(i)).Append(": ").AppendLine(PsEscaper.Comment(ChangeDescriber.Describe(op)));
+            sb.Append("Write-Output ").AppendLine(PsEscaper.SingleQuoted($"STEP {Num(i)}"));
+            switch (op.Kind)
+            {
+                case ChangeKind.CreateRule:
+                    sb.Append(NewRuleCommand(op.Rule!)).Append(' ').Append(Store).AppendLine(" | Out-Null");
+                    break;
+                case ChangeKind.UpdateCreatedRule:
+                    sb.Append("Assert-CreatedByThisApp ").Append(PsEscaper.SingleQuoted(op.Rule!.RuleName)).Append(' ').AppendLine(PsEscaper.SingleQuoted(op.Rule.Marker));
+                    sb.Append("Remove-NetFirewallRule -Name ").Append(PsEscaper.SingleQuoted(op.Rule.RuleName)).Append(' ').AppendLine(Store);
+                    sb.Append(NewRuleCommand(op.Rule)).Append(' ').Append(Store).AppendLine(" | Out-Null");
+                    break;
+                case ChangeKind.RemoveCreatedRule:
+                    string id = op.RuleId!.StartsWith(ProductInfo.Name + "-", StringComparison.Ordinal) ? op.RuleId[(ProductInfo.Name.Length + 1)..] : "";
+                    if (!RuleDraft.IsValidId(id)) throw new ArgumentException($"{op.RuleId} is not a rule this app created.", nameof(set));
+                    sb.Append("Assert-CreatedByThisApp ").Append(PsEscaper.SingleQuoted(op.RuleId)).Append(' ').AppendLine(PsEscaper.SingleQuoted($"[{ProductInfo.Name} id={id}]"));
+                    sb.Append("Remove-NetFirewallRule -Name ").Append(PsEscaper.SingleQuoted(op.RuleId)).Append(' ').AppendLine(Store);
+                    break;
+                case ChangeKind.DisableRule:
+                case ChangeKind.EnableRule:
+                    sb.Append("Get-LocalRuleExact ").Append(PsEscaper.SingleQuoted(op.RuleId!)).Append(" | ")
+                      .AppendLine(op.Kind == ChangeKind.DisableRule ? "Disable-NetFirewallRule" : "Enable-NetFirewallRule");
+                    break;
+                case ChangeKind.SetDefaultAction:
+                    if (op.Direction == RuleDirection.Inbound && op.Action == DefaultAction.Allow)
+                        throw new ArgumentException("The default inbound action is never set to Allow.", nameof(set));
+                    sb.Append("Set-NetFirewallProfile -Profile ").Append(PsEscaper.SingleQuoted(op.Profile.ToString())).Append(' ').Append(Store)
+                      .Append(op.Direction == RuleDirection.Inbound ? " -DefaultInboundAction " : " -DefaultOutboundAction ")
+                      .AppendLine(PsEscaper.SingleQuoted(op.Action.ToString()));
+                    break;
+                case ChangeKind.RestoreBackup:
+                    if (op.BackupId is null || !backupFiles.TryGetValue(op.BackupId, out var file))
+                        throw new ArgumentException($"Backup {op.BackupId} was not found.", nameof(set));
+                    sb.Append("& $Netsh advfirewall import ").AppendLine(PsEscaper.SingleQuoted(file));
+                    sb.AppendLine("if ($LASTEXITCODE -ne 0) { throw \"netsh could not import the backup (exit code $LASTEXITCODE).\" }");
+                    break;
+            }
+            sb.AppendLine();
+        }
+        sb.AppendLine("Write-Output 'DONE'");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The rollback scheduled-task script for RuleHelper's local default-deny route (prompt §8 step 6).
+    /// It registers the task and changes nothing else; RuleHelper runs it before setting the defaults.
+    /// </summary>
+    public static string RegisterRollbackScript(string taskName, string backupFile, int minutes)
+    {
+        ArgumentNullException.ThrowIfNull(taskName);
+        ArgumentNullException.ThrowIfNull(backupFile);
+        if (backupFile.Contains('"', StringComparison.Ordinal)) throw new ArgumentException("The backup path cannot contain quotes.", nameof(backupFile));
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
+        RollbackFunctions(sb);
+        sb.Append("Register-FirewallRollback ").Append(PsEscaper.SingleQuoted(taskName)).Append(' ').Append(PsEscaper.SingleQuoted(backupFile)).Append(' ').AppendLine(Num(minutes));
+        sb.AppendLine("Write-Output 'DONE'");
+        return sb.ToString();
+    }
+
+    public static string UnregisterRollbackScript(string taskName)
+    {
+        ArgumentNullException.ThrowIfNull(taskName);
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
+        RollbackFunctions(sb);
+        sb.Append("Unregister-FirewallRollback ").AppendLine(PsEscaper.SingleQuoted(taskName));
+        sb.AppendLine("Write-Output 'DONE'");
+        return sb.ToString();
+    }
+}

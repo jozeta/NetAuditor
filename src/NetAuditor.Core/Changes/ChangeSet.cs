@@ -1,0 +1,313 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Planning;
+
+namespace NetAuditor.Core.Changes;
+
+/// <summary>The only kinds of change the product can make (prompt §2). There is deliberately no "turn the firewall off".</summary>
+public enum ChangeKind
+{
+    CreateRule,
+    /// <summary>Replace a rule this app created with a new definition (same ID).</summary>
+    UpdateCreatedRule,
+    RemoveCreatedRule,
+    /// <summary>Disable an existing local rule (any local rule, not only ours).</summary>
+    DisableRule,
+    EnableRule,
+    SetDefaultAction,
+    /// <summary>Import a backup RuleHelper made earlier. The only way a default inbound action can become Allow again.</summary>
+    RestoreBackup,
+}
+
+public sealed record ChangeOperation
+{
+    public required ChangeKind Kind { get; init; }
+    public RuleDraft? Rule { get; init; }
+    public string? RuleId { get; init; }
+    public FirewallProfiles Profile { get; init; }
+    public RuleDirection Direction { get; init; }
+    public DefaultAction Action { get; init; }
+    public string? BackupId { get; init; }
+
+    public static ChangeOperation Create(RuleDraft rule) => new() { Kind = ChangeKind.CreateRule, Rule = rule };
+    public static ChangeOperation Update(RuleDraft rule) => new() { Kind = ChangeKind.UpdateCreatedRule, Rule = rule, RuleId = rule.RuleName };
+    public static ChangeOperation Remove(string ruleId) => new() { Kind = ChangeKind.RemoveCreatedRule, RuleId = ruleId };
+    public static ChangeOperation Disable(string ruleId) => new() { Kind = ChangeKind.DisableRule, RuleId = ruleId };
+    public static ChangeOperation Enable(string ruleId) => new() { Kind = ChangeKind.EnableRule, RuleId = ruleId };
+    public static ChangeOperation SetDefault(FirewallProfiles profile, RuleDirection direction, DefaultAction action) =>
+        new() { Kind = ChangeKind.SetDefaultAction, Profile = profile, Direction = direction, Action = action };
+    public static ChangeOperation Restore(string backupId) => new() { Kind = ChangeKind.RestoreBackup, BackupId = backupId };
+}
+
+/// <summary>A reviewed set of changes, written by the app and applied by RuleHelper after the user confirms it there.</summary>
+public sealed record ChangeSet
+{
+    public int Version { get; init; } = 1;
+    /// <summary>32 lowercase hex characters.</summary>
+    public required string Id { get; init; }
+    public required string Title { get; init; }
+    public required DateTime CreatedUtc { get; init; }
+    public ImmutableArray<ChangeOperation> Operations { get; init; } = [];
+    /// <summary>Set when this change set undoes another one.</summary>
+    public string? UndoOf { get; init; }
+}
+
+/// <summary>
+/// The firewall as a change sees it. <see cref="Rules"/> and <see cref="Profiles"/> are the local values a
+/// change may alter (RuleHelper reads the PersistentStore); <see cref="Effective"/> are the profile settings
+/// Windows applies; <see cref="Policy"/> are values set centrally, which a local change cannot override.
+/// </summary>
+public sealed record FirewallState(ImmutableArray<FirewallRule> Rules, ImmutableArray<FirewallProfileSettings> Profiles)
+{
+    /// <summary>Profile settings coming from Group Policy or MDM. A value set there cannot be changed locally.</summary>
+    public ImmutableArray<FirewallProfileSettings> Policy { get; init; } = [];
+
+    /// <summary>Effective (ActiveStore) profile settings; empty when unknown.</summary>
+    public ImmutableArray<FirewallProfileSettings> Effective { get; init; } = [];
+
+    /// <summary>
+    /// Builds the state from the local store, the effective store and Group Policy. A default action that is
+    /// effective but neither local nor from Group Policy came from MDM: it is recorded as policy too.
+    /// </summary>
+    public static FirewallState ForLocalChanges(
+        ImmutableArray<FirewallRule> localRules, ImmutableArray<FirewallProfileSettings> local,
+        ImmutableArray<FirewallProfileSettings> effective, ImmutableArray<FirewallProfileSettings> groupPolicy)
+    {
+        var policy = ImmutableArray.CreateBuilder<FirewallProfileSettings>();
+        foreach (var p in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public })
+        {
+            var gp = groupPolicy.FirstOrDefault(x => x.Profile == p) ?? new FirewallProfileSettings { Profile = p };
+            var l = local.FirstOrDefault(x => x.Profile == p) ?? new FirewallProfileSettings { Profile = p };
+            var e = effective.FirstOrDefault(x => x.Profile == p);
+            DefaultAction Central(DefaultAction gpValue, DefaultAction localValue, DefaultAction? effectiveValue, DefaultAction windowsDefault) =>
+                gpValue != DefaultAction.NotConfigured ? gpValue
+                : effectiveValue is { } ev && ev != DefaultAction.NotConfigured && ev != (localValue == DefaultAction.NotConfigured ? windowsDefault : localValue) ? ev
+                : DefaultAction.NotConfigured;
+            policy.Add(gp with
+            {
+                DefaultInboundAction = Central(gp.DefaultInboundAction, l.DefaultInboundAction, e?.DefaultInboundAction, DefaultAction.Block),
+                DefaultOutboundAction = Central(gp.DefaultOutboundAction, l.DefaultOutboundAction, e?.DefaultOutboundAction, DefaultAction.Allow),
+            });
+        }
+        return new FirewallState(localRules, local) { Effective = effective, Policy = policy.ToImmutable() };
+    }
+
+    public FirewallRule? Find(string id) => Rules.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>True for a rule this app created: our group, our name pattern, and the matching marker.</summary>
+    public static bool IsCreatedByThisApp(FirewallRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        var id = RuleDraft.IdFromDescription(rule.Description);
+        return id is not null && rule.Origin == RuleOrigin.Local
+            && string.Equals(rule.Group, ProductInfo.FirewallRuleGroup, StringComparison.Ordinal)
+            && string.Equals(rule.Id, $"{ProductInfo.Name}-{id}", StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// Enforces the hard boundaries on a change set. The app runs it before asking for elevation;
+/// RuleHelper runs it again against the state it has just read, and refuses on any violation.
+/// </summary>
+public static partial class ChangeSetValidator
+{
+    public const int MaxOperations = 500;
+
+    public static IReadOnlyList<string> Validate(ChangeSet set, FirewallState state)
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        ArgumentNullException.ThrowIfNull(state);
+        var v = new List<string>();
+        if (set.Version != 1) v.Add($"Unsupported change set version {set.Version}.");
+        if (!RuleDraft.IsValidId(set.Id)) v.Add("The change set ID is not valid.");
+        if (set.UndoOf is not null && !RuleDraft.IsValidId(set.UndoOf)) v.Add("The undo reference is not valid.");
+        if (string.IsNullOrWhiteSpace(set.Title) || set.Title.Length > 200 || set.Title.Any(char.IsControl)) v.Add("The title is missing, too long or contains control characters.");
+        if (set.Operations.IsDefaultOrEmpty) v.Add("The change set contains no changes.");
+        else if (set.Operations.Length > MaxOperations) v.Add($"More than {MaxOperations} changes in one set.");
+        if (set.Operations.IsDefaultOrEmpty) return v;
+
+        var newNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < set.Operations.Length; i++)
+        {
+            var op = set.Operations[i];
+            string at = $"Change {i + 1}";
+            switch (op.Kind)
+            {
+                case ChangeKind.CreateRule:
+                    if (op.Rule is null) { v.Add($"{at}: no rule given."); break; }
+                    v.AddRange(RuleDraftValidator.Validate(op.Rule).Where(p => p.IsError).Select(p => $"{at} ({op.Rule.DisplayName}): {p.Text}"));
+                    if (state.Find(op.Rule.RuleName) is not null || !newNames.Add(op.Rule.RuleName))
+                        v.Add($"{at}: a rule named {op.Rule.RuleName} already exists.");
+                    RequireLocalRulesApply(op.Rule, state, at, v);
+                    break;
+                case ChangeKind.UpdateCreatedRule:
+                    if (op.Rule is null) { v.Add($"{at}: no rule given."); break; }
+                    v.AddRange(RuleDraftValidator.Validate(op.Rule).Where(p => p.IsError).Select(p => $"{at} ({op.Rule.DisplayName}): {p.Text}"));
+                    RequireOurs(op.Rule.RuleName, state, at, v);
+                    if (op.RuleId is not null && !string.Equals(op.RuleId, op.Rule.RuleName, StringComparison.Ordinal)) v.Add($"{at}: the rule ID does not match the rule.");
+                    break;
+                case ChangeKind.RemoveCreatedRule:
+                    RequireOurs(op.RuleId, state, at, v);
+                    break;
+                case ChangeKind.DisableRule:
+                case ChangeKind.EnableRule:
+                    if (op.RuleId is null || state.Find(op.RuleId) is not { } rule) { v.Add($"{at}: the rule {op.RuleId} does not exist."); break; }
+                    if (!rule.Origin.IsLocal() || rule.Origin.IsHyperV())
+                        v.Add($"{at}: \"{rule.DisplayName}\" comes from {rule.Origin}. Only local rules can be {(op.Kind == ChangeKind.DisableRule ? "disabled" : "enabled")} here; central rules must be changed by the administrator.");
+                    break;
+                case ChangeKind.SetDefaultAction:
+                    if (op.Profile is not (FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public)) v.Add($"{at}: name exactly one profile.");
+                    if (op.Direction is not (RuleDirection.Inbound or RuleDirection.Outbound)) v.Add($"{at}: direction must be inbound or outbound.");
+                    if (op.Action is not (DefaultAction.Allow or DefaultAction.Block or DefaultAction.NotConfigured)) v.Add($"{at}: unknown default action.");
+                    if (op.Direction == RuleDirection.Inbound && op.Action == DefaultAction.Allow)
+                        v.Add($"{at}: the default inbound action is never set to Allow (only restoring a backup can bring that back).");
+                    var policy = state.Policy.FirstOrDefault(p => p.Profile == op.Profile);
+                    if (policy is not null && (op.Direction == RuleDirection.Inbound ? policy.DefaultInboundAction : policy.DefaultOutboundAction) != DefaultAction.NotConfigured)
+                        v.Add($"{at}: the {op.Direction.ToString().ToLowerInvariant()} default for {op.Profile} is set by central policy; a local change would have no effect.");
+                    break;
+                case ChangeKind.RestoreBackup:
+                    if (op.BackupId is null || !BackupIdPattern().IsMatch(op.BackupId)) v.Add($"{at}: the backup ID is not valid.");
+                    if (set.Operations.Length != 1) v.Add($"{at}: restoring a backup replaces the whole policy and must be the only change in its set.");
+                    break;
+                default:
+                    v.Add($"{at}: unknown kind of change.");
+                    break;
+            }
+        }
+        return v;
+    }
+
+    private static void RequireLocalRulesApply(RuleDraft rule, FirewallState state, string at, List<string> v)
+    {
+        var targeted = state.Effective.Where(p => (p.Profile & rule.Profiles) != 0).ToList();
+        if (targeted.Count > 0 && targeted.All(p => !p.EffectiveAllowLocalRules))
+            v.Add($"{at}: central policy makes Windows ignore local rules on every chosen profile, so this rule would have no effect. Use the Group Policy or Intune export.");
+    }
+
+    private static void RequireOurs(string? id, FirewallState state, string at, List<string> v)
+    {
+        if (id is null || state.Find(id) is not { } rule) { v.Add($"{at}: the rule {id} does not exist."); return; }
+        if (!FirewallState.IsCreatedByThisApp(rule))
+            v.Add($"{at}: \"{rule.DisplayName}\" was not created by {ProductInfo.Name}. Only rules this app created can be changed or removed.");
+    }
+
+    /// <summary>Backups are named yyyyMMdd-HHmmss-&lt;first 8 characters of the change set ID&gt;.</summary>
+    [System.Text.RegularExpressions.GeneratedRegex("^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$")]
+    public static partial System.Text.RegularExpressions.Regex BackupIdPattern();
+}
+
+/// <summary>Builds the change set that reverses another, from the state before it was applied.</summary>
+public static class UndoPlanner
+{
+    public static ChangeSet Plan(ChangeSet applied, FirewallState before, string backupId)
+    {
+        ArgumentNullException.ThrowIfNull(applied);
+        ArgumentNullException.ThrowIfNull(before);
+        var ops = new List<ChangeOperation>();
+        bool needsBackup = false;
+        // Reverse order: later changes are undone first.
+        foreach (var op in applied.Operations.Reverse())
+        {
+            switch (op.Kind)
+            {
+                case ChangeKind.CreateRule: ops.Add(ChangeOperation.Remove(op.Rule!.RuleName)); break;
+                case ChangeKind.UpdateCreatedRule:
+                case ChangeKind.RemoveCreatedRule:
+                    var old = before.Find(op.RuleId ?? op.Rule!.RuleName);
+                    var draft = old is null ? null : RuleDraft.FromCreatedRule(old);
+                    if (draft is null) { needsBackup = true; break; }
+                    ops.Add(op.Kind == ChangeKind.UpdateCreatedRule ? ChangeOperation.Update(draft) : ChangeOperation.Create(draft));
+                    break;
+                case ChangeKind.DisableRule:
+                    if (before.Find(op.RuleId!) is { Enabled: true }) ops.Add(ChangeOperation.Enable(op.RuleId!));
+                    break;
+                case ChangeKind.EnableRule:
+                    if (before.Find(op.RuleId!) is { Enabled: false }) ops.Add(ChangeOperation.Disable(op.RuleId!));
+                    break;
+                case ChangeKind.SetDefaultAction:
+                    var profile = before.Profiles.FirstOrDefault(p => p.Profile == op.Profile);
+                    var previous = profile is null ? DefaultAction.NotConfigured
+                        : op.Direction == RuleDirection.Inbound ? profile.DefaultInboundAction : profile.DefaultOutboundAction;
+                    // Inbound Allow can only come back through the backup (hard boundary).
+                    if (op.Direction == RuleDirection.Inbound && previous == DefaultAction.Allow) needsBackup = true;
+                    else ops.Add(ChangeOperation.SetDefault(op.Profile, op.Direction, previous));
+                    break;
+                case ChangeKind.RestoreBackup:
+                    needsBackup = true;
+                    break;
+            }
+        }
+        return new ChangeSet
+        {
+            Id = RuleDraft.NewId(), Title = $"Undo: {applied.Title}", CreatedUtc = DateTime.UtcNow, UndoOf = applied.Id,
+            Operations = needsBackup ? [ChangeOperation.Restore(backupId)] : [.. ops],
+        };
+    }
+}
+
+/// <summary>JSON form of a change set, with a size limit and strict parsing.</summary>
+public static class ChangeSetJson
+{
+    public const int MaxBytes = 4 * 1024 * 1024;
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 16,
+    };
+
+    public static string Write(ChangeSet set) => JsonSerializer.Serialize(set, Options);
+
+    /// <exception cref="InvalidDataException">Too large, malformed, or with unknown fields.</exception>
+    public static ChangeSet Parse(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        if (json.Length > MaxBytes) throw new InvalidDataException("The change set is larger than 4 MiB.");
+        try { return JsonSerializer.Deserialize<ChangeSet>(json, Options) ?? throw new InvalidDataException("The change set is empty."); }
+        catch (JsonException e) { throw new InvalidDataException("The change set is not valid JSON: " + e.Message, e); }
+    }
+}
+
+/// <summary>Plain-language description of each change, for the app's confirmation and RuleHelper's window.</summary>
+public static class ChangeDescriber
+{
+    public static string Describe(ChangeOperation op, FirewallState? state = null)
+    {
+        ArgumentNullException.ThrowIfNull(op);
+        string Name(string? id) => id is null ? "(none)" : state?.Find(id) is { } r ? $"\"{r.DisplayName}\"" : id;
+        return op.Kind switch
+        {
+            ChangeKind.CreateRule => $"Create rule \"{op.Rule!.DisplayName}\": {Summary(op.Rule)}",
+            ChangeKind.UpdateCreatedRule => $"Change rule \"{op.Rule!.DisplayName}\" to: {Summary(op.Rule)}",
+            ChangeKind.RemoveCreatedRule => $"Remove rule {Name(op.RuleId)} (created by {ProductInfo.Name})",
+            ChangeKind.DisableRule => $"Disable rule {Name(op.RuleId)}",
+            ChangeKind.EnableRule => $"Enable rule {Name(op.RuleId)}",
+            ChangeKind.SetDefaultAction => $"Set the default {op.Direction.ToString().ToLowerInvariant()} action of the {op.Profile} profile to {(op.Action == DefaultAction.NotConfigured ? "the Windows default" : op.Action.ToString())}",
+            ChangeKind.RestoreBackup => $"Restore the whole firewall policy from backup {op.BackupId} (replaces all local rules and settings with the saved ones)",
+            _ => "Unknown change",
+        };
+    }
+
+    /// <summary>"Allow outbound TCP to 203.0.113.5 port 443 for app.exe, on Private and Public."</summary>
+    public static string Summary(RuleDraft d)
+    {
+        ArgumentNullException.ThrowIfNull(d);
+        string who = d.PackageSid is not null ? "the app package " + d.PackageSid
+            : d.Service is { Length: > 0 } s ? $"service {s}{(d.Program is null ? "" : $" in {d.Program}")}"
+            : d.Program ?? "any program";
+        string ports = d.Direction == RuleDirection.Outbound
+            ? (d.RemotePorts.Length > 0 ? $" port {string.Join(", ", d.RemotePorts)}" : "")
+            : (d.LocalPorts.Length > 0 ? $" on local port {string.Join(", ", d.LocalPorts)}" : "");
+        string addresses = d.RemoteAddresses.Length > 0 ? string.Join(", ", d.RemoteAddresses) : "any address";
+        string profiles = d.Profiles == FirewallProfiles.All ? "all profiles" : string.Join(" and ", Enum.GetValues<FirewallProfiles>()
+            .Where(p => p is FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public && d.Profiles.HasFlag(p)));
+        string tag = string.IsNullOrEmpty(d.PolicyAppId) ? "" : $", only for processes App Control tagged \"{d.PolicyAppId}\"";
+        return d.Direction == RuleDirection.Outbound
+            ? $"{d.Action} outbound {d.Protocol} to {addresses}{ports} for {who}{tag}, on {profiles}{(d.Enabled ? "" : " (disabled)")}."
+            : $"{d.Action} inbound {d.Protocol}{ports} from {addresses} for {who}{tag}, on {profiles}{(d.Enabled ? "" : " (disabled)")}.";
+    }
+}

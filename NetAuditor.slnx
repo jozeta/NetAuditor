@@ -7,9 +7,12 @@
     <Project Path="src/NetAuditor.Collector/NetAuditor.Collector.csproj" />
     <Project Path="src/NetAuditor.Core/NetAuditor.Core.csproj" />
     <Project Path="src/NetAuditor.Platform/NetAuditor.Platform.csproj" />
+    <Project Path="src/NetAuditor.RuleHelper/NetAuditor.RuleHelper.csproj" />
+    <Project Path="src/NetAuditor.Scripting/NetAuditor.Scripting.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/NetAuditor.Core.Tests/NetAuditor.Core.Tests.csproj" />
     <Project Path="tests/NetAuditor.Platform.Tests/NetAuditor.Platform.Tests.csproj" />
+    <Project Path="tests/NetAuditor.VmTests/NetAuditor.VmTests.csproj" />
   </Folder>
 </Solution>

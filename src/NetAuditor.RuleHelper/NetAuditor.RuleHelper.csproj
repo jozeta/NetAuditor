@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The only component that changes firewall configuration. Starts through UAC for one change set,
+    re-validates it against the firewall it reads itself, shows the exact script, backs up, applies,
+    reads back to verify, records the change for undo, and exits.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
+    <ProjectReference Include="..\NetAuditor.Platform\NetAuditor.Platform.csproj" />
+    <ProjectReference Include="..\NetAuditor.Scripting\NetAuditor.Scripting.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetAuditor.VmTests" />
+  </ItemGroup>
+</Project>

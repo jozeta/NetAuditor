@@ -26,4 +26,19 @@ public static class ProductInfo
     /// <summary>%ProgramData%\NetAuditor: database and backups. ACL restricted to SYSTEM and Administrators.</summary>
     public static string DataDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Name);
+
+    /// <summary>Firewall backups RuleHelper made before each change. Administrators only.</summary>
+    public static string BackupsDirectory => Path.Combine(DataDirectory, "backups");
+
+    /// <summary>Scripts RuleHelper runs. Administrators only, so nobody can swap one between review and run.</summary>
+    public static string ScriptsDirectory => Path.Combine(DataDirectory, "scripts");
+
+    /// <summary>Change records (history and undo). Administrators write; users read, so the app can show them.</summary>
+    public static string ChangesDirectory => Path.Combine(DataDirectory, "changes");
+
+    /// <summary>File name of RuleHelper next to the app.</summary>
+    public const string RuleHelperFileName = Name + ".RuleHelper.exe";
+
+    /// <summary>Environment variable that must be "1" before a development build may write to the firewall.</summary>
+    public const string AllowFirewallWritesVariable = "NETAUDITOR_ALLOW_FIREWALL_WRITES";
 }

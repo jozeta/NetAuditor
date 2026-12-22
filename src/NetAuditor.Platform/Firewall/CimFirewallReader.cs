@@ -17,6 +17,18 @@ namespace NetAuditor.Platform.Firewall;
 /// Only queries are issued: no method calls and no instance writes (the architecture tests enforce
 /// this). Without elevation Windows denies MSFT_NetProtocolPortFilter and MSFT_NetAddressFilter.
 /// </remarks>
+/// <summary>The local (PersistentStore) policy plus the effective and Group Policy profile settings.</summary>
+public sealed record LocalFirewallView(
+    ImmutableArray<FirewallRule> LocalRules,
+    ImmutableArray<FirewallProfileSettings> LocalProfiles,
+    ImmutableArray<FirewallProfileSettings> EffectiveProfiles,
+    ImmutableArray<FirewallProfileSettings> GroupPolicyProfiles,
+    ImmutableArray<SourceProblem> Problems)
+{
+    public NetAuditor.Core.Changes.FirewallState ToState() =>
+        NetAuditor.Core.Changes.FirewallState.ForLocalChanges(LocalRules, LocalProfiles, EffectiveProfiles, GroupPolicyProfiles);
+}
+
 public static class CimFirewallReader
 {
     private const string FirewallNamespace = @"root\StandardCimv2";
@@ -47,18 +59,35 @@ public static class CimFirewallReader
         };
     }
 
-    private static ImmutableArray<FirewallRule> ReadRules(ManagementScope scope, ImmutableArray<SourceProblem>.Builder problems)
+    /// <summary>
+    /// What RuleHelper needs before and after a change: the local rules and profile settings it may
+    /// change (PersistentStore), the effective profiles, and the Group Policy profile values. Read-only.
+    /// </summary>
+    public static LocalFirewallView ReadLocal()
     {
-        var ruleRows = Query(scope, "MSFT_NetFirewallRule", "ActiveStore", problems, required: true)!;
+        var problems = ImmutableArray.CreateBuilder<SourceProblem>();
+        var scope = new ManagementScope(FirewallNamespace);
+        scope.Connect();
+        return new LocalFirewallView(
+            ReadRules(scope, problems, "PersistentStore"),
+            ReadProfiles(scope, "PersistentStore", problems),
+            ReadProfiles(scope, "ActiveStore", problems),
+            ReadProfiles(scope, "RSOP", problems),
+            problems.ToImmutable());
+    }
+
+    private static ImmutableArray<FirewallRule> ReadRules(ManagementScope scope, ImmutableArray<SourceProblem>.Builder problems, string store = "ActiveStore")
+    {
+        var ruleRows = Query(scope, "MSFT_NetFirewallRule", store, problems, required: true)!;
 
         // Each filter class: rows by InstanceID, or null if the class could not be read at all.
-        var ports = Index(Query(scope, "MSFT_NetProtocolPortFilter", "ActiveStore", problems));
-        var addresses = Index(Query(scope, "MSFT_NetAddressFilter", "ActiveStore", problems));
-        var apps = Index(Query(scope, "MSFT_NetApplicationFilter", "ActiveStore", problems));
-        var services = Index(Query(scope, "MSFT_NetServiceFilter", "ActiveStore", problems));
-        var ifTypes = Index(Query(scope, "MSFT_NetInterfaceTypeFilter", "ActiveStore", problems));
-        var ifs = Index(Query(scope, "MSFT_NetInterfaceFilter", "ActiveStore", problems));
-        var security = Index(Query(scope, "MSFT_NetNetworkLayerSecurityFilter", "ActiveStore", problems));
+        var ports = Index(Query(scope, "MSFT_NetProtocolPortFilter", store, problems));
+        var addresses = Index(Query(scope, "MSFT_NetAddressFilter", store, problems));
+        var apps = Index(Query(scope, "MSFT_NetApplicationFilter", store, problems));
+        var services = Index(Query(scope, "MSFT_NetServiceFilter", store, problems));
+        var ifTypes = Index(Query(scope, "MSFT_NetInterfaceTypeFilter", store, problems));
+        var ifs = Index(Query(scope, "MSFT_NetInterfaceFilter", store, problems));
+        var security = Index(Query(scope, "MSFT_NetNetworkLayerSecurityFilter", store, problems));
 
         var result = ImmutableArray.CreateBuilder<FirewallRule>(ruleRows.Count);
         int withProblems = 0;
