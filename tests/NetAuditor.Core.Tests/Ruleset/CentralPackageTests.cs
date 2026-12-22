@@ -94,6 +94,19 @@ public class CentralPackageTests
         var disabled = PackageVerifier.Verify(p.Rules, channel, [.. live.Select((r, i) => i == 0 ? r with { Enabled = false } : r)], _ => null);
         Assert.Contains(disabled.Rules, r => r.State == PackageRuleState.Disabled);
 
+        // A local copy is not the package.
+        var local = PackageVerifier.Verify(p.Rules, channel, [.. live.Select((r, i) => i == 0 ? r with { Origin = RuleOrigin.Local } : r)], _ => null);
+        Assert.Contains(local.Rules, r => r.State == PackageRuleState.Missing && r.Detail.Contains("local", StringComparison.Ordinal));
+
+        // A block rule naming the expanded path still conflicts with a %SystemRoot% channel rule.
+        var intune = Package(1);
+        var lsass = intune.Rules.First(r => r.Program is { } x && x.EndsWith("lsass.exe", StringComparison.OrdinalIgnoreCase));
+        var expandedBlock = new FirewallRule { Id = "b2", DisplayName = "Block lsass", Direction = RuleDirection.Outbound, Action = RuleAction.Block,
+            Origin = RuleOrigin.Local, Program = @"C:\Windows\System32\lsass.exe" };
+        var env = (string v) => v.Equals("SystemRoot", StringComparison.OrdinalIgnoreCase) ? @"C:\Windows" : null;
+        var c2 = PackageVerifier.Verify(intune.Rules, new HashSet<string>(intune.ChannelRuleIds), [expandedBlock], env);
+        Assert.Contains(c2.Conflicts, c => c.Contains("lsass", StringComparison.OrdinalIgnoreCase));
+
         var block = new FirewallRule { Id = "blk", DisplayName = "Block all out", Direction = RuleDirection.Outbound, Action = RuleAction.Block, Origin = RuleOrigin.GroupPolicy };
         var conflict = PackageVerifier.Verify(p.Rules, channel, [.. live, block], _ => null);
         Assert.False(conflict.ReadyForB);

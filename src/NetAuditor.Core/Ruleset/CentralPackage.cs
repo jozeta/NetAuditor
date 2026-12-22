@@ -352,10 +352,17 @@ public static class PackageVerifier
         foreach (var d in planned)
         {
             bool channel = channelIds.Contains(d.Id);
+            // Only centrally delivered rules count: a local rule with the same name proves nothing about the package.
             // Group Policy keeps the rule name; MDM may not, so a rule with the same display name and definition also counts.
-            var candidates = live.Where(r => string.Equals(r.Id, d.RuleName, StringComparison.OrdinalIgnoreCase)
-                                             || (string.Equals(r.DisplayName, d.DisplayName, StringComparison.Ordinal) && !r.Origin.IsLocal())).ToList();
-            if (candidates.Count == 0) { checks.Add(new(d.Id, d.DisplayName, PackageRuleState.Missing, "Not found on this device.", channel)); continue; }
+            var named = live.Where(r => string.Equals(r.Id, d.RuleName, StringComparison.OrdinalIgnoreCase)
+                                        || string.Equals(r.DisplayName, d.DisplayName, StringComparison.Ordinal)).ToList();
+            var candidates = named.Where(r => !r.Origin.IsLocal()).ToList();
+            if (candidates.Count == 0)
+            {
+                checks.Add(new(d.Id, d.DisplayName, PackageRuleState.Missing,
+                    named.Count > 0 ? "Present only as a local rule, not delivered by central policy." : "Not found on this device.", channel));
+                continue;
+            }
             var exact = candidates.FirstOrDefault(r => ChangeVerifier.Differences(d with { Enabled = r.Enabled }, r, environment).Count == 0);
             if (exact is null)
             {
@@ -366,13 +373,17 @@ public static class PackageVerifier
             else checks.Add(new(d.Id, d.DisplayName, PackageRuleState.Present, $"Present and enabled ({exact.Origin}).", channel));
         }
 
-        // An enabled block rule for the same program and direction wins over the allow rule.
+        // An enabled block rule for the same program and direction wins over the allow rule. Paths are compared
+        // normalised (%SystemRoot% and C:\Windows are the same file); a block rule whose conditions could not be
+        // read counts as a possible conflict.
         var conflicts = new List<string>();
         foreach (var d in planned.Where(p => channelIds.Contains(p.Id)))
             foreach (var b in live.Where(r => r.Enabled && !r.IsAllow && r.Direction == d.Direction
-                                             && (r.Program is null || string.Equals(r.Program, d.Program, StringComparison.OrdinalIgnoreCase))
-                                             && (r.Service is null || string.Equals(r.Service, d.Service, StringComparison.OrdinalIgnoreCase))))
-                conflicts.Add($"Block rule \"{b.DisplayName}\" ({b.Origin}) may cancel the management-channel rule \"{d.DisplayName}\".");
+                                             && (r.Unreadable != UnreadableParts.None
+                                                 || ((r.Program is null || ProgramPaths.Normalize(r.Program, environment) == ProgramPaths.Normalize(d.Program, environment))
+                                                     && (r.Service is null || string.Equals(r.Service, d.Service, StringComparison.OrdinalIgnoreCase))))))
+                conflicts.Add($"Block rule \"{b.DisplayName}\" ({b.Origin}) may cancel the management-channel rule \"{d.DisplayName}\"."
+                              + (b.Unreadable != UnreadableParts.None ? " Its conditions could not be read." : ""));
 
         bool ready = checks.All(c => c.State == PackageRuleState.Present) && conflicts.Count == 0;
         int present = checks.Count(c => c.State == PackageRuleState.Present);
