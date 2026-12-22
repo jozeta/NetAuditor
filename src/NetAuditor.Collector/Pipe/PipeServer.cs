@@ -160,6 +160,10 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.NewSince => NewSince(args),
                 PipeVerbs.Traffic => _queries.Traffic(Since(args, TimeSpan.FromHours(24))),
                 PipeVerbs.DraftCheck => DraftCheck(args),
+                PipeVerbs.RulesetContext => RulesetContext(),
+                PipeVerbs.RulesetGenerate => RulesetGenerate(args),
+                PipeVerbs.RulesetSimulate => RulesetSimulate(args),
+                PipeVerbs.DriftState => DriftState(),
                 _ => throw new InvalidOperationException("unreachable"),
             };
             return new PipeResponse(ProductInfo.PipeProtocolVersion, true, null, JsonSerializer.SerializeToElement(data, PipeJson.Options));

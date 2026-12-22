@@ -1,3 +1,4 @@
+using NetAuditor.Core.Planning;
 using NetAuditor.Core.Changes;
 using NetAuditor.Core.Firewall;
 
@@ -55,7 +56,8 @@ public static class ExistingRuleAdvisor
             bool becomesActive = rule.Direction == RuleDirection.Outbound && outboundAllowedToday;
             var facts = usage.GetValueOrDefault(rule.Id);
             // The app's own rule only when it is exactly what a recorded RuleHelper change created: a marker can be copied.
-            bool verifiedOurs = FirewallState.IsCreatedByThisApp(rule) && appliedDrafts.TryGetValue(rule.Id, out var applied)
+            bool verifiedOurs = FirewallState.IsCreatedByThisApp(rule) && RuleDraft.FromCreatedRule(rule) is not null
+                && appliedDrafts.TryGetValue(rule.Id, out var applied)
                 && ChangeVerifier.Differences(applied with { Enabled = rule.Enabled }, rule, environment).Count == 0;
             var (advice, reason) = Decide(rule, facts, essential, verifiedOurs);
             if (becomesActive && advice != ExistingAdvice.Keep)

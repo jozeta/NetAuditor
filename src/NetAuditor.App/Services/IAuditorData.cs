@@ -28,6 +28,10 @@ public interface IAuditorData
     Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct);
     Task<CoverageInfo> CoverageAsync(CancellationToken ct);
     /// <summary>Replays a rule draft over 30 days of history and compares it with the current rules. Changes nothing.</summary>
+    Task<RulesetContextInfo> RulesetContextAsync(CancellationToken ct);
+    Task<RulesetGenerateResult> RulesetGenerateAsync(IReadOnlyCollection<string> appKeys, CancellationToken ct);
+    Task<RulesetSimulateResult> RulesetSimulateAsync(NetAuditor.Core.Ruleset.RulesetSelection selection, CancellationToken ct);
+    Task<DriftStateInfo> DriftStateAsync(CancellationToken ct);
     Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct);
 }
 

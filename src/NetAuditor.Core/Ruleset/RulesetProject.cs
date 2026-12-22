@@ -135,3 +135,26 @@ public static class RulesetComposer
         }, notes);
     }
 }
+
+/// <summary>The rules created through RuleHelper and still in place, from the admin-written change records.</summary>
+public static class AppliedRules
+{
+    /// <summary>Latest applied definition per rule name. Rolled-back, failed and undone changes do not count.</summary>
+    public static Dictionary<string, RuleDraft> From(IEnumerable<Changes.ChangeRecord> records)
+    {
+        var drafts = new Dictionary<string, RuleDraft>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in records.Where(r => r.Status is Changes.ChangeStatus.Verified or Changes.ChangeStatus.VerificationFailed && r.UndoneBy is null)
+                     .OrderBy(r => r.AppliedUtc))
+            foreach (var op in r.Applied.Operations)
+                switch (op.Kind)
+                {
+                    case Changes.ChangeKind.CreateRule or Changes.ChangeKind.UpdateCreatedRule when op.Rule is not null:
+                        drafts[op.Rule.RuleName] = op.Rule;
+                        break;
+                    case Changes.ChangeKind.RemoveCreatedRule when op.RuleId is not null:
+                        drafts.Remove(op.RuleId);
+                        break;
+                }
+        return drafts;
+    }
+}

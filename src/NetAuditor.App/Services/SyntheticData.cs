@@ -98,10 +98,11 @@ public sealed class SyntheticData : IAuditorData
     }
 
     /// <summary>The same replay and comparison as the collector, over the synthetic connections and rules.</summary>
-    public Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct) => Task.Run(() =>
+    /// <summary>The synthetic connections as history shapes, as the collector's draft-flows query returns them.</summary>
+    private List<NetAuditor.Core.Planning.HistoryFlow> SyntheticFlows()
     {
         var cutoff = _now.AddDays(-30);
-        var flows = _rows.Value.Where(r => r.LastSeenUtc >= cutoff && r.Direction is "Inbound" or "Outbound")
+        return [.. _rows.Value.Where(r => r.LastSeenUtc >= cutoff && r.Direction is "Inbound" or "Outbound")
             .Select(r =>
             {
                 var (address, port) = ViewModels.Format.Endpoint(r.RemoteEndpoint);
@@ -109,8 +110,73 @@ public sealed class SyntheticData : IAuditorData
                 return new NetAuditor.Core.Planning.HistoryFlow(r.ProcessPath, string.IsNullOrEmpty(r.Service) ? null : r.Service,
                     r.Direction == "Inbound" ? NetAuditor.Core.Firewall.RuleDirection.Inbound : NetAuditor.Core.Firewall.RuleDirection.Outbound,
                     r.Protocol == "Udp" ? 17 : 6, address, port, local,
-                    NetAuditor.Core.Firewall.FirewallProfiles.Private);
-            });
+                    NetAuditor.Core.Firewall.FirewallProfiles.Private, null, 1, r.PathUnverified, r.Hostname, r.FirstSeenUtc, r.LastSeenUtc);
+            })];
+    }
+
+    private static readonly List<NetAuditor.Core.Firewall.FirewallProfileSettings> SyntheticProfiles =
+        [.. new[] { NetAuditor.Core.Firewall.FirewallProfiles.Domain, NetAuditor.Core.Firewall.FirewallProfiles.Private, NetAuditor.Core.Firewall.FirewallProfiles.Public }
+            .Select(p => new NetAuditor.Core.Firewall.FirewallProfileSettings { Profile = p })];
+
+    private List<NetAuditor.Core.Firewall.FirewallRule> SyntheticRules() => [.. _rules.Value.Select(SyntheticFirewallRule).OfType<NetAuditor.Core.Firewall.FirewallRule>()];
+
+    private Func<string, NetAuditor.Core.Ruleset.AppIdentity?> SyntheticIdentity()
+    {
+        var byPath = _rows.Value.Where(r => r.ProcessPath is not null).GroupBy(r => r.ProcessPath!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => new NetAuditor.Core.Ruleset.AppIdentity(g.First().Publisher, g.First().SignatureStatus), StringComparer.OrdinalIgnoreCase);
+        return p => byPath.GetValueOrDefault(p);
+    }
+
+    private Dictionary<string, NetAuditor.Core.Ruleset.RuleUseFacts> SyntheticUsage() =>
+        _rules.Value.ToDictionary(r => r.Id, r => new NetAuditor.Core.Ruleset.RuleUseFacts(r.Id, r.UsageClass, r.Flows, r.LastUseUtc, r.UsageClass == "NoMatchingTraffic", null),
+            StringComparer.OrdinalIgnoreCase);
+
+    public Task<RulesetContextInfo> RulesetContextAsync(CancellationToken ct) => Task.Run(() =>
+    {
+        var flows = SyntheticFlows();
+        var rules = SyntheticRules();
+        var apps = NetAuditor.Core.Ruleset.ApplicationReview.Build(flows, SyntheticIdentity());
+        var essentials = NetAuditor.Core.Ruleset.WindowsEssentials.For(false).Select(e => NetAuditor.Core.Ruleset.WindowsEssentials.Resolve(e, rules)).ToList();
+        var ids = new HashSet<string>(essentials.SelectMany(e => e.Item.PredefinedRuleIds), StringComparer.OrdinalIgnoreCase);
+        var existing = NetAuditor.Core.Ruleset.ExistingRuleAdvisor.Advise(rules, SyntheticUsage(), ids, SyntheticProfiles);
+        var management = new NetAuditor.Core.Firewall.ManagementState(NetAuditor.Core.Firewall.ManagementKind.Standalone, false, ["Synthetic data."], []);
+        var coverage = new BaselineCoverage(_now.AddDays(-30), 30, 9, ["Private"], _now.AddDays(-2), flows.Sum(f => f.Count),
+            [.. flows.Where(f => f.Program is not null).Select(f => f.Program!).Distinct(StringComparer.OrdinalIgnoreCase)]);
+        return new RulesetContextInfo(coverage, [.. apps.Take(400)], apps.Count > 400, essentials, existing,
+            NetAuditor.Core.Ruleset.ExistingRuleAdvisor.AdminChangeList(existing), NetAuditor.Core.Ruleset.RoutePlanner.Choose(management), "Standalone",
+            SyntheticProfiles, false, [], _now, []);
+    }, ct);
+
+    public Task<RulesetGenerateResult> RulesetGenerateAsync(IReadOnlyCollection<string> appKeys, CancellationToken ct) => Task.Run(() =>
+    {
+        var flows = SyntheticFlows();
+        var keys = new HashSet<string>(appKeys, StringComparer.Ordinal);
+        var results = NetAuditor.Core.Ruleset.ApplicationReview.Build(flows, SyntheticIdentity()).Where(a => keys.Contains(a.Key))
+            .Select(a => NetAuditor.Core.Ruleset.RulesetGenerator.Generate(a, flows)).ToList();
+        return new RulesetGenerateResult([.. results.SelectMany(r => r.Rules)], [.. results.SelectMany(r => r.Problems)]);
+    }, ct);
+
+    public Task<RulesetSimulateResult> RulesetSimulateAsync(NetAuditor.Core.Ruleset.RulesetSelection selection, CancellationToken ct) => Task.Run(() =>
+    {
+        var flows = SyntheticFlows();
+        var rules = SyntheticRules();
+        var keys = new HashSet<string>(selection.ApprovedApps, StringComparer.Ordinal);
+        var generated = NetAuditor.Core.Ruleset.ApplicationReview.Build(flows, SyntheticIdentity()).Where(a => keys.Contains(a.Key))
+            .SelectMany(a => NetAuditor.Core.Ruleset.RulesetGenerator.Generate(a, flows).Rules).ToList();
+        var essentials = NetAuditor.Core.Ruleset.WindowsEssentials.For(false).Select(e => NetAuditor.Core.Ruleset.WindowsEssentials.Resolve(e, rules)).ToList();
+        var ids = new HashSet<string>(essentials.SelectMany(e => e.Item.PredefinedRuleIds), StringComparer.OrdinalIgnoreCase);
+        var existing = NetAuditor.Core.Ruleset.ExistingRuleAdvisor.Advise(rules, SyntheticUsage(), ids, SyntheticProfiles);
+        var composed = NetAuditor.Core.Ruleset.RulesetComposer.Compose(selection, generated, essentials, existing);
+        var result = NetAuditor.Core.Ruleset.RulesetSimulator.Simulate(rules, SyntheticProfiles, composed.Plan, flows, Environment.GetEnvironmentVariable);
+        return new RulesetSimulateResult(30, result with { Programs = [.. result.Programs.Take(300)] }, composed.Notes);
+    }, ct);
+
+    public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Task.Run(() =>
+        new DriftStateInfo(NetAuditor.Core.Ruleset.DriftBaseline.Take(SyntheticRules(), SyntheticProfiles, [], _now), [.. SyntheticUsage().Values]), ct);
+
+    public Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct) => Task.Run(() =>
+    {
+        var flows = SyntheticFlows();
         var preview = NetAuditor.Core.Planning.DraftChecker.Preview(draft, flows, Environment.GetEnvironmentVariable, intendedProgram);
         var rules = _rules.Value.Select(SyntheticFirewallRule).OfType<NetAuditor.Core.Firewall.FirewallRule>();
         var relations = NetAuditor.Core.Planning.DraftChecker.Relations(draft, rules, Environment.GetEnvironmentVariable);

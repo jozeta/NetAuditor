@@ -1,0 +1,133 @@
+using System.Text.Json;
+using NetAuditor.Core;
+using NetAuditor.Core.Changes;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Pipe;
+using NetAuditor.Core.Planning;
+using NetAuditor.Core.Ruleset;
+
+namespace NetAuditor.Collector.Pipe;
+
+/// <summary>
+/// The ruleset builder's verbs (prompt §8). All read-only: they combine stored history, the collector's last
+/// firewall read and the change records RuleHelper wrote. Nothing here can change the firewall.
+/// </summary>
+public sealed partial class PipeServer
+{
+    private const int RulesetDays = 30;
+    private const int RulesetMaxShapes = 200_000;
+    private const int MaxApplications = 400;
+    private static readonly string[] UpdateServices = ["wuauserv", "UsoSvc", "BITS", "DoSvc"];
+
+    private FirewallView RulesetView() =>
+        state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
+
+    private List<HistoryFlow> RulesetFlows() => _queries.DraftFlows(DateTime.UtcNow.AddDays(-RulesetDays), RulesetMaxShapes);
+
+    private Func<string, AppIdentity?> IdentityLookup()
+    {
+        var identities = _queries.FileIdentities();
+        return path => identities.TryGetValue(path, out var i) ? new AppIdentity(i.Publisher, i.SignatureStatus) : null;
+    }
+
+    private RulesetContextInfo RulesetContext()
+    {
+        var view = RulesetView();
+        var problems = new List<string>();
+        var flows = RulesetFlows();
+        var apps = ApplicationReview.Build(flows, IdentityLookup());
+        bool domain = view.Snapshot.Evidence.DomainJoined == true;
+        var essentials = WindowsEssentials.For(domain).Select(e => WindowsEssentials.Resolve(e, view.Snapshot.Rules)).ToList();
+        var essentialIds = new HashSet<string>(essentials.SelectMany(e => e.Item.PredefinedRuleIds), StringComparer.OrdinalIgnoreCase);
+        var applied = AppliedRules.From(ReadChangeRecords(problems));
+        var existing = ExistingRuleAdvisor.Advise(view.Snapshot.Rules, UsageFacts(), essentialIds, view.Snapshot.Profiles, applied, view.Environment);
+        var management = ManagementDetector.Detect(view.Snapshot);
+        var (start, uptime) = _queries.Uptime();
+        var coverage = new BaselineCoverage(
+            start == default ? null : start, Math.Round(uptime.TotalDays, 1), _queries.CollectorStarts(),
+            [.. flows.Select(f => f.Profile).Distinct().Order().Select(p => p.ToString())],
+            flows.Where(f => f.Service is { } s && UpdateServices.Contains(s, StringComparer.OrdinalIgnoreCase)).Max(f => f.LastSeenUtc),
+            flows.Sum(f => f.Count),
+            [.. flows.Where(f => !f.PathUnverified && f.Program is not null).Select(f => f.Program!).Distinct(StringComparer.OrdinalIgnoreCase).Take(5000)]);
+        var rulesetRules = view.Snapshot.Rules.Where(r => r.Origin.IsLocal() && LocalStepPlanner.IsRulesetRule(r))
+            .Select(RuleDraft.FromCreatedRule).OfType<RuleDraft>().ToList();
+        return new RulesetContextInfo(coverage, [.. apps.Take(MaxApplications)], apps.Count > MaxApplications, essentials, existing,
+            ExistingRuleAdvisor.AdminChangeList(existing), RoutePlanner.Choose(management), management.Kind.ToString(),
+            [.. view.Snapshot.Profiles], domain, rulesetRules, view.ReadUtc, problems);
+    }
+
+    private RulesetGenerateResult RulesetGenerate(Dictionary<string, string> args)
+    {
+        var keys = ParseList(args, "apps");
+        var flows = RulesetFlows();
+        var apps = ApplicationReview.Build(flows, IdentityLookup()).Where(a => keys.Contains(a.Key)).ToList();
+        var rules = new List<GeneratedRule>();
+        var problems = new List<GenerationProblem>();
+        foreach (var app in apps)
+        {
+            var (r, p) = RulesetGenerator.Generate(app, flows);
+            rules.AddRange(r);
+            problems.AddRange(p);
+        }
+        return new RulesetGenerateResult(rules, problems);
+    }
+
+    private RulesetSimulateResult RulesetSimulate(Dictionary<string, string> args)
+    {
+        var view = RulesetView();
+        if (!args.TryGetValue("selection", out var json) || json.Length > PipeFraming.MaxRequestBytes)
+            throw new ArgumentException("selection must be a ruleset selection (JSON).");
+        RulesetSelection selection;
+        try { selection = RulesetProject.ParseSelection(json); }
+        catch (InvalidDataException e) { throw new ArgumentException(e.Message); }
+
+        var flows = RulesetFlows();
+        var approved = new HashSet<string>(selection.ApprovedApps, StringComparer.Ordinal);
+        var generated = ApplicationReview.Build(flows, IdentityLookup()).Where(a => approved.Contains(a.Key))
+            .SelectMany(a => RulesetGenerator.Generate(a, flows).Rules).ToList();
+        bool domain = view.Snapshot.Evidence.DomainJoined == true;
+        var essentials = WindowsEssentials.For(domain).Select(e => WindowsEssentials.Resolve(e, view.Snapshot.Rules)).ToList();
+        var essentialIds = new HashSet<string>(essentials.SelectMany(e => e.Item.PredefinedRuleIds), StringComparer.OrdinalIgnoreCase);
+        var problems = new List<string>();
+        var existing = ExistingRuleAdvisor.Advise(view.Snapshot.Rules, UsageFacts(), essentialIds, view.Snapshot.Profiles,
+            AppliedRules.From(ReadChangeRecords(problems)), view.Environment);
+        var composed = RulesetComposer.Compose(selection, generated, essentials, existing);
+        var result = RulesetSimulator.Simulate(view.Snapshot.Rules, view.Snapshot.Profiles, composed.Plan, flows, view.Environment);
+        return new RulesetSimulateResult(RulesetDays, result with { Programs = [.. result.Programs.Take(300)] }, [.. composed.Notes, .. problems]);
+    }
+
+    private DriftStateInfo DriftState()
+    {
+        var view = RulesetView();
+        var current = DriftBaseline.Take(view.Snapshot.Rules, view.Snapshot.Profiles, _queries.FileIdentities().Values, DateTime.UtcNow);
+        return new DriftStateInfo(current, [.. UsageFacts().Values]);
+    }
+
+    /// <summary>Usage per rule, in the form the ruleset logic needs.</summary>
+    private Dictionary<string, RuleUseFacts> UsageFacts() =>
+        RuleUsage([]).ToDictionary(u => u.RuleId, u => new RuleUseFacts(u.RuleId, u.Class, u.SoleFlows + u.SharedFlows + u.PossibleFlows, u.LastUseUtc,
+            u.DisableSuggested, u.RareEventWarning, [.. u.Ports], u.DetailTruncated), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>RuleHelper's records (administrators write, users read). An unreadable record is reported, not skipped silently.</summary>
+    private static List<ChangeRecord> ReadChangeRecords(List<string> problems)
+    {
+        var records = new List<ChangeRecord>();
+        if (!Directory.Exists(ProductInfo.ChangesDirectory)) return records;
+        foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
+        {
+            try { records.Add(ChangeRecord.Parse(File.ReadAllText(file))); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                problems.Add($"The change record {Path.GetFileName(file)} could not be read ({e.Message}); rules it created are treated like any other rule.");
+            }
+        }
+        return records;
+    }
+
+    private static HashSet<string> ParseList(Dictionary<string, string> args, string name)
+    {
+        if (!args.TryGetValue(name, out var json) || json.Length > PipeFraming.MaxRequestBytes) throw new ArgumentException($"{name} must be a JSON list.");
+        try { return new HashSet<string>(JsonSerializer.Deserialize<List<string>>(json) ?? [], StringComparer.Ordinal); }
+        catch (JsonException) { throw new ArgumentException($"{name} must be a JSON list of strings."); }
+    }
+}

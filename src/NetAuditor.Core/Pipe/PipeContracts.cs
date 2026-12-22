@@ -27,9 +27,18 @@ public static class PipeVerbs
     public const string Traffic = "traffic";
     /// <summary>Replays a rule draft over the recorded history and compares it with the current rules. Changes nothing.</summary>
     public const string DraftCheck = "draft-check";
+    /// <summary>Steps 1–4 of the ruleset builder: observation coverage, applications, essentials, existing-rule advice, route. Read-only.</summary>
+    public const string RulesetContext = "ruleset-context";
+    /// <summary>Generated rules for the approved applications (arg "apps": JSON list of application keys). Read-only.</summary>
+    public const string RulesetGenerate = "ruleset-generate";
+    /// <summary>Step 5: replays history against the planned configuration (arg "selection": JSON). Read-only.</summary>
+    public const string RulesetSimulate = "ruleset-simulate";
+    /// <summary>A compact snapshot of rules, defaults and program identities, with rule usage, for the drift check. Read-only.</summary>
+    public const string DriftState = "drift-state";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
-        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic, DraftCheck };
+        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic, DraftCheck,
+          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -313,3 +322,40 @@ public sealed record DraftCheckResult(
     List<Planning.DraftRelation> Relations,
     List<Firewall.FirewallProfileSettings> Profiles,
     DateTime RulesReadUtc);
+
+/// <summary>Step 1: how much has been observed. The recommendation is at least 14 days, with restarts and an update cycle.</summary>
+public sealed record BaselineCoverage(
+    DateTime? ObservationStartUtc,
+    double DaysObserved,
+    int CollectorStarts,
+    List<string> ProfilesSeen,
+    DateTime? WindowsUpdateSeenUtc,
+    long Connections,
+    List<string> ProgramsSeen)
+{
+    public const int RecommendedDays = 14;
+}
+
+/// <summary>Result of <c>ruleset-context</c>: everything steps 1–4 and the route choice need.</summary>
+public sealed record RulesetContextInfo(
+    BaselineCoverage Coverage,
+    List<Ruleset.ApplicationSummary> Applications,
+    bool ApplicationsTruncated,
+    List<Ruleset.EssentialStatus> Essentials,
+    List<Ruleset.ExistingRuleRecommendation> Existing,
+    string AdminChangeList,
+    Ruleset.RouteChoice Route,
+    string Management,
+    List<Firewall.FirewallProfileSettings> Profiles,
+    bool DomainJoined,
+    /// <summary>Rules the ruleset builder created that exist now, as drafts (to update or remove them, never to duplicate).</summary>
+    List<Planning.RuleDraft> RulesetRules,
+    DateTime RulesReadUtc,
+    List<string> Problems);
+
+public sealed record RulesetGenerateResult(List<Ruleset.GeneratedRule> Rules, List<Ruleset.GenerationProblem> Problems);
+
+public sealed record RulesetSimulateResult(int Days, Ruleset.SimulationResult Simulation, List<string> Notes);
+
+public sealed record DriftStateInfo(Ruleset.DriftBaseline Current, List<Ruleset.RuleUseFacts> Usage);
+

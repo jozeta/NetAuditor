@@ -91,9 +91,9 @@ internal static class ChangeApplier
         foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
         {
             // Fail closed: a record that cannot be read could be a pending rollback.
-            var r = ReadRecordWithRetry(file)
-                ?? throw new InvalidOperationException($"The change record {Path.GetFileName(file)} could not be read, so it is not known whether a rollback is pending. Close other programs that may have it open and try again.");
-            if (r.RollbackPending(nowUtc)) list.Add(r);
+            if (ReadRecordWithRetry(file) is { } r) { if (r.RollbackPending(nowUtc)) list.Add(r); continue; }
+            if (RollbackTaskExists(Path.GetFileNameWithoutExtension(file)))
+                throw new InvalidOperationException($"The change record {Path.GetFileName(file)} could not be read and its rollback task is still scheduled. Close other programs that may have it open and try again.");
         }
         return list;
     }
@@ -108,7 +108,8 @@ internal static class ChangeApplier
         {
             if (ReadRecordWithRetry(file) is not { } record)
             {
-                problems.Add($"The change record {Path.GetFileName(file)} could not be read, so it is not known whether a rollback is pending.");
+                if (RollbackTaskExists(Path.GetFileNameWithoutExtension(file)))
+                    problems.Add($"The change record {Path.GetFileName(file)} could not be read and its rollback task is still scheduled. Confirm or restore that change first.");
                 continue;
             }
             // Exempt only the undo RuleHelper itself recorded for that change, not anything that merely names it.
@@ -391,8 +392,22 @@ internal static class ChangeApplier
         return result;
     }
 
-    private static void SaveRecord(ChangeRecord record) =>
-        File.WriteAllText(Path.Combine(ProductInfo.ChangesDirectory, record.Applied.Id + ".json"), record.ToJson(), new UTF8Encoding(false));
+    /// <summary>Written to a temporary file and moved into place, so a crash never leaves a half-written record.</summary>
+    private static void SaveRecord(ChangeRecord record)
+    {
+        string file = Path.Combine(ProductInfo.ChangesDirectory, record.Applied.Id + ".json");
+        string temp = file + ".tmp";
+        File.WriteAllText(temp, record.ToJson(), new UTF8Encoding(false));
+        File.Move(temp, file, overwrite: true);
+    }
+
+    /// <summary>
+    /// Whether the rollback task for a change exists. RuleHelper runs as administrator and reads the task folder
+    /// directly: an unreadable record (a standard user can hold it open) then blocks only when a rollback is really pending.
+    /// </summary>
+    private static bool RollbackTaskExists(string changeId) =>
+        Core.Planning.RuleDraft.IsValidId(changeId)
+        && File.Exists(Path.Combine(Environment.SystemDirectory, "Tasks", ProductInfo.Name, PowerShellWriter.RollbackTaskName(changeId)));
 
     private static bool RuleDraftIdOk(string id) => Core.Planning.RuleDraft.IsValidId(id);
 

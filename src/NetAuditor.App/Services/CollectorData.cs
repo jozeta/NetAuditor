@@ -84,6 +84,16 @@ public sealed class CollectorData(string pipeName) : IAuditorData
         return Query<DraftCheckResult>(PipeVerbs.DraftCheck, args, ct);
     }
 
+    public Task<RulesetContextInfo> RulesetContextAsync(CancellationToken ct) => Query<RulesetContextInfo>(PipeVerbs.RulesetContext, [], ct);
+
+    public Task<RulesetGenerateResult> RulesetGenerateAsync(IReadOnlyCollection<string> appKeys, CancellationToken ct) =>
+        Query<RulesetGenerateResult>(PipeVerbs.RulesetGenerate, new() { ["apps"] = JsonSerializer.Serialize(appKeys) }, ct);
+
+    public Task<RulesetSimulateResult> RulesetSimulateAsync(NetAuditor.Core.Ruleset.RulesetSelection selection, CancellationToken ct) =>
+        Query<RulesetSimulateResult>(PipeVerbs.RulesetSimulate, new() { ["selection"] = NetAuditor.Core.Ruleset.RulesetProject.SelectionToJson(selection) }, ct);
+
+    public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Query<DriftStateInfo>(PipeVerbs.DriftState, [], ct);
+
     public async Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct) =>
         await Query<List<BlockedRow>>(PipeVerbs.Blocked, new() { ["since"] = Since(since), ["limit"] = "5000" }, ct);
 
