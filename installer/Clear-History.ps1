@@ -70,6 +70,8 @@ $svc = Get-Service -Name $Service -ErrorAction SilentlyContinue
 $wasRunning = $svc -and $svc.Status -eq 'Running'
 if ($wasRunning) { Stop-Service -Name $Service; $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }
 try {
+    # List again now the collector has stopped: on closing, SQLite checkpoints and deletes its -wal and -shm files.
+    $files = foreach ($f in $folders) { Get-ChildItem -LiteralPath $f -File -Filter 'history.db*' -ErrorAction SilentlyContinue }
     $files | Remove-Item -Force
     Write-Host 'History deleted.'
 } finally {

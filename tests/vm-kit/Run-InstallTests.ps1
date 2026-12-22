@@ -53,7 +53,8 @@ function Write-Info([string]$Text) { $Results.Add("INFO  $Text"); Write-Host "IN
 function Invoke-Script([string]$Script, [string]$Arguments, [string]$Log) {
     # A child's stderr arrives as error records; under 'Stop' in Windows PowerShell 5.1 the first one would throw here.
     $ErrorActionPreference = 'Continue'
-    $out = & $PowerShell -NoProfile -ExecutionPolicy Bypass -Command "& '$Script' $Arguments; exit `$LASTEXITCODE" 2>&1 | Out-String
+    # -NonInteractive: an unexpected prompt fails (and shows in the log) instead of waiting at the console.
+    $out = & $PowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& '$Script' $Arguments; exit `$LASTEXITCODE" 2>&1 | Out-String
     $code = $LASTEXITCODE
     Set-Content -LiteralPath (Join-Path $Logs $Log) -Value ("exit code $code`r`n" + $out) -Encoding UTF8
     return [pscustomobject]@{ Code = $code; Output = $out }
