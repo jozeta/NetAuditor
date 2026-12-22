@@ -43,4 +43,4 @@ Publish 'src\NetAuditor.RuleHelper' (Join-Path $Output 'App\RuleHelper') @('--se
 Publish 'src\NetAuditor.Collector' (Join-Path $Output 'Collector') @('--self-contained', 'true')
 Publish 'src\NetAuditor.Cli' (Join-Path $Output 'Cli') @('--self-contained', 'true')
 foreach ($s in 'Install.ps1', 'Uninstall.ps1', 'Clear-History.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $s) -Destination $Output }
-Write-Host "Package written to $Output. Install it with: powershell -ExecutionPolicy Bypass -File `"$Output\Install.ps1`" (as administrator)."
+Write-Host "Package written to $Output. Install it with: powershell -NoProfile -ExecutionPolicy Bypass -File `"$Output\Install.ps1`" (as administrator)."

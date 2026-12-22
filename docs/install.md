@@ -22,10 +22,12 @@ The script writes `artifacts\package-<platform>\`. It refuses to overwrite an ex
 
 ## Install
 
+Always start the elevated scripts with `-NoProfile`, so that no PowerShell profile runs with administrator rights. Each script also loads modules only from the PowerShell and System32 folders, never through the module path it inherits from the user.
+
 Run as administrator, on the target computer:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File <package>\Install.ps1 [-AllowedUser DOMAIN\name] [-RestrictPrivileges]
+powershell -NoProfile -ExecutionPolicy Bypass -File <package>\Install.ps1 [-AllowedUser DOMAIN\name] [-RestrictPrivileges]
 ```
 
 The script does the following:
@@ -92,7 +94,7 @@ You can also run it yourself as administrator.
 Run as administrator:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "%ProgramFiles%\NetAuditor\Uninstall.ps1" [-KeepHistory|-RemoveHistory] [-KeepRules|-RemoveRules]
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ProgramFiles%\NetAuditor\Uninstall.ps1" [-KeepHistory|-RemoveHistory] [-KeepRules|-RemoveRules]
 ```
 
 Without switches, the script asks two questions.

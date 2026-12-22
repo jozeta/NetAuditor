@@ -8,6 +8,15 @@
 #>
 param([switch] $Force)
 $ErrorActionPreference = 'Stop'
+# Modules load only from the PowerShell and System32 folders, never through the PSModulePath this elevated process
+# inherited from the user, where a planted module would run with administrator rights. Nothing loads automatically.
+# Start the script with -NoProfile, so no profile script runs elevated either.
+$SystemModules = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') + ';' + $SystemModules
+$PSModuleAutoLoadingPreference = 'None'
+foreach ($m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security') {
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', $m)) -ErrorAction Stop
+}
 $Product = 'NetAuditor'   # must equal NetAuditor.Core.ProductInfo.Name (checked by ArchitectureTests)
 $Service = "${Product}Collector"
 

@@ -98,6 +98,28 @@ public partial class ArchitectureTests
         }
     }
 
+    /// <summary>Elevated installer scripts pin the module path and turn auto-loading off before any other cmdlet runs.</summary>
+    [Theory]
+    [InlineData("Install.ps1")]
+    [InlineData("Uninstall.ps1")]
+    [InlineData("Clear-History.ps1")]
+    public void Elevated_installer_scripts_pin_their_modules(string name)
+    {
+        var lines = File.ReadAllLines(Path.Combine(RepoRoot(), "installer", name));
+        int pin = Array.FindIndex(lines, l => l == "$PSModuleAutoLoadingPreference = 'None'");
+        Assert.True(pin > 0, $"{name} does not turn module auto-loading off.");
+        // Between the help block and that line: only param(), $ErrorActionPreference, comments and the module path.
+        int help = Array.FindIndex(lines, l => l.StartsWith("#>", StringComparison.Ordinal));
+        bool inParam = false;
+        foreach (var raw in lines[(help + 1)..pin])
+        {
+            string l = raw.Trim();
+            if (l.StartsWith("param(", StringComparison.Ordinal)) { inParam = !l.EndsWith(')'); continue; }
+            if (inParam) { if (l == ")") inParam = false; else Assert.Matches(@"^(\[[^\]]+\]\s*)+\$\w+(,\s*(\[[^\]]+\]\s*)+\$\w+)*,?$|^$", l); continue; }
+            Assert.Matches(@"^($|#|\$ErrorActionPreference = 'Stop'$|\$SystemModules = \[IO\.Path\]::Combine\(\[Environment\]::SystemDirectory|\$env:PSModulePath = \[IO\.Path\]::Combine\(\$PSHOME)", l);
+        }
+    }
+
     /// <summary>
     /// The installer scripts run elevated and inherit the user's environment, which the user can change: folder
     /// paths must come from the known-folder API, never from $env:.
@@ -107,7 +129,9 @@ public partial class ArchitectureTests
     {
         foreach (var script in Directory.GetFiles(Path.Combine(RepoRoot(), "installer"), "*.ps1"))
         {
-            var offending = File.ReadLines(script).Where(l => !l.TrimStart().StartsWith('#') && l.Contains("$env:", StringComparison.OrdinalIgnoreCase)).ToList();
+            // The one allowed use pins the module path to the system folders.
+            var offending = File.ReadLines(script).Where(l => !l.TrimStart().StartsWith('#') && l.Contains("$env:", StringComparison.OrdinalIgnoreCase)
+                && !l.StartsWith("$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')", StringComparison.Ordinal)).ToList();
             Assert.True(offending.Count == 0, $"{Path.GetFileName(script)}: {string.Join(" | ", offending)}");
         }
     }
