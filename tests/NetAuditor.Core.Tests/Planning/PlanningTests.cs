@@ -690,3 +690,35 @@ public class LiveDifferenceTests
     public void A_rule_narrowed_outside_the_app_is_reported() =>
         Assert.Contains(Draft.DifferencesFrom(Row(Draft, "192.0.2.1")), d => d.StartsWith("Remote addresses", StringComparison.Ordinal));
 }
+
+public class UpdateFreshnessTests
+{
+    private static readonly RuleDraft Draft = new()
+    {
+        Id = "0123456789abcdef0123456789abcdef", DisplayName = "x", Program = @"C:\App\app.exe", Protocol = "TCP", RemotePorts = ["443"],
+    };
+
+    private static FirewallState State(FirewallRule live) =>
+        new([live], [new FirewallProfileSettings { Profile = FirewallProfiles.Public, DefaultOutboundAction = DefaultAction.Allow, DefaultInboundAction = DefaultAction.Block }]);
+
+    private static ChangeSet Set(ChangeOperation op) => new() { Id = RuleDraft.NewId(), Title = "t", CreatedUtc = DateTime.UtcNow, Operations = [op] };
+
+    [Fact]
+    public void An_update_of_a_rule_changed_since_it_was_opened_is_refused()
+    {
+        var live = Draft.ToFirewallRule() with { RemoteAddresses = AddressSet.Parse(["192.0.2.1"]) };
+        var v = ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] }, Draft)), State(live));
+        Assert.Contains(v, x => x.Contains("was changed since", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void An_update_that_would_drop_a_hidden_condition_is_refused()
+    {
+        var live = Draft.ToFirewallRule() with { SecurityConditions = ["O:LSD:(A;;CC;;;S-1-5-80-0)"] };
+        Assert.NotEmpty(ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] }, Draft)), State(live)));
+    }
+
+    [Fact]
+    public void An_update_of_an_unchanged_rule_is_accepted() =>
+        Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.Update(Draft with { RemotePorts = ["8443"] }, Draft)), State(Draft.ToFirewallRule())));
+}

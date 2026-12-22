@@ -25,6 +25,11 @@ public sealed record ChangeOperation
 {
     public required ChangeKind Kind { get; init; }
     public RuleDraft? Rule { get; init; }
+    /// <summary>
+    /// For an update: the definition the user saw when choosing to edit. RuleHelper compares it with its own
+    /// fresh read and refuses when the rule has changed since, so an edit never reverts a change made elsewhere.
+    /// </summary>
+    public RuleDraft? Expected { get; init; }
     public string? RuleId { get; init; }
     public FirewallProfiles Profile { get; init; }
     public RuleDirection Direction { get; init; }
@@ -32,7 +37,8 @@ public sealed record ChangeOperation
     public string? BackupId { get; init; }
 
     public static ChangeOperation Create(RuleDraft rule) => new() { Kind = ChangeKind.CreateRule, Rule = rule };
-    public static ChangeOperation Update(RuleDraft rule) => new() { Kind = ChangeKind.UpdateCreatedRule, Rule = rule, RuleId = rule.RuleName };
+    public static ChangeOperation Update(RuleDraft rule, RuleDraft? expected = null) =>
+        new() { Kind = ChangeKind.UpdateCreatedRule, Rule = rule, RuleId = rule.RuleName, Expected = expected };
     public static ChangeOperation Remove(string ruleId) => new() { Kind = ChangeKind.RemoveCreatedRule, RuleId = ruleId };
     public static ChangeOperation Disable(string ruleId) => new() { Kind = ChangeKind.DisableRule, RuleId = ruleId };
     public static ChangeOperation Enable(string ruleId) => new() { Kind = ChangeKind.EnableRule, RuleId = ruleId };
@@ -115,10 +121,12 @@ public static partial class ChangeSetValidator
 {
     public const int MaxOperations = 500;
 
-    public static IReadOnlyList<string> Validate(ChangeSet set, FirewallState state)
+    /// <param name="environment">Resolves %VARIABLES% in program paths; without it paths are compared as written.</param>
+    public static IReadOnlyList<string> Validate(ChangeSet set, FirewallState state, Func<string, string?>? environment = null)
     {
         ArgumentNullException.ThrowIfNull(set);
         ArgumentNullException.ThrowIfNull(state);
+        environment ??= _ => null;
         var v = new List<string>();
         if (set.Version != 1) v.Add($"Unsupported change set version {set.Version}.");
         if (!RuleDraft.IsValidId(set.Id)) v.Add("The change set ID is not valid.");
@@ -147,6 +155,14 @@ public static partial class ChangeSetValidator
                     v.AddRange(RuleDraftValidator.Validate(op.Rule).Where(p => p.IsError).Select(p => $"{at} ({op.Rule.DisplayName}): {p.Text}"));
                     RequireOurs(op.Rule.RuleName, state, at, v);
                     if (op.RuleId is not null && !string.Equals(op.RuleId, op.Rule.RuleName, StringComparison.Ordinal)) v.Add($"{at}: the rule ID does not match the rule.");
+                    if (state.Find(op.Rule.RuleName) is { } live)
+                    {
+                        // An update replaces the whole rule: conditions the builder cannot express would be dropped.
+                        if (RuleDraft.FromCreatedRule(live) is null)
+                            v.Add($"{at}: \"{live.DisplayName}\" now has conditions the rule builder cannot express; replacing it would drop them. Remove it and create a new rule instead.");
+                        else if (op.Expected is { } expected && ChangeVerifier.Differences(expected, live, environment) is { Count: > 0 } changed)
+                            v.Add($"{at}: \"{live.DisplayName}\" was changed since you opened it ({string.Join(" ", changed.Take(3))}). Open it again to edit the current version.");
+                    }
                     break;
                 case ChangeKind.RemoveCreatedRule:
                     RequireOurs(op.RuleId, state, at, v);

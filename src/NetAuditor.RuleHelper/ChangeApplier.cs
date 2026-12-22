@@ -47,7 +47,7 @@ internal static class ChangeApplier
         ArgumentNullException.ThrowIfNull(set);
         var view = CimFirewallReader.ReadLocal();
         var before = view.ToState();
-        var violations = ChangeSetValidator.Validate(set, before).ToList();
+        var violations = ChangeSetValidator.Validate(set, before, Environment.GetEnvironmentVariable).ToList();
 
         var backups = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var op in set.Operations.Where(o => o.Kind == ChangeKind.RestoreBackup && o.BackupId is not null))

@@ -26,6 +26,9 @@ public sealed partial class BuilderPage : Page, IAppPage
 
     // The opened rule uses a protocol the form cannot show: it is shown read-only and cannot be applied.
     private bool _unrepresentable;
+
+    // When editing: the rule as it was when opened. RuleHelper refuses the edit if the rule has changed since.
+    private RuleDraft? _expected;
     private bool _editing;
     private string? _intendedProgram;
     private ScopeSubject? _subject;
@@ -68,6 +71,7 @@ public sealed partial class BuilderPage : Page, IAppPage
                 break;
             case RuleDraft draft:
                 _editing = true;
+                _expected = draft;
                 Fill(draft);
                 ResultBar.Severity = InfoBarSeverity.Informational;
                 ResultBar.Title = "Editing a rule this app created";
@@ -227,7 +231,7 @@ public sealed partial class BuilderPage : Page, IAppPage
         var set = new ChangeSet
         {
             Id = RuleDraft.NewId(), Title = (_editing ? "Change rule: " : "Create rule: ") + draft.DisplayName, CreatedUtc = DateTime.UtcNow,
-            Operations = [_editing ? ChangeOperation.Update(draft) : ChangeOperation.Create(draft)],
+            Operations = [_editing ? ChangeOperation.Update(draft, _expected) : ChangeOperation.Create(draft)],
         };
         ApplyButton.IsEnabled = false;
         Busy.IsActive = true;
@@ -247,6 +251,7 @@ public sealed partial class BuilderPage : Page, IAppPage
             if (result.Outcome is HelperOutcome.Applied or HelperOutcome.AppliedWithProblems)
             {
                 _editing = true; // the rule exists now: a further apply edits it
+                _expected = draft;
                 App.Connections.Invalidate();
             }
         }
@@ -282,6 +287,7 @@ public sealed partial class BuilderPage : Page, IAppPage
     {
         _id = RuleDraft.NewId();
         _original = null;
+        _expected = null;
         _unrepresentable = false;
         _editing = false;
         _intendedProgram = null;
