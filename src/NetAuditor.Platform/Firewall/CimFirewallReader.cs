@@ -169,6 +169,16 @@ public static class CimFirewallReader
         return result.ToImmutable();
     }
 
+    /// <summary>Only the network profile of each connected network: cheap enough to refresh often.</summary>
+    public static ImmutableArray<ConnectionProfile> ReadConnectionProfiles(out ImmutableArray<SourceProblem> problems)
+    {
+        var list = ImmutableArray.CreateBuilder<SourceProblem>();
+        var scope = new ManagementScope(@"root\StandardCimv2");
+        var result = ReadConnections(scope, list);
+        problems = list.ToImmutable();
+        return result;
+    }
+
     private static ImmutableArray<ConnectionProfile> ReadConnections(ManagementScope scope, ImmutableArray<SourceProblem>.Builder problems)
     {
         var rows = Query(scope, "MSFT_NetConnectionProfile", store: null, problems);
@@ -357,7 +367,7 @@ public static class CimFirewallReader
     private static ImmutableArray<int> Ints(Dictionary<string, object?>? row, string name) =>
         row is not null && row.TryGetValue(name, out var v) && v is Array a ? [.. a.Cast<object>().Select(x => Convert.ToInt32(x, CultureInfo.InvariantCulture))] : [];
 
-    private static bool IsElevated()
+    public static bool IsElevated()
     {
         using var identity = WindowsIdentity.GetCurrent();
         return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);

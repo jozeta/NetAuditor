@@ -78,4 +78,22 @@ public static partial class ProgramPaths
 
     [GeneratedRegex(@"~\d", RegexOptions.CultureInvariant)]
     private static partial Regex ShortName();
+
+    /// <summary>Variables whose value depends on the user. A service resolving them would get its own profile, not the user's.</summary>
+    public static readonly IReadOnlySet<string> PerUserVariables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH", "HOMESHARE", "USERNAME", "USERDOMAIN",
+        "ONEDRIVE", "ONEDRIVECONSUMER", "ONEDRIVECOMMERCIAL",
+    };
+
+    /// <summary>
+    /// The environment as a service sees it, without per-user variables: a rule path that uses them
+    /// stays unresolved (Unknown) instead of being resolved against the service account's profile
+    /// and wrongly compared as "no match".
+    /// </summary>
+    public static Func<string, string?> WithoutPerUserVariables(Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        return name => PerUserVariables.Contains(name) ? null : environment(name);
+    }
 }

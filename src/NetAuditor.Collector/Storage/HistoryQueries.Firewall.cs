@@ -1,0 +1,187 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Model;
+using NetAuditor.Core.Pipe;
+using NetAuditor.Core.Usage;
+
+namespace NetAuditor.Collector.Storage;
+
+/// <summary>Read-only queries for rule usage, changes and blocked traffic. Every value is bound as a parameter.</summary>
+public sealed partial class HistoryQueries
+{
+    /// <summary>When the open version of each rule started.</summary>
+    public Dictionary<string, (string Hash, DateTime SinceUtc)> OpenRuleVersions()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT rule_id, hash, valid_from_ms FROM rule_version WHERE valid_to_ms IS NULL;";
+        var result = new Dictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) result[r.GetString(0)] = (r.GetString(1), HistoryStore.FromMs(r.GetInt64(2)));
+        return result;
+    }
+
+    /// <summary>Usage of the given rule versions, summed over their days. Detail sets are merged and capped.</summary>
+    public Dictionary<string, RuleUsageSummary> UsageSummaries(IReadOnlyDictionary<string, string> hashByRule, int maxDetail = 50)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT rule_id, rule_hash, sole, shared, possible, bytes, first_ms, last_ms, profiles, apps, addrs, ports, comatched, truncated FROM rule_usage_daily;";
+        var acc = new Dictionary<string, Acc>(StringComparer.OrdinalIgnoreCase);
+        using (var r = cmd.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                string id = r.GetString(0);
+                if (!hashByRule.TryGetValue(id, out var hash) || hash != r.GetString(1)) continue; // older versions are kept, not counted
+                if (!acc.TryGetValue(id, out var a)) acc[id] = a = new Acc();
+                a.Sole += r.GetInt64(2); a.Shared += r.GetInt64(3); a.Possible += r.GetInt64(4); a.Bytes += r.GetInt64(5);
+                if (!r.IsDBNull(6)) a.First = a.First is null ? r.GetInt64(6) : Math.Min(a.First.Value, r.GetInt64(6));
+                if (!r.IsDBNull(7)) a.Last = a.Last is null ? r.GetInt64(7) : Math.Max(a.Last.Value, r.GetInt64(7));
+                if (r.GetInt64(2) + r.GetInt64(3) > 0) a.Days++;
+                a.Profiles |= r.GetInt32(8);
+                a.Truncated |= Add(a.Apps, r.GetString(9), maxDetail) | Add(a.Addrs, r.GetString(10), maxDetail) | Add(a.Co, r.GetString(12), maxDetail) | r.GetInt64(13) != 0;
+                foreach (int p in JsonSerializer.Deserialize<int[]>(r.GetString(11)) ?? [])
+                    if (a.Ports.Count < maxDetail) a.Ports.Add(p); else if (!a.Ports.Contains(p)) a.Truncated = true;
+            }
+        }
+        return acc.ToDictionary(kv => kv.Key, kv => new RuleUsageSummary
+        {
+            RuleId = kv.Key, SoleFlows = kv.Value.Sole, SharedFlows = kv.Value.Shared, PossibleFlows = kv.Value.Possible, Bytes = kv.Value.Bytes,
+            FirstUseUtc = kv.Value.First is { } f ? HistoryStore.FromMs(f) : null, LastUseUtc = kv.Value.Last is { } l ? HistoryStore.FromMs(l) : null,
+            ActiveDays = kv.Value.Days, Profiles = (FirewallProfiles)kv.Value.Profiles,
+            Applications = [.. kv.Value.Apps.Order(StringComparer.OrdinalIgnoreCase)], RemoteAddresses = [.. kv.Value.Addrs.Order(StringComparer.Ordinal)],
+            Ports = [.. kv.Value.Ports.Order()], CoMatched = [.. kv.Value.Co], DetailTruncated = kv.Value.Truncated,
+        }, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed class Acc
+    {
+        public long Sole, Shared, Possible, Bytes;
+        public long? First, Last;
+        public int Days, Profiles;
+        public bool Truncated;
+        public HashSet<string> Apps { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> Addrs { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> Co { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<int> Ports { get; } = [];
+    }
+
+    private static bool Add(HashSet<string> set, string json, int cap)
+    {
+        bool truncated = false;
+        foreach (var v in JsonSerializer.Deserialize<string[]>(json) ?? [])
+            if (!set.Contains(v)) { if (set.Count < cap) set.Add(v); else truncated = true; }
+        return truncated;
+    }
+
+    /// <summary>Collector runs, active profiles per day and lost events per day.</summary>
+    public ObservationCoverage Coverage(DateTime nowUtc, bool blockedTrafficObserved)
+    {
+        using var c = Open();
+        var runs = ImmutableArray.CreateBuilder<(DateTime, DateTime)>();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "SELECT started_ms, heartbeat_ms FROM collector_run ORDER BY started_ms;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) runs.Add((HistoryStore.FromMs(r.GetInt64(0)), HistoryStore.FromMs(r.GetInt64(1))));
+        }
+        var profileDays = new HashSet<(FirewallProfiles, DateOnly)>();
+        var lost = new Dictionary<DateOnly, long>();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "SELECT day_ms, domain_s, private_s, public_s, events_lost FROM observation_day;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var day = DateOnly.FromDateTime(HistoryStore.FromMs(r.GetInt64(0)));
+                if (r.GetInt64(1) > 0) profileDays.Add((FirewallProfiles.Domain, day));
+                if (r.GetInt64(2) > 0) profileDays.Add((FirewallProfiles.Private, day));
+                if (r.GetInt64(3) > 0) profileDays.Add((FirewallProfiles.Public, day));
+                if (r.GetInt64(4) > 0) lost[day] = r.GetInt64(4);
+            }
+        }
+        return new ObservationCoverage
+        {
+            Runs = runs.ToImmutable(), ProfileDays = profileDays, LostByDay = lost, BlockedTrafficObserved = blockedTrafficObserved, NowUtc = nowUtc,
+        };
+    }
+
+    public List<RuleChangeRow> RuleChanges(DateTime sinceUtc, int limit)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT detected_ms, window_start_ms, kind, rule_id, display_name, description, changed_fields, resp_app, resp_user, resp_event, resp_time_ms
+            FROM rule_change WHERE detected_ms >= $since ORDER BY detected_ms DESC, id DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
+        cmd.Parameters.AddWithValue("$limit", limit);
+        var rows = new List<RuleChangeRow>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            rows.Add(new RuleChangeRow(HistoryStore.FromMs(r.GetInt64(0)), HistoryStore.FromMs(r.GetInt64(1)), ((RuleChangeKind)r.GetInt32(2)).ToString(),
+                r.GetString(3), r.GetString(4), r.GetString(5), JsonSerializer.Deserialize<string[]>(r.GetString(6)) ?? [],
+                S(r, 7), S(r, 8), r.IsDBNull(9) ? null : r.GetInt32(9), r.IsDBNull(10) ? null : HistoryStore.FromMs(r.GetInt64(10))));
+        return rows;
+    }
+
+    public List<BlockedRow> Blocked(DateTime sinceUtc, int limit, string? filter)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT time_ms, source, direction, protocol, local_addr, local_port, remote_addr, remote_port, app_path, filter_name, filter_origin, layer,
+                   basis, rule_ids, evaluated_rule_ids, explanation, profile
+            FROM blocked_event WHERE time_ms >= $since
+              AND ($filter IS NULL OR instr(lower(COALESCE(app_path,'') || ' ' || COALESCE(remote_addr,'') || ' ' || COALESCE(filter_name,'') || ' ' || COALESCE(filter_origin,'')), lower($filter)) > 0)
+            ORDER BY time_ms DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
+        cmd.Parameters.AddWithValue("$limit", limit);
+        cmd.Parameters.AddWithValue("$filter", (object?)filter ?? DBNull.Value);
+        var rows = new List<BlockedRow>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            rows.Add(new BlockedRow(HistoryStore.FromMs(r.GetInt64(0)), ((BlockSource)r.GetInt32(1)).ToString(),
+                r.IsDBNull(2) ? null : ((RuleDirection)r.GetInt32(2)).ToString(), r.IsDBNull(3) ? null : r.GetInt32(3),
+                Ep(S(r, 4), r.IsDBNull(5) ? null : r.GetInt32(5)), Ep(S(r, 6), r.IsDBNull(7) ? null : r.GetInt32(7)), S(r, 8), S(r, 9), S(r, 10), S(r, 11),
+                ((BlockBasis)r.GetInt32(12)).ToString(), JsonSerializer.Deserialize<string[]>(r.GetString(13)) ?? [],
+                JsonSerializer.Deserialize<string[]>(r.GetString(14)) ?? [], r.GetString(15), r.IsDBNull(16) ? null : ((FirewallProfiles)r.GetInt32(16)).ToString()));
+        }
+        return rows;
+    }
+
+    /// <summary>From a rule to the connections evaluated against it (detail history, 30 days by default).</summary>
+    public List<RuleTrafficRow> RuleTraffic(string ruleId, DateTime sinceUtc, int limit)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT f.id, f.first_seen_ms, p.path, f.service, f.protocol, f.direction, f.local_addr, f.local_port, f.remote_addr, f.remote_port,
+                   f.hostname, fr.credit, f.profile, f.bytes_sent, f.bytes_recv
+            FROM flow_rule fr JOIN flow f ON f.id = fr.flow_id JOIN process p ON p.id = f.process_id
+            WHERE fr.rule_id = $rule AND f.last_seen_ms >= $since
+            ORDER BY f.first_seen_ms DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$rule", ruleId);
+        cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
+        cmd.Parameters.AddWithValue("$limit", limit);
+        var rows = new List<RuleTrafficRow>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            rows.Add(new RuleTrafficRow(r.GetInt64(0), HistoryStore.FromMs(r.GetInt64(1)), S(r, 2), S(r, 3),
+                ((TransportProtocol)r.GetInt32(4)).ToString(), ((FlowDirection)r.GetInt32(5)).ToString(),
+                Ep(r.GetString(6), r.GetInt32(7))!, Ep(r.GetString(8), r.GetInt32(9))!, S(r, 10), ((RuleCredit)r.GetInt32(11)).ToString(),
+                r.IsDBNull(12) ? null : ((FirewallProfiles)r.GetInt32(12)).ToString(), r.GetInt64(13), r.GetInt64(14)));
+        return rows;
+    }
+
+    private static string? S(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
+
+    private static string? Ep(string? address, int? port) =>
+        address is null ? null : port is null ? address : address.Contains(':', StringComparison.Ordinal) ? $"[{address}]:{port}" : $"{address}:{port}";
+}

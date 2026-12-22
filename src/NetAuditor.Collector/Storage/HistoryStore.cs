@@ -16,7 +16,14 @@ public sealed record FlowRow(
     string AppPath,
     string Service,
     string? Hostname,
-    HostnameSource HostnameSource);
+    HostnameSource HostnameSource)
+{
+    /// <summary>Set only on the flush in which the flow was first evaluated against the rules.</summary>
+    public FlowEvaluation? Evaluation { get; init; }
+}
+
+/// <summary>The rule evaluation of one flow, stored once: profile, outcome and the rules credited.</summary>
+public sealed record FlowEvaluation(NetAuditor.Core.Firewall.FirewallProfiles Profile, NetAuditor.Core.Usage.FlowMatch Match);
 
 public sealed record HealthRow(string Source, string State, DateTime? LastEventUtc, long Events, long EventsLost, long Errors, string? Detail);
 
@@ -24,9 +31,9 @@ public sealed record HealthRow(string Source, string State, DateTime? LastEventU
 /// SQLite history database. Single writer: only the collector loop calls the write methods.
 /// Times are stored as Unix milliseconds (UTC).
 /// </summary>
-public sealed class HistoryStore : IDisposable
+public sealed partial class HistoryStore : IDisposable
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private readonly SqliteConnection _db;
 
     public string Path { get; }
@@ -183,7 +190,8 @@ public sealed class HistoryStore : IDisposable
         {
             ["process"] = ["sha256", "path_matches_running", "path_unverified"],
             ["file_identity"] = ["sha256", "checked_ms"],
-            ["flow"] = ["process_id"],
+            ["flow"] = ["process_id", "profile", "rule_outcome"],
+            ["rule_version"] = ["fields"],
         };
         foreach (var (table, columns) in required)
         {
@@ -243,6 +251,15 @@ public sealed class HistoryStore : IDisposable
                 CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 """, tx);
         }
+        if (current < 2)
+        {
+            try { MigrateToV2(tx); }
+            catch (SqliteException ex)
+            {
+                throw new InvalidOperationException(
+                    $"The history database {Path} was written by an incompatible development build and cannot be upgraded ({ex.Message}). Move it aside to start a new history.", ex);
+            }
+        }
         Exec(_db, $"INSERT INTO schema_version(version) VALUES ({SchemaVersion});", tx);
         tx.Commit();
     }
@@ -265,6 +282,9 @@ public sealed class HistoryStore : IDisposable
         cmd.Parameters.AddWithValue("$id", runId);
         cmd.ExecuteNonQuery();
     }
+
+    /// <summary>The last heartbeat of any earlier run: rule changes since then are attributed to that window.</summary>
+    public DateTime? LastHeartbeat() => Scalar<long?>("SELECT MAX(heartbeat_ms) FROM collector_run") is { } ms ? FromMs(ms) : null;
 
     /// <summary>First flow ID for this run, so IDs stay unique across restarts.</summary>
     public long NextFlowId() => (Scalar<long?>("SELECT MAX(id) FROM flow") ?? 0) + 1;
@@ -380,6 +400,7 @@ public sealed class HistoryStore : IDisposable
             }
         }
 
+        WriteEvaluations(flows, tx);
         var byId = flows.ToDictionary(f => f.Flow.FlowId);
         using (var cmd = Cmd("""
             INSERT INTO flow_hourly(hour_ms, app_path, service, protocol, direction, remote_addr, remote_port, hostname, flows, bytes_sent, bytes_recv)
@@ -438,7 +459,12 @@ public sealed class HistoryStore : IDisposable
     {
         long detailCutoff = Ms(nowUtc - detailRetention), summaryCutoff = Ms(nowUtc - summaryRetention);
         using var tx = _db.BeginTransaction();
+        Exec(_db, $"DELETE FROM flow_rule WHERE flow_id IN (SELECT id FROM flow WHERE last_seen_ms < {detailCutoff});", tx);
         int flows = Exec(_db, $"DELETE FROM flow WHERE last_seen_ms < {detailCutoff};", tx);
+        Exec(_db, $"DELETE FROM blocked_event WHERE time_ms < {detailCutoff};", tx);
+        Exec(_db, $"DELETE FROM rule_change WHERE detected_ms < {summaryCutoff};", tx);
+        // Usage summaries are kept as long as the rule exists: only versions that ended before the summary cutoff go.
+        Exec(_db, $"DELETE FROM rule_usage_daily WHERE (rule_id, rule_hash) IN (SELECT rule_id, hash FROM rule_version GROUP BY rule_id, hash HAVING SUM(valid_to_ms IS NULL) = 0 AND MAX(valid_to_ms) < {summaryCutoff});", tx);
         int dns = Exec(_db, $"DELETE FROM dns_answer WHERE time_ms < {detailCutoff};", tx);
         int hourly = Exec(_db, $"DELETE FROM flow_hourly WHERE hour_ms < {summaryCutoff};", tx);
         int processes = Exec(_db, $"DELETE FROM process WHERE exit_ms IS NOT NULL AND exit_ms < {detailCutoff} AND id NOT IN (SELECT process_id FROM flow);", tx);

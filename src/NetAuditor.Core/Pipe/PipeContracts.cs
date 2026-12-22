@@ -14,9 +14,14 @@ public static class PipeVerbs
     public const string Top = "top";
     public const string Processes = "processes";
     public const string Coverage = "coverage";
+    public const string RuleUsage = "rule-usage";
+    public const string RuleChanges = "rule-changes";
+    public const string RuleTraffic = "rule-traffic";
+    public const string Blocked = "blocked";
+    public const string Exposure = "exposure";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
-        { Status, Connections, Top, Processes, Coverage };
+        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, Blocked, Exposure };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -96,3 +101,94 @@ public static class PipeJson
         WriteIndented = false,
     };
 }
+
+/// <summary>Usage of one rule (its current version) over its observation period, with the classification.</summary>
+public sealed record RuleUsageRow(
+    string RuleId,
+    string DisplayName,
+    string Direction,
+    string Action,
+    bool Enabled,
+    string Origin,
+    string Class,
+    string Period,
+    string ScopeUse,
+    IReadOnlyList<string> Reasons,
+    bool DisableSuggested,
+    string? Advice,
+    string? RareEventWarning,
+    DateTime VersionSinceUtc,
+    DateTime? FirstUseUtc,
+    DateTime? LastUseUtc,
+    long SoleFlows,
+    long SharedFlows,
+    long PossibleFlows,
+    long Bytes,
+    int ActiveDays,
+    IReadOnlyList<string> Applications,
+    IReadOnlyList<string> RemoteAddresses,
+    IReadOnlyList<int> Ports,
+    IReadOnlyList<string> CoMatched,
+    bool DetailTruncated);
+
+/// <summary>A rule change found by comparing snapshots. The responsible process is shown only when Windows logged it.</summary>
+public sealed record RuleChangeRow(
+    DateTime DetectedUtc,
+    DateTime WindowStartUtc,
+    string Kind,
+    string RuleId,
+    string DisplayName,
+    string Description,
+    IReadOnlyList<string> ChangedFields,
+    string? ResponsibleApplication,
+    string? ResponsibleUser,
+    int? ResponsibleEventId,
+    DateTime? ResponsibleTimeUtc);
+
+/// <summary>A connection evaluated against a rule (rule-traffic: from a rule to the traffic that matched it).</summary>
+public sealed record RuleTrafficRow(
+    long FlowId,
+    DateTime FirstSeenUtc,
+    string? ProcessPath,
+    string? Service,
+    string Protocol,
+    string Direction,
+    string LocalEndpoint,
+    string RemoteEndpoint,
+    string? Hostname,
+    string Credit,
+    string? Profile,
+    long BytesSent,
+    long BytesReceived);
+
+public sealed record BlockedRow(
+    DateTime TimeUtc,
+    string Source,
+    string? Direction,
+    int? Protocol,
+    string? LocalEndpoint,
+    string? RemoteEndpoint,
+    string? AppPath,
+    string? FilterName,
+    string? FilterOrigin,
+    string? Layer,
+    string Basis,
+    IReadOnlyList<string> RuleIds,
+    IReadOnlyList<string> EvaluatedRuleIds,
+    string Explanation,
+    string? Profile);
+
+public sealed record ExposureItem(
+    string Protocol,
+    int Port,
+    string LocalAddress,
+    int Pid,
+    string? Program,
+    string? Service,
+    string Profile,
+    string Decision,
+    string Basis,
+    IReadOnlyList<string> RuleIds,
+    IReadOnlyList<string> Reasons);
+
+public sealed record ExposureInfo(DateTime? RulesReadUtc, DateTime? ListenersReadUtc, string ActiveProfiles, IReadOnlyList<ExposureItem> Rows);

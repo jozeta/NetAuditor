@@ -22,6 +22,11 @@ try
         case "top": await Query(PipeVerbs.Top, Pick("since", "limit", "by")); break;
         case "processes": await Query(PipeVerbs.Processes, Pick("limit")); break;
         case "coverage": await Query(PipeVerbs.Coverage, []); break;
+        case "usage": await Query(PipeVerbs.RuleUsage, Pick("rule", "class")); break;
+        case "changes": await Query(PipeVerbs.RuleChanges, Pick("since", "limit")); break;
+        case "rule-traffic": await Query(PipeVerbs.RuleTraffic, Pick("rule", "since", "limit")); break;
+        case "blocked": await Query(PipeVerbs.Blocked, Pick("since", "limit", "filter")); break;
+        case "exposure": await Query(PipeVerbs.Exposure, []); break;
         case "sockets": Sockets(options.ContainsKey("compare-netstat")); break;
         case "audit": return FirewallCommands.Audit(options);
         case "rules": return FirewallCommands.Rules(options);
@@ -91,6 +96,68 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
             Console.WriteLine("\nKnown blind spots:");
             foreach (var b in cov.KnownBlindSpots) Console.WriteLine($"  - {b}");
             break;
+        case PipeVerbs.RuleUsage:
+            var usage = data.Deserialize<List<RuleUsageRow>>(PipeJson.Options)!;
+            if (options.ContainsKey("rule"))
+            {
+                foreach (var u in usage)
+                {
+                    Console.WriteLine($"{Table.Clean(u.DisplayName)} ({Table.Clean(u.RuleId)})  {u.Direction} {u.Action}{(u.Enabled ? "" : " (disabled)")}  origin {u.Origin}");
+                    Console.WriteLine($"  Class: {u.Class}{(u.DisableSuggested ? "  -> disabling suggested" : "")}");
+                    Console.WriteLine($"  {Table.Clean(u.Period)}");
+                    Console.WriteLine($"  Scope: {Table.Clean(u.ScopeUse)}");
+                    foreach (var r in u.Reasons) Console.WriteLine($"  - {Table.Clean(r)}");
+                    if (u.RareEventWarning is { } w) Console.WriteLine($"  ! {Table.Clean(w)}");
+                    if (u.Advice is { } a) Console.WriteLine($"  Advice: {Table.Clean(a)}");
+                    Console.WriteLine($"  Connections: {u.SoleFlows:N0} alone, {u.SharedFlows:N0} shared, {u.PossibleFlows:N0} possible; {Bytes(u.Bytes)}; {u.ActiveDays} active days; " +
+                                      $"first {(u.FirstUseUtc is { } f ? Local(f) : "-")}, last {(u.LastUseUtc is { } l ? Local(l) : "-")}");
+                    if (u.Applications.Count > 0) Console.WriteLine($"  Programs: {Table.Clean(string.Join(", ", u.Applications))}");
+                    if (u.RemoteAddresses.Count > 0) Console.WriteLine($"  Remote addresses: {Table.Clean(string.Join(", ", u.RemoteAddresses.Take(20)))}{(u.DetailTruncated ? " (list capped)" : "")}");
+                }
+                break;
+            }
+            Table.Print(usage.OrderBy(u => u.Class).ThenBy(u => u.DisplayName, StringComparer.CurrentCulture).Select(u => new[]
+            {
+                u.Class + (u.DisableSuggested ? " *" : ""), u.DisplayName, u.Direction == "Inbound" ? "in" : "out", u.Action, u.Enabled ? "yes" : "no",
+                (u.SoleFlows + u.SharedFlows).ToString("N0", CultureInfo.CurrentCulture), u.LastUseUtc is { } last ? Local(last, "yyyy-MM-dd") : "-",
+                u.Reasons.Count > 0 ? u.Reasons[0] : "",
+            }), "CLASS", "RULE", "DIR", "ACTION", "ON", "CONNS", "LAST USE", "WHY");
+            Console.WriteLine("* = no matching traffic for at least 30 days of observation: disabling can be considered (disable first, remove later).");
+            Console.WriteLine("Connections are evaluated against the rules (Evaluated). Details: usage --rule <id>.");
+            foreach (var g in usage.GroupBy(u => u.Class)) Console.WriteLine($"  {g.Key}: {g.Count()}");
+            break;
+        case PipeVerbs.RuleChanges:
+            Table.Print(data.Deserialize<List<RuleChangeRow>>(PipeJson.Options)!.Select(c => new[]
+            {
+                Local(c.DetectedUtc), c.Kind, c.DisplayName, c.Kind == "Modified" ? c.Description : "",
+                c.ResponsibleApplication is null ? "not logged" : $"{c.ResponsibleApplication} ({c.ResponsibleUser}, event {c.ResponsibleEventId})",
+            }), "DETECTED", "CHANGE", "RULE", "WHAT", "MADE BY (Windows Firewall log)");
+            break;
+        case PipeVerbs.RuleTraffic:
+            Table.Print(data.Deserialize<List<RuleTrafficRow>>(PipeJson.Options)!.Select(t => new[]
+            {
+                Local(t.FirstSeenUtc), Path.GetFileName(t.ProcessPath ?? "?"), t.Service ?? "", $"{t.Protocol} {Arrow(t.Direction)}",
+                t.RemoteEndpoint, t.Hostname ?? "", t.Credit, t.Profile ?? "?", Bytes(t.BytesSent + t.BytesReceived),
+            }), "FIRST SEEN", "PROCESS", "SERVICE", "PROTO", "REMOTE", "HOSTNAME", "CREDIT", "PROFILE", "BYTES");
+            Console.WriteLine("Credit: Sole = the only matching rule; Shared = one of several matching rules (Windows uses one, unnamed); Possible = could not be decided.");
+            break;
+        case PipeVerbs.Blocked:
+            Table.Print(data.Deserialize<List<BlockedRow>>(PipeJson.Options)!.Select(b => new[]
+            {
+                Local(b.TimeUtc, "MM-dd HH:mm:ss"), b.Direction is null ? "?" : Arrow(b.Direction), b.Protocol?.ToString(CultureInfo.InvariantCulture) ?? "?",
+                b.RemoteEndpoint ?? "", b.LocalEndpoint ?? "", Path.GetFileName(b.AppPath ?? ""), b.Basis, b.Explanation,
+            }), "TIME", "DIR", "PROTO", "REMOTE", "LOCAL", "PROGRAM", "BASIS", "WHY");
+            break;
+        case PipeVerbs.Exposure:
+            var ex = data.Deserialize<ExposureInfo>(PipeJson.Options)!;
+            Console.WriteLine($"Active profiles: {ex.ActiveProfiles}. Rules read {(ex.RulesReadUtc is { } rr ? Local(rr) : "-")}, sockets read {(ex.ListenersReadUtc is { } lr ? Local(lr) : "-")}.");
+            Table.Print(ex.Rows.Where(r => r.Decision != "Block").Select(r => new[]
+            {
+                $"{r.Protocol} {r.Port}", r.LocalAddress, Path.GetFileName(r.Program ?? "?") + $" ({r.Pid})", r.Service ?? "?", r.Profile, r.Decision, r.Basis,
+                string.Join(", ", r.RuleIds.Take(3)),
+            }), "LISTENER", "ADDRESS", "PROGRAM", "SERVICE", "PROFILE", "DECISION", "BASIS", "RULES");
+            Console.WriteLine($"{ex.Rows.Count(r => r.Decision == "Block")} listener/profile combinations are blocked and not shown.");
+            break;
     }
 }
 
@@ -152,6 +219,12 @@ static void Usage() => Console.WriteLine($"""
       audit [--no-files] [--no-sockets]       read-only firewall assessment (elevate for ports and addresses)
       rules [--origin Local|GroupPolicy|Mdm|…] [--direction in|out] [--enabled]
                                               effective rules (ActiveStore) with their origin
+      usage [--class Used|Covered|NoMatchingTraffic|NotMeasurable] [--rule id]
+                                              rule usage with observation period (collector)
+      changes [--since 30d] [--limit 200]     rule changes and who made them, where Windows logged it
+      rule-traffic --rule id [--since 30d]    connections evaluated against one rule
+      blocked [--since 24h] [--filter text]   blocked traffic (WFP drop events; audit events if enabled)
+      exposure                                listening ports against the inbound rules, per active profile
 
       --json                                  raw JSON output
     """);

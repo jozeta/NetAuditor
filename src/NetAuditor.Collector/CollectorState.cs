@@ -14,6 +14,16 @@ public sealed class CollectorState
 
     public void Publish(Snapshot snapshot) => _current = snapshot;
 
+    private volatile FirewallState? _firewall;
+
+    /// <summary>The rules, listeners and blocked-traffic status as last published by the collector loop.</summary>
+    public FirewallState? Firewall => _firewall;
+
+    public void PublishFirewall(FirewallView? view, IReadOnlyList<NetAuditor.Core.Assessment.ListeningEndpoint>? listeners, DateTime? listenersReadUtc, bool blockedTrafficObserved) =>
+        _firewall = new FirewallState(view, listeners, listenersReadUtc, blockedTrafficObserved);
+
+    public sealed record FirewallState(FirewallView? View, IReadOnlyList<NetAuditor.Core.Assessment.ListeningEndpoint>? Listeners, DateTime? ListenersReadUtc, bool BlockedTrafficObserved);
+
     public sealed record Snapshot(
         DateTime StartedUtc,
         int ActiveFlows,

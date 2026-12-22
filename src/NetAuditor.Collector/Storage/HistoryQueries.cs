@@ -9,7 +9,7 @@ namespace NetAuditor.Collector.Storage;
 /// Read-only queries for the pipe. Opens its own read-only connection per call, so it never
 /// competes with the writer (WAL mode allows concurrent readers). Every value is bound as a parameter.
 /// </summary>
-public sealed class HistoryQueries(string databasePath)
+public sealed partial class HistoryQueries(string databasePath)
 {
     private SqliteConnection Open()
     {

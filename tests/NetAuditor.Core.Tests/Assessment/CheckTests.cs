@@ -348,4 +348,24 @@ public class CheckTests
         var tcp = Rule("tcp-any", protocol: "TCP") with { Owner = owner };
         Assert.Equal(Confidence.Unknown, Assert.Single(Run(new RemoteAdminExposureCheck(), Snapshot([tcp]))).Confidence);
     }
+
+    [Fact]
+    public void Unused_rule_finding_needs_usage_history_and_thirty_days()
+    {
+        var rule = Rule("old", ports: "8080");
+        var snap = Snapshot([rule]);
+        Assert.Empty(new RuleUsageCheck().Run(new AssessmentContext(snap, Env)));
+
+        NetAuditor.Core.Usage.UsageClassification U(bool disable, NetAuditor.Core.Usage.UsageClass c) =>
+            new("old", c, "Observed for 40 days", "allows any remote address", ["r"], disable, "Disable it first", null, null);
+        var unused = new RuleUsageCheck().Run(new AssessmentContext(snap, Env, usage: new Dictionary<string, NetAuditor.Core.Usage.UsageClassification>
+            { ["old"] = U(true, NetAuditor.Core.Usage.UsageClass.NoMatchingTraffic) })).Single();
+        Assert.Equal(("RUL-11", FindingGroups.Unused), (unused.CheckId, unused.Groups));
+        Assert.Contains("Observed for 40 days", unused.Evidence);
+
+        Assert.Empty(new RuleUsageCheck().Run(new AssessmentContext(snap, Env, usage: new Dictionary<string, NetAuditor.Core.Usage.UsageClassification>
+            { ["old"] = U(false, NetAuditor.Core.Usage.UsageClass.NoMatchingTraffic) })));
+        Assert.Equal("RUL-12", new RuleUsageCheck().Run(new AssessmentContext(snap, Env, usage: new Dictionary<string, NetAuditor.Core.Usage.UsageClassification>
+            { ["old"] = U(false, NetAuditor.Core.Usage.UsageClass.Covered) })).Single().CheckId);
+    }
 }

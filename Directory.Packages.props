@@ -8,6 +8,8 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.1" />
     <!-- Read-only CIM (WMI) reads of the effective firewall policy. -->
     <PackageVersion Include="System.Management" Version="11.0.1" />
+    <!-- Read-only Event Log queries: Firewall operational log (rule changes), Security 5157/5152. -->
+    <PackageVersion Include="System.Diagnostics.EventLog" Version="11.0.1" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
 </Project>

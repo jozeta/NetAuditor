@@ -36,7 +36,7 @@ public static class Assessor
     [
         new ProfilesReadableCheck(), new FirewallOffCheck(), new DefaultInboundAllowCheck(), new LoggingCheck(), new PrivateNetworkCheck(), new DefaultOutboundAllowCheck(),
         new LocalRulesIgnoredCheck(), new NotificationsCheck(), new FirewallServiceCheck(), new ThirdPartyFirewallCheck(), new ManagementConflictCheck(),
-        new BroadInboundAllowCheck(), new RemoteAdminExposureCheck(), new ProgramPathChecks(), new ScriptHostCheck(), new EdgeTraversalCheck(), new RuleRelationChecks(),
+        new BroadInboundAllowCheck(), new RemoteAdminExposureCheck(), new ProgramPathChecks(), new ScriptHostCheck(), new EdgeTraversalCheck(), new RuleRelationChecks(), new RuleUsageCheck(),
     ];
 
     public static AssessmentResult Assess(AssessmentContext context, IEnumerable<ICheck>? checks = null)

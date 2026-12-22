@@ -3,7 +3,11 @@ using System.Net;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using NetAuditor.Collector.Storage;
+using System.Collections.Immutable;
+using NetAuditor.Core.Assessment;
 using NetAuditor.Core.Dns;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Usage;
 using NetAuditor.Core.Flows;
 using NetAuditor.Core.Model;
 using NetAuditor.Core.Network;
@@ -45,6 +49,21 @@ public sealed class CollectorWorker(
     private volatile IReadOnlyDictionary<int, IReadOnlyList<string>> _services = new Dictionary<int, IReadOnlyList<string>>();
     private Dictionary<(int Pid, TransportProtocol, int LocalPort), string> _ownerModules = new();
 
+    // ---- Phase 3: rule usage, changes, blocked traffic ----
+    private FirewallMonitor? _monitor;
+    private readonly Dictionary<long, (FlowMatch Match, ImmutableDictionary<string, string> Hashes, DateTime Seen)> _flowMatches = [];
+    private readonly RuleUsageAccumulator _usage = new();
+    private readonly List<RuleUsageDay> _pendingUsage = [];
+    private readonly List<BlockedRecord> _pendingBlocked = [];
+    private Dictionary<string, StoredRuleVersion>? _ruleVersions;
+    private long _lastCheckedView = -1;
+    private DateTime _changeWindowStart;
+    private readonly List<FirewallLogEvent> _recentRuleEvents = [];
+    private long _notEvaluated, _disagreements, _lostAtLastObservation;
+    private DateTime _lastObservation;
+    private volatile IReadOnlyList<ListeningEndpoint>? _listeners;
+    private DateTime? _listenersReadUtc;
+
     private long _queueDrops, _storeErrors, _socketErrors, _socketReads, _identityErrors, _unattributed;
     private string? _lastStoreError, _lastSocketError;
     private DateTime? _lastSocketReadUtc;
@@ -54,7 +73,11 @@ public sealed class CollectorWorker(
         var started = DateTime.UtcNow;
         using var store = HistoryStore.Open(_o.DatabasePath, _o.SecureDataDirectory);
         if (_o.DataDirectoryWarning is { } warning) log.LogCritical("{Warning}", warning);
+        _changeWindowStart = store.LastHeartbeat() ?? started;
         long runId = store.StartRun(started);
+        _lastObservation = started;
+        _monitor = new FirewallMonitor(log);
+        var monitorTask = _monitor.RunAsync(stoppingToken);
         log.LogInformation("Collector started. Database {Path}, SQLite {Version}.", store.Path, store.SqliteVersion());
 
         var aggregator = new FlowAggregator(new FlowAggregatorOptions { UdpIdleTimeout = TimeSpan.FromSeconds(_o.UdpIdleTimeoutSeconds) }, store.NextFlowId());
@@ -118,6 +141,7 @@ public sealed class CollectorWorker(
                     etw.RefreshCounters();
                     PublishHealth(store, etw, aggregator, started, now);
                     store.Heartbeat(runId, now);
+                    RecordObservation(store, etw, now);
                     nextReconcile = now + reconcileEvery;
                 }
 
@@ -139,6 +163,7 @@ public sealed class CollectorWorker(
             log.LogInformation("Collector stopped.");
         }
         await identityTask.ContinueWith(_ => { }, TaskScheduler.Default);
+        await monitorTask.ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
     private void Enqueue(Channel<object> queue, object item)
@@ -272,6 +297,13 @@ public sealed class CollectorWorker(
             aggregator.ObserveSocket(key, endpoints, now, listening.Contains((s.Pid, s.LocalPort)));
         }
         _ownerModules = owners;
+        try
+        {
+            _listeners = ListenerReader.FromSockets(sockets, _services);
+            _listenersReadUtc = now;
+            state.PublishFirewall(_monitor?.Current, _listeners, _listenersReadUtc, _monitor?.BlockedTrafficObserved ?? false);
+        }
+        catch (System.ComponentModel.Win32Exception ex) { log.LogWarning(ex, "Listener attribution failed."); }
     }
 
     // ---- persistence ------------------------------------------------------------------------
@@ -279,6 +311,9 @@ public sealed class CollectorWorker(
     private void Flush(HistoryStore store, FlowAggregator aggregator, DateTime now)
     {
         var result = aggregator.Flush(now);
+        var view = _monitor?.Current;
+        try { ProcessRuleChanges(store, view, now); }
+        catch (Microsoft.Data.Sqlite.SqliteException ex) { _storeErrors++; _lastStoreError = ex.Message; log.LogError(ex, "Writing rule changes failed."); }
         try
         {
             var rows = new List<FlowRow>(result.Changed.Count);
@@ -298,10 +333,22 @@ public sealed class CollectorWorker(
                     ? (record.PathFromEventOnly ? UnverifiedPrefix + image : image)
                     : (flow.Process.IsUnknown ? $"unknown (pid {flow.Process.Pid})" : "");
                 rows.Add(new FlowRow(flow, processRowId, appLabel,
-                    service.Display, host.Candidates.Count > 0 ? host.Display : null, host.Source));
+                    service.Display, host.Candidates.Count > 0 ? host.Display : null, host.Source)
+                {
+                    Evaluation = Evaluate(flow, record, service, appLabel, view, now),
+                });
             }
+            CreditBytes(result.HourlyDeltas);
+            foreach (var flow in result.Changed.Where(f => f.Closed)) _flowMatches.Remove(flow.FlowId);
+            foreach (var stale in _flowMatches.Where(kv => now - kv.Value.Seen > TimeSpan.FromHours(6)).Select(kv => kv.Key).ToList()) _flowMatches.Remove(stale);
+            DrainBlocked(view);
             store.WriteBatch(rows, result.HourlyDeltas, _pendingDns);
             _pendingDns.Clear();
+            _pendingUsage.AddRange(_usage.Drain());
+            store.WriteUsage(_pendingUsage);
+            _pendingUsage.Clear();
+            store.WriteBlocked(_pendingBlocked);
+            _pendingBlocked.Clear();
             // Dequeue only after a successful write: a failed write is retried at the next flush.
             while (_identities.TryPeek(out var item))
             {
@@ -381,6 +428,7 @@ public sealed class CollectorWorker(
     private void PublishHealth(HistoryStore store, NetworkEtwSource etw, FlowAggregator aggregator, DateTime started, DateTime now)
     {
         var h = etw.Health;
+        var view = _monitor?.Current;
         var rows = new List<HealthRow>
         {
             new("ETW Kernel-Network", h.State, h.LastEventUtc, h.NetworkEvents, h.EventsLost, h.DecodeErrors, h.Detail),
@@ -397,11 +445,128 @@ public sealed class CollectorWorker(
             new("File identity", Interlocked.Read(ref _identityErrors) + Interlocked.Read(ref _identityDrops) == 0 ? "OK" : "Degraded", null,
                 _identityRequested.Count, Interlocked.Read(ref _identityDrops), Interlocked.Read(ref _identityErrors),
                 "Revocation is not checked online (no network access). Files on network paths or behind links are not opened."),
+            new("Rule evaluation", view is null ? "Waiting" : "OK", view?.ReadUtc, _flowMatches.Count, 0, Interlocked.Read(ref _notEvaluated),
+                (view is null ? "Firewall rules not read yet. " : "")
+                + $"Errors = connections not evaluated (unknown direction or network profile). {Interlocked.Read(ref _disagreements)} observed connections that the evaluation says would be blocked."),
             new("History store", _storeErrors == 0 && _o.DataDirectoryWarning is null ? "OK" : "Degraded", now, 0, 0, _storeErrors,
                 _lastStoreError ?? _o.DataDirectoryWarning),
         };
+        if (_monitor is not null) rows.AddRange(_monitor.Health);
         try { store.WriteHealth(rows, now); }
         catch (Microsoft.Data.Sqlite.SqliteException ex) { log.LogError(ex, "Writing source health failed."); }
         state.Publish(new CollectorState.Snapshot(started, aggregator.ActiveCount, _registry.Count, rows, store.SqliteVersion()));
+    }
+
+    // ---- Phase 3: rule usage ----------------------------------------------------------------
+
+    /// <summary>Evaluates a flow once, the first time it is written, against the rules current at that moment.</summary>
+    private FlowEvaluation? Evaluate(FlowSnapshot flow, ProcessRecord? record, ServiceAttribution service, string appLabel, FirewallView? view, DateTime now)
+    {
+        if (_flowMatches.TryGetValue(flow.FlowId, out var known))
+        {
+            _flowMatches[flow.FlowId] = known with { Seen = now };
+            return null;
+        }
+        if (view is null) return null; // evaluated at a later flush, once the rules are read
+        var resolution = view.Network.Resolve(flow.Endpoints.LocalAddress);
+        FlowMatch match;
+        if (flow.Direction == FlowDirection.Unknown)
+            match = new FlowMatch(MatchOutcome.NotEvaluated, [], "The direction of this connection is not known, so it was not evaluated.", null);
+        else
+        {
+            var observed = new ObservedFlow
+            {
+                StartUtc = flow.FirstSeenUtc,
+                Direction = flow.Direction == FlowDirection.Inbound ? RuleDirection.Inbound : RuleDirection.Outbound,
+                Profile = resolution.Profile,
+                Protocol = (int)flow.Endpoints.Protocol,
+                LocalAddress = flow.Endpoints.LocalAddress, LocalPort = flow.Endpoints.LocalPort,
+                RemoteAddress = flow.Endpoints.RemoteAddress, RemotePort = flow.Endpoints.RemotePort,
+                ProgramPath = record?.ImagePath,
+                // Exact service name; "" = not a service; null = ambiguous (the evaluator answers Unknown).
+                ServiceName = service.Kind switch { ServiceAttributionKind.Exact => service.Services[0], ServiceAttributionKind.None => "", _ => null },
+                PackageSid = record?.PackageFamilyName is { } pfn ? NetAuditor.Platform.Firewall.NetworkContextReader.PackageSid(pfn) : null,
+                InterfaceType = resolution.InterfaceType, InterfaceAlias = resolution.InterfaceAlias,
+                AppLabel = appLabel,
+            };
+            match = FlowRuleMatcher.Match(view.Evaluator, observed);
+            _usage.Add(observed, match, id => view.HashByRule.GetValueOrDefault(id));
+        }
+        if (match.Outcome == MatchOutcome.NotEvaluated) Interlocked.Increment(ref _notEvaluated);
+        if (match.Outcome == MatchOutcome.Disagreement) Interlocked.Increment(ref _disagreements);
+        _flowMatches[flow.FlowId] = (match, view.HashByRule, now);
+        return new FlowEvaluation(resolution.Profile, match);
+    }
+
+    private void CreditBytes(IReadOnlyList<FlowHourlyDelta> deltas)
+    {
+        foreach (var d in deltas)
+            if (_flowMatches.TryGetValue(d.FlowId, out var m))
+                _usage.AddBytes(m.Match, d.HourStartUtc, d.BytesSent + d.BytesReceived, id => m.Hashes.GetValueOrDefault(id));
+    }
+
+    /// <summary>Attributes blocked events to rules and credits block-rule usage.</summary>
+    private void DrainBlocked(FirewallView? view)
+    {
+        var rules = view?.Snapshot.Rules ?? [];
+        var evaluator = view?.Evaluator ?? new RuleEvaluator([], [], FirewallMonitor.ServiceEnvironment);
+        for (int i = 0; i < 5000 && _monitor is not null && _monitor.TryDequeueBlocked(out var e); i++)
+        {
+            var profile = view?.Network.Resolve(e.LocalAddress).Profile ?? FirewallProfiles.None;
+            var attribution = BlockAttributor.Attribute(e, rules, evaluator, profile);
+            _pendingBlocked.Add(new BlockedRecord(e, attribution, profile));
+            if (view is null || attribution.RuleIds.IsEmpty || e.Direction is not { } direction) continue;
+            var credit = attribution.Basis == BlockBasis.ObservedRule || attribution.RuleIds.Length == 1 ? RuleCredit.Sole : RuleCredit.Shared;
+            var observed = new ObservedFlow
+            {
+                StartUtc = e.TimeUtc, Direction = direction, Profile = profile, Protocol = e.Protocol ?? 0,
+                LocalAddress = e.LocalAddress ?? System.Net.IPAddress.Any, LocalPort = e.LocalPort ?? 0,
+                RemoteAddress = e.RemoteAddress ?? System.Net.IPAddress.Any, RemotePort = e.RemotePort ?? 0,
+                ProgramPath = e.AppPath, AppLabel = e.AppPath ?? "unknown",
+            };
+            var match = new FlowMatch(MatchOutcome.AllowedByRule, [.. attribution.RuleIds.Select(id => new RuleCreditEntry(id, credit))], attribution.Explanation, null);
+            _usage.Add(observed, match, id => view.HashByRule.GetValueOrDefault(id));
+        }
+    }
+
+    /// <summary>
+    /// Compares the newest rule snapshot with the stored versions. Changes are journaled with the
+    /// Firewall-log entry that names who made them, if Windows logged one in the window.
+    /// </summary>
+    private void ProcessRuleChanges(HistoryStore store, FirewallView? view, DateTime now)
+    {
+        while (_monitor is not null && _monitor.TryDequeueRuleEvent(out var e)) _recentRuleEvents.Add(e);
+        if (view is null || view.Version == _lastCheckedView) return;
+        _ruleVersions ??= store.LoadCurrentRuleVersions();
+        bool baseline = _ruleVersions.Count == 0 && !store.HasRuleVersions();
+        var changes = RuleChangeDetector.Diff(_ruleVersions, view.Snapshot.Rules);
+        var windowStart = _changeWindowStart;
+        var records = changes.Select(c => new RuleChangeRecord(c, windowStart,
+            ChangeAttribution.Attribute(c, _recentRuleEvents, windowStart - TimeSpan.FromMinutes(1), view.ReadUtc + TimeSpan.FromMinutes(1)))).ToList();
+        store.ApplyRuleChanges(records, now, baseline);
+        foreach (var c in changes)
+        {
+            if (c.After is { } after) _ruleVersions[c.RuleId] = after;
+            else _ruleVersions.Remove(c.RuleId);
+        }
+        if (changes.Length > 0 && !baseline) log.LogInformation("{Count} firewall rule changes recorded.", changes.Length);
+        _lastCheckedView = view.Version;
+        _changeWindowStart = view.ReadUtc;
+        _recentRuleEvents.RemoveAll(e => e.TimeUtc < now - TimeSpan.FromHours(2));
+    }
+
+    /// <summary>Adds the time since the last call to today's observation: uptime, active profiles, lost events.</summary>
+    private void RecordObservation(HistoryStore store, NetworkEtwSource etw, DateTime now)
+    {
+        int seconds = (int)Math.Clamp((now - _lastObservation).TotalSeconds, 0, 3600);
+        long lost = etw.Health.EventsLost + Interlocked.Read(ref _queueDrops);
+        try
+        {
+            store.AddObservation(DateOnly.FromDateTime(now), seconds, _monitor?.Current?.Network.ActiveProfiles ?? FirewallProfiles.None,
+                Math.Max(0, lost - _lostAtLastObservation));
+            _lastObservation = now;
+            _lostAtLastObservation = lost;
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex) { _storeErrors++; _lastStoreError = ex.Message; log.LogError(ex, "Writing observation time failed."); }
     }
 }

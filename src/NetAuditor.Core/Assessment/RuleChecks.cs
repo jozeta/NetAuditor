@@ -350,3 +350,48 @@ public sealed class RuleRelationChecks : ICheck
         }
     }
 }
+
+/// <summary>
+/// RUL-11: rules that observed traffic never used, after at least 30 days of observation, and
+/// RUL-12: rules that only ever matched together with other rules. Needs collector history.
+/// </summary>
+public sealed class RuleUsageCheck : ICheck
+{
+    public string Id => "RUL-11";
+    public string Title => "Unused rules";
+
+    public IEnumerable<Finding> Run(AssessmentContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Usage is null) yield break;
+        foreach (var rule in context.EffectiveRules)
+        {
+            if (!context.Usage.TryGetValue(rule.Id, out var u)) continue;
+            if (u.DisableSuggested)
+            {
+                yield return new Finding
+                {
+                    CheckId = "RUL-11", Title = "Rule had no matching traffic", Severity = Severity.Low, Groups = FindingGroups.Unused,
+                    Evidence = [RuleText.Describe(rule), u.Period, u.ScopeUse, .. u.Reasons, .. (u.RareEventWarning is { } w ? new[] { w } : [])],
+                    RuleIds = [rule.Id],
+                    Impact = "An allow rule nobody uses is access nobody needs; it can be used by whatever matches it later.",
+                    RootCause = "Rules stay behind after software is removed or its needs change.",
+                    Remediation = RuleText.Fix(rule, u.Advice ?? "Disable it first; remove it later."),
+                    Frameworks = [Frameworks.Cm7_1, Frameworks.Csc45],
+                };
+            }
+            else if (u.Class == NetAuditor.Core.Usage.UsageClass.Covered)
+            {
+                yield return new Finding
+                {
+                    CheckId = "RUL-12", Title = "Rule only matched together with other rules", Severity = Severity.Informational, Groups = FindingGroups.Redundant,
+                    Evidence = [RuleText.Describe(rule), u.Period, u.ScopeUse, .. u.Reasons],
+                    RuleIds = [rule.Id, .. u.Usage?.CoMatched ?? []],
+                    Impact = "Another rule would have allowed the same traffic; this one may be redundant.",
+                    RootCause = "Several rules allow the same connections. Windows uses one of them but does not say which.",
+                    Remediation = RuleText.Fix(rule, "Keep the narrowest rule that covers the traffic and disable the others."),
+                };
+            }
+        }
+    }
+}

@@ -192,4 +192,20 @@ public class RuleEvaluatorTests
         var v = Evaluator([Rule("r", program: @"C:\Program Files\Other\..\App\.\app.exe")]).Evaluate(Inbound(80, program: @"C:\Program Files\App\app.exe"));
         Assert.Equal(Decision.Allow, v.Decision);
     }
+
+    [Fact]
+    public void Service_environment_leaves_per_user_paths_unknown()
+    {
+        Func<string, string?> serviceEnv = n => n.ToUpperInvariant() switch
+        {
+            "LOCALAPPDATA" => @"C:\Windows\system32\config\systemprofile\AppData\Local",
+            "SYSTEMROOT" => @"C:\Windows",
+            _ => null,
+        };
+        var rule = Rule("user-app", program: @"%LOCALAPPDATA%\App\app.exe", ports: "443");
+        var query = Inbound(443, program: @"C:\Users\a\AppData\Local\App\app.exe");
+        Assert.Equal(Decision.Block, new RuleEvaluator([rule], AllProfiles(), serviceEnv).Evaluate(query).Decision); // the trap
+        var safe = new RuleEvaluator([rule], AllProfiles(), ProgramPaths.WithoutPerUserVariables(serviceEnv)).Evaluate(query);
+        Assert.Equal(Decision.Unknown, safe.Decision);
+    }
 }

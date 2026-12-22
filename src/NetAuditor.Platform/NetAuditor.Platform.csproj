@@ -9,6 +9,7 @@
     <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
     <PackageReference Include="System.Management" />
+    <PackageReference Include="System.Diagnostics.EventLog" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="NetAuditor.Platform.Tests" />

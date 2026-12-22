@@ -52,8 +52,9 @@ public sealed class AssessmentContext
     private readonly Lazy<ImmutableArray<RuleRelation>> _relations;
 
     public AssessmentContext(FirewallSnapshot snapshot, Func<string, string?> environment, IFileFacts? files = null,
-        IReadOnlyList<ListeningEndpoint>? listeners = null)
+        IReadOnlyList<ListeningEndpoint>? listeners = null, IReadOnlyDictionary<string, NetAuditor.Core.Usage.UsageClassification>? usage = null)
     {
+        Usage = usage;
         Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
         Environment = environment ?? throw new ArgumentNullException(nameof(environment));
         Files = files;
@@ -68,6 +69,8 @@ public sealed class AssessmentContext
     /// <summary>Null when the socket tables were not read.</summary>
     public IReadOnlyList<ListeningEndpoint>? Listeners { get; }
     public ManagementState Management { get; }
+    /// <summary>Rule usage from the collector, by rule ID. Null when no usage history is available.</summary>
+    public IReadOnlyDictionary<string, NetAuditor.Core.Usage.UsageClassification>? Usage { get; }
     public ImmutableArray<RuleRelation> Relations => _relations.Value;
 
     /// <summary>Profiles of the networks currently connected; all three if unknown.</summary>

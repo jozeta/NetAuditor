@@ -35,7 +35,8 @@ internal static class FirewallCommands
         if (files is not null)
             Console.Error.WriteLine($"Checking {snapshot.Rules.Where(r => r.Program is not null).Select(r => r.Program!.ToUpperInvariant()).Distinct().Count()} program files (hash and signature); this can take a while. --no-files skips it.");
         var listeners = options.ContainsKey("no-sockets") ? null : ReadListeners();
-        var context = new AssessmentContext(snapshot, ExpandVariable, files, listeners);
+        var usage = options.ContainsKey("no-usage") ? null : ReadUsage(options.GetValueOrDefault("pipe", ProductInfo.PipeName));
+        var context = new AssessmentContext(snapshot, ExpandVariable, files, listeners, usage);
         var result = Assessor.Assess(context);
 
         if (json)
@@ -203,25 +204,29 @@ internal static class FirewallCommands
         return value.Equals($"%{name}%", StringComparison.OrdinalIgnoreCase) ? null : value;
     }
 
-    private static List<ListeningEndpoint> ReadListeners()
+    private static List<ListeningEndpoint> ReadListeners() => ListenerReader.Read();
+
+    /// <summary>
+    /// Rule usage from the collector, for the unused-rule check (RUL-11). The audit still runs
+    /// without it: the check is then skipped and that is said on stderr.
+    /// </summary>
+    private static Dictionary<string, NetAuditor.Core.Usage.UsageClassification>? ReadUsage(string pipe)
     {
-        var services = ServiceMap.Read();
-        var paths = new Dictionary<int, string?>();
-        var result = new List<ListeningEndpoint>();
-        foreach (var s in SocketTableReader.Read(pid => services.TryGetValue(pid, out var h) && h.Count > 1).Where(s => s.IsListener))
+        try
         {
-            if (!paths.TryGetValue(s.Pid, out var path)) paths[s.Pid] = path = ProcessInspector.ImagePath(s.Pid);
-            var attribution = ServiceAttribution.Resolve(services.TryGetValue(s.Pid, out var hosted) ? hosted : [], s.OwnerModule);
-            // Service name: exact match, "" when the process hosts no service, null when ambiguous.
-            string? service = attribution.Kind switch
-            {
-                ServiceAttributionKind.Exact => attribution.Services[0],
-                ServiceAttributionKind.None => "",
-                _ => null,
-            };
-            result.Add(new ListeningEndpoint(s.Protocol == TransportProtocol.Tcp ? 6 : 17, s.LocalPort, s.LocalAddress, s.Pid, path, service));
+            using var client = CollectorClient.Connect(pipe, TimeSpan.FromSeconds(2));
+            var data = client.QueryAsync(NetAuditor.Core.Pipe.PipeVerbs.RuleUsage, [], CancellationToken.None).GetAwaiter().GetResult();
+            var rows = data.Deserialize<List<NetAuditor.Core.Pipe.RuleUsageRow>>(NetAuditor.Core.Pipe.PipeJson.Options) ?? [];
+            return rows.Where(r => Enum.TryParse<NetAuditor.Core.Usage.UsageClass>(r.Class, out _)).ToDictionary(r => r.RuleId, r =>
+                new NetAuditor.Core.Usage.UsageClassification(r.RuleId, Enum.Parse<NetAuditor.Core.Usage.UsageClass>(r.Class), r.Period, r.ScopeUse,
+                    [.. r.Reasons], r.DisableSuggested, r.Advice, r.RareEventWarning,
+                    new NetAuditor.Core.Usage.RuleUsageSummary { RuleId = r.RuleId, CoMatched = [.. r.CoMatched] }), StringComparer.OrdinalIgnoreCase);
         }
-        return result;
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        {
+            Console.Error.WriteLine($"Rule usage not available ({ex.Message}); the unused-rule check (RUL-11) is skipped.");
+            return null;
+        }
     }
 
     private sealed class IpAddressConverter : JsonConverter<IPAddress>

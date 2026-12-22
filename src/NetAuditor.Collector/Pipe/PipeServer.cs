@@ -7,7 +7,9 @@ using Microsoft.Extensions.Options;
 using Microsoft.Win32.SafeHandles;
 using NetAuditor.Collector.Storage;
 using NetAuditor.Core;
+using NetAuditor.Core.Assessment;
 using NetAuditor.Core.Pipe;
+using NetAuditor.Core.Usage;
 
 namespace NetAuditor.Collector.Pipe;
 
@@ -146,6 +148,11 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.Top => _queries.Top(Since(args, TimeSpan.FromHours(24)), args.GetValueOrDefault("by", "app"), Limit(args, 20)),
                 PipeVerbs.Processes => _queries.Processes(Limit(args, 100)),
                 PipeVerbs.Coverage => Coverage(),
+                PipeVerbs.RuleUsage => RuleUsage(args),
+                PipeVerbs.RuleChanges => _queries.RuleChanges(Since(args, TimeSpan.FromDays(30)), Limit(args, 200)),
+                PipeVerbs.RuleTraffic => _queries.RuleTraffic(RuleId(args), Since(args, TimeSpan.FromDays(30)), Limit(args, 200)),
+                PipeVerbs.Blocked => _queries.Blocked(Since(args, TimeSpan.FromHours(24)), Limit(args, 200), Filter(args)),
+                PipeVerbs.Exposure => Exposure(),
                 _ => throw new InvalidOperationException("unreachable"),
             };
             return new PipeResponse(ProductInfo.PipeProtocolVersion, true, null, JsonSerializer.SerializeToElement(data, PipeJson.Options));
@@ -164,6 +171,48 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
         var (first, flows) = _queries.Totals();
         return new StatusInfo(ProductInfo.Name, ProductInfo.PipeProtocolVersion, s.StartedUtc, first, flows, s.ActiveFlows, s.TrackedProcesses, _o.DatabasePath, s.SqliteVersion);
     }
+
+    /// <summary>Classification of every current rule (or one), computed from stored usage and observation time.</summary>
+    private List<RuleUsageRow> RuleUsage(Dictionary<string, string> args)
+    {
+        var view = state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
+        string? only = args.TryGetValue("rule", out var r) ? RuleId(args) : null;
+        string? wanted = args.GetValueOrDefault("class");
+        var open = _queries.OpenRuleVersions();
+        var hashes = view.HashByRule.Where(kv => only is null || kv.Key.Equals(only, StringComparison.OrdinalIgnoreCase)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        var usage = _queries.UsageSummaries(hashes);
+        var coverage = _queries.Coverage(DateTime.UtcNow, state.Firewall?.BlockedTrafficObserved ?? false);
+        var rows = new List<RuleUsageRow>();
+        foreach (var rule in view.Snapshot.Rules)
+        {
+            if (!hashes.ContainsKey(rule.Id)) continue;
+            // The period of this version starts when it was first stored; a version not stored yet starts now.
+            var since = open.TryGetValue(rule.Id, out var v) && v.Hash == hashes[rule.Id] ? v.SinceUtc : DateTime.UtcNow;
+            var c = RuleUsageClassifier.Classify(rule, usage.GetValueOrDefault(rule.Id), coverage, since);
+            if (wanted is not null && !c.Class.ToString().Equals(wanted, StringComparison.OrdinalIgnoreCase)) continue;
+            var u = c.Usage;
+            rows.Add(new RuleUsageRow(rule.Id, rule.DisplayName, rule.Direction.ToString(), rule.Action.ToString(), rule.Enabled, rule.Origin.ToString(),
+                c.Class.ToString(), c.Period, c.ScopeUse, c.Reasons, c.DisableSuggested, c.Advice, c.RareEventWarning, since,
+                u?.FirstUseUtc, u?.LastUseUtc, u?.SoleFlows ?? 0, u?.SharedFlows ?? 0, u?.PossibleFlows ?? 0, u?.Bytes ?? 0, u?.ActiveDays ?? 0,
+                u?.Applications ?? [], u?.RemoteAddresses ?? [], u?.Ports ?? [], u?.CoMatched ?? [], u?.DetailTruncated ?? false));
+        }
+        return rows;
+    }
+
+    /// <summary>Listening sockets combined with the inbound rules, per active profile.</summary>
+    private ExposureInfo Exposure()
+    {
+        var fw = state.Firewall;
+        if (fw?.View is not { } view || fw.Listeners is not { } listeners)
+            throw new ArgumentException("The collector has not read the firewall rules and sockets yet; try again in a minute.");
+        var rows = Assessor.Exposure(new AssessmentContext(view.Snapshot, view.Environment, null, listeners));
+        return new ExposureInfo(view.ReadUtc, fw.ListenersReadUtc, view.Network.ActiveProfiles.ToString(), [.. rows.Select(x => new ExposureItem(
+            x.Endpoint.Protocol == 6 ? "TCP" : "UDP", x.Endpoint.Port, x.Endpoint.LocalAddress.ToString(), x.Endpoint.Pid, x.Endpoint.ProgramPath,
+            x.Endpoint.ServiceName, x.Profile.ToString(), x.Decision.ToString(), x.Basis.ToString(), [.. x.DecidingRules, .. x.PossibleRules.Select(p => p + " (possible)")], [.. x.Reasons]))]);
+    }
+
+    private static string RuleId(Dictionary<string, string> args) =>
+        args.TryGetValue("rule", out var id) && id.Length is > 0 and <= 512 ? id : throw new ArgumentException("rule must be a rule ID (1–512 characters).");
 
     private CoverageInfo Coverage()
     {

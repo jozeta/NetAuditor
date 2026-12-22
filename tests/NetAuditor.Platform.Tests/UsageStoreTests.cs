@@ -1,0 +1,142 @@
+using System.Collections.Immutable;
+using System.Net;
+using NetAuditor.Collector.Storage;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Flows;
+using NetAuditor.Core.Model;
+using NetAuditor.Core.Processes;
+using NetAuditor.Core.Usage;
+
+namespace NetAuditor.Platform.Tests;
+
+/// <summary>Schema v2: rule versions, change journal, usage, blocked traffic and observation coverage.</summary>
+public sealed class UsageStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "na-usage-" + Guid.NewGuid().ToString("N"));
+    private string Db => Path.Combine(_dir, "history.db");
+    private static readonly DateTime T0 = new(2026, 12, 22, 10, 0, 0, DateTimeKind.Utc);
+
+    private static FirewallRule Rule(string id, string ports = "443") => new()
+    {
+        Id = id, DisplayName = "Rule " + id, Protocol = IpProtocol.Tcp, LocalPorts = PortSet.Parse([ports]),
+    };
+
+    [Fact]
+    public void Rule_changes_open_and_close_versions_and_are_journaled_with_the_responsible_process()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            // First snapshot is the baseline: versions, no journal entries.
+            var baseline = RuleChangeDetector.Diff(new Dictionary<string, StoredRuleVersion>(), [Rule("a"), Rule("b")]);
+            store.ApplyRuleChanges([.. baseline.Select(c => new RuleChangeRecord(c, T0, null))], T0, baseline: true);
+            var current = store.LoadCurrentRuleVersions();
+            Assert.Equal(2, current.Count);
+
+            var changes = RuleChangeDetector.Diff(current, [Rule("a", "8443"), Rule("c")]);
+            var responsible = new ChangeResponsible(@"C:\Setup\setup.exe", "S-1-5-18", 2099, T0.AddMinutes(1));
+            store.ApplyRuleChanges([.. changes.Select(c => new RuleChangeRecord(c, T0, c.RuleId == "a" ? responsible : null))], T0.AddMinutes(2), baseline: false);
+            Assert.Equal(["a", "c"], store.LoadCurrentRuleVersions().Keys.Order());
+        }
+        var q = new HistoryQueries(Db);
+        var rows = q.RuleChanges(T0.AddDays(-1), 10);
+        Assert.Equal(3, rows.Count);
+        var modified = rows.Single(r => r.Kind == "Modified");
+        Assert.Equal((@"C:\Setup\setup.exe", 2099), (modified.ResponsibleApplication, modified.ResponsibleEventId));
+        Assert.Contains("LocalPorts", modified.ChangedFields);
+        Assert.Null(rows.Single(r => r.Kind == "Added").ResponsibleApplication); // not logged = not guessed
+        Assert.Equal(T0.AddMinutes(2), q.OpenRuleVersions()["a"].SinceUtc);
+    }
+
+    [Fact]
+    public void Usage_days_are_merged_across_flushes_and_only_the_current_version_counts()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            var day = DateOnly.FromDateTime(T0);
+            RuleUsageDay Day(string hash, long sole, string addr)
+            {
+                var d = new RuleUsageDay { RuleId = "a", RuleHash = hash, Day = day, SoleFlows = sole, Bytes = 10, FirstUtc = T0, LastUtc = T0, Profiles = FirewallProfiles.Private };
+                d.RemoteAddresses.Add(addr); d.Ports.Add(443); d.Applications.Add("app.exe");
+                return d;
+            }
+            store.WriteUsage([Day("h1", 2, "203.0.113.1")]);
+            store.WriteUsage([Day("h1", 3, "203.0.113.2")]);
+            store.WriteUsage([Day("old", 99, "198.51.100.1")]);
+        }
+        var s = new HistoryQueries(Db).UsageSummaries(new Dictionary<string, string> { ["a"] = "h1" })["a"];
+        Assert.Equal((5L, 20L, 1), (s.SoleFlows, s.Bytes, s.ActiveDays));
+        Assert.Equal(["203.0.113.1", "203.0.113.2"], s.RemoteAddresses);
+        Assert.Equal([443], s.Ports);
+    }
+
+    [Fact]
+    public void Observation_coverage_counts_uptime_profiles_and_lost_events()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            long run = store.StartRun(T0);
+            store.Heartbeat(run, T0.AddHours(2));
+            store.AddObservation(DateOnly.FromDateTime(T0), 3600, FirewallProfiles.Private, 0);
+            store.AddObservation(DateOnly.FromDateTime(T0), 3600, FirewallProfiles.Private | FirewallProfiles.Public, 7);
+        }
+        var cov = new HistoryQueries(Db).Coverage(T0.AddHours(2), blockedTrafficObserved: false);
+        Assert.Equal(TimeSpan.FromHours(2), cov.UptimeSince(T0));
+        Assert.Equal(FirewallProfiles.Private | FirewallProfiles.Public, cov.ProfilesSince(T0));
+        Assert.Equal(7, cov.LostSince(T0));
+    }
+
+    [Fact]
+    public void Blocked_events_and_rule_traffic_round_trip()
+    {
+        var p = new ProcessKey(77, T0.AddHours(-1));
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            var e = new BlockedEvent
+            {
+                TimeUtc = T0, Source = BlockSource.WfpNetEvent, Direction = RuleDirection.Inbound, Protocol = 6,
+                LocalAddress = IPAddress.Parse("192.168.1.10"), LocalPort = 445, RemoteAddress = IPAddress.Parse("203.0.113.9"), RemotePort = 50000,
+                FilterName = "Block SMB",
+            };
+            store.WriteBlocked([new BlockedRecord(e, new BlockAttribution(BlockBasis.ObservedNameOnly, ["{x}"], ["{x}"], "Observed (name only)"), FirewallProfiles.Public)]);
+
+            long pid = store.UpsertProcess(new ProcessRecord { Key = p, ImagePath = @"C:\app\x.exe" }, "", T0);
+            var flow = new FlowSnapshot(1, p, new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.10"), 443, IPAddress.Parse("203.0.113.5"), 50001),
+                FlowDirection.Inbound, DirectionBasis.ObservedHandshake, T0, T0, 10, 20, false, false);
+            var match = new FlowMatch(MatchOutcome.AllowedByRule, [new RuleCreditEntry("{web}", RuleCredit.Sole)], "Evaluated: allowed by rule \"web\".", null);
+            store.WriteBatch([new FlowRow(flow, pid, @"C:\app\x.exe", "", null, NetAuditor.Core.Dns.HostnameSource.Unknown)
+                { Evaluation = new FlowEvaluation(FirewallProfiles.Private, match) }], [], []);
+        }
+        var q = new HistoryQueries(Db);
+        var b = Assert.Single(q.Blocked(T0.AddMinutes(-1), 10, null));
+        Assert.Equal(("ObservedNameOnly", "203.0.113.9:50000", "Public"), (b.Basis, b.RemoteEndpoint, b.Profile));
+        Assert.Empty(q.Blocked(T0.AddMinutes(-1), 10, "no-such"));
+        var t = Assert.Single(q.RuleTraffic("{web}", T0.AddDays(-1), 10));
+        Assert.Equal(("Sole", "Private", "203.0.113.5:50001"), (t.Credit, t.Profile, t.RemoteEndpoint));
+        Assert.Empty(q.RuleTraffic("{other}", T0.AddDays(-1), 10));
+    }
+
+    [Fact]
+    public void A_version_1_database_is_upgraded_in_place()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false)) { }
+        // Simulate a v1 database by dropping what v2 added (ALTER TABLE DROP COLUMN needs SQLite 3.35+).
+        using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Db};Pooling=False"))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = """
+                DROP TABLE flow_rule; DROP TABLE rule_version; DROP TABLE rule_change; DROP TABLE rule_usage_daily; DROP TABLE blocked_event; DROP TABLE observation_day;
+                ALTER TABLE flow DROP COLUMN profile; ALTER TABLE flow DROP COLUMN rule_outcome; ALTER TABLE flow DROP COLUMN rule_explanation;
+                DELETE FROM schema_version; INSERT INTO schema_version VALUES (1);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        using (var store = HistoryStore.Open(Db, secureDirectory: false)) Assert.False(store.HasRuleVersions());
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+}
