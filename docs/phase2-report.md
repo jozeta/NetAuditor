@@ -45,7 +45,7 @@ Live findings on this computer that I checked by hand:
 2. ActiveStore fills in Windows defaults, so the detector at first reported this standalone computer as MDM-managed. "Nothing configured locally, and the effective value equals the Windows default" now counts as the Windows default.
 3. RSOP returns no profiles when Group Policy configures nothing. That now means "not configured" instead of unknown.
 4. Windows keeps enrollment entries without an account ("Deploy Authority", "Cloud Authority", "Local Authority") on this unmanaged computer. Only an enrollment with an account, or the Intune provider ID, counts as evidence of management.
-5. Windows exposes neither the package nor the capability condition of Store-app rules (IDs ending `-In-Allow-ServerCapability`); only `Owner` is visible. This caused 9 false High findings ("any program") and false duplicates between different apps. Such rules are now treated as limited to one app and excluded from set proofs.
+5. Windows exposes neither the package nor the capability condition of Store-app rules (IDs ending `-In-Allow-ServerCapability`); only `Owner` is visible. This caused 9 High findings that called them "any program", and false duplicates between different apps. Rules with an owner but no program or package are now excluded from set proofs, so they are never called duplicates. They are still reported as broad, with confidence Unknown: an owner alone doesn't limit the program, and a rule's ID can be spoofed.
 6. Background security reviews raised 20 more findings, all fixed with tests:
    - unresolved program paths, an undecided bypass rule, and "block all inbound" combined with a default Allow, in the evaluator;
    - ranges equivalent to "any", and IPv6 measured against 2000::/3;

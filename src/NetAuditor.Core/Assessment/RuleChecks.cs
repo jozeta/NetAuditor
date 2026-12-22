@@ -15,11 +15,23 @@ internal static class RuleText
         r.Origin.IsLocal() ? local : $"This rule comes from {r.Origin} policy and cannot be changed locally: send the change to the administrator. ({local})";
 
     /// <summary>
-    /// No condition limits which process the rule applies to. A rule with an owner (user SID) is
-    /// limited: Windows creates such rules for Store apps from their declared capabilities, and the
-    /// package condition behind them is not exposed through CIM, so they are never "any program".
+    /// No visible condition limits which program the rule applies to. An owner (user SID) alone does
+    /// not count: it limits the rule to that account's processes, which may be any program. Store-app
+    /// capability rules also carry a package condition Windows does not expose; whether one exists
+    /// cannot be told from the rule (its ID can be chosen freely), so such findings are Unknown.
     /// </summary>
-    public static bool AnyProgram(FirewallRule r) => r.Program is null && r.Service is null && r.Package is null && r.Owner is null && r.PolicyAppId is null;
+    public static bool AnyProgram(FirewallRule r) => r.Program is null && r.Service is null && r.Package is null;
+
+    /// <summary>The ID has the shape Windows uses for Store-app capability rules, with the owner's SID in it. A hint, never proof.</summary>
+    public static bool LooksLikeStoreAppRule(FirewallRule r) =>
+        r.Owner is not null && r.Id.Contains(r.Owner + "-", StringComparison.OrdinalIgnoreCase)
+        && Regex.IsMatch(r.Id, @"^[A-Za-z0-9.\-]+_[a-z0-9]{13}S-1-", RegexOptions.CultureInvariant);
+
+    public static ImmutableArray<string> HiddenConditionNote(FirewallRule r) => r.HasHiddenConditions
+        ? [$"The rule applies only to processes of account {r.Owner}" + (LooksLikeStoreAppRule(r)
+            ? "; its ID has the shape Windows gives Store-app capability rules, which are also limited to one app package that Windows does not expose. Whether it is limited to one app cannot be confirmed."
+            : "; any program that account runs may match.")]
+        : [];
 
     public static bool ScopeReadable(FirewallRule r) =>
         !r.Unreadable.HasFlag(UnreadableParts.PortsAndProtocol) && !r.Unreadable.HasFlag(UnreadableParts.Addresses);
@@ -59,17 +71,17 @@ public sealed class BroadInboundAllowCheck : ICheck
             var (severity, what) = (anyPort, anyProgram) switch
             {
                 (true, true) => (onPublic ? Severity.High : Severity.Medium, "any program, on any port, from any address"),
-                (true, false) => (onPublic && listening ? Severity.Medium : Severity.Low, r.Program is null && r.Owner is not null ? "one app on any port from any address" : "its program on any port from any address"),
+                (true, false) => (onPublic && listening ? Severity.Medium : Severity.Low, "its program on any port from any address"),
                 _ => (onPublic ? Severity.Medium : Severity.Low, "any program on these ports from any address"),
             };
             var evidence = ImmutableArray.CreateBuilder<string>();
             evidence.Add(RuleText.Describe(r));
             if (listening) evidence.Add("The program is listening now.");
-            if (r.Program is null && r.Owner is not null)
-                evidence.Add("The rule is limited to processes of the owner account, typically one Store app; Windows does not expose which app, so the program is shown as unknown.");
+            evidence.AddRange(RuleText.HiddenConditionNote(r));
             yield return new Finding
             {
-                CheckId = Id, Title = $"Inbound rule allows {what}", Severity = severity, Groups = FindingGroups.Dangerous,
+                CheckId = Id, Title = $"Inbound rule allows {(r.HasHiddenConditions ? what.Replace("any program", "any program of one account (or one app)", StringComparison.Ordinal) : what)}",
+                Severity = severity, Groups = FindingGroups.Dangerous, Confidence = r.HasHiddenConditions ? Confidence.Unknown : Confidence.Evaluated,
                 Evidence = evidence.ToImmutable(), RuleIds = [r.Id],
                 Impact = onPublic ? "Reachable from untrusted (Public) networks." : "Reachable from every device on Domain or Private networks.",
                 RootCause = "The rule has no remote address limit" + (anyPort ? " and no port limit." : " and no program limit."),
@@ -114,7 +126,8 @@ public sealed class RemoteAdminExposureCheck : ICheck
             {
                 CheckId = Id, Title = $"Remote administration reachable: {names}",
                 Severity = anyRemote && onPublic ? Severity.High : Severity.Medium, Groups = FindingGroups.Dangerous,
-                Evidence = [RuleText.Describe(r)], RuleIds = [r.Id],
+                Confidence = r.HasHiddenConditions ? Confidence.Unknown : Confidence.Evaluated,
+                Evidence = [RuleText.Describe(r), .. RuleText.HiddenConditionNote(r)], RuleIds = [r.Id],
                 Impact = "Remote administration services are a common target for password guessing and exploits" + (onPublic ? ", and this rule applies on untrusted (Public) networks." : ", and this rule accepts any remote address."),
                 RootCause = onPublic ? "The rule includes the Public profile." : "The rule has no remote address limit.",
                 Remediation = RuleText.Fix(r, "Remove the Public profile and limit the remote addresses to the computers that administer this one, or disable the rule if the service is not used."),

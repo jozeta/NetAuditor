@@ -331,12 +331,21 @@ public class CheckTests
     }
 
     [Fact]
-    public void Store_app_capability_rule_with_an_owner_is_not_any_program()
+    public void Owner_only_rules_are_still_reported_with_unknown_confidence()
     {
-        var rule = Rule("Microsoft.App_8wekyb3d8bbweS-1-5-21-1-2-3-1001-In-Allow-ServerCapability", protocol: "Any") with { Owner = "S-1-5-21-1-2-3-1001" };
-        var f = Assert.Single(Run(new BroadInboundAllowCheck(), Snapshot([rule])));
-        Assert.Equal(Severity.Low, f.Severity);
-        Assert.Contains("one app", f.Title, StringComparison.Ordinal);
-        Assert.Contains(f.Evidence, e => e.Contains("owner account", StringComparison.Ordinal));
+        const string owner = "S-1-5-21-1-2-3-1001";
+        var store = Rule($"Microsoft.App_8wekyb3d8bbwe{owner}-In-Allow-ServerCapability", protocol: "Any") with { Owner = owner };
+        var f = Assert.Single(Run(new BroadInboundAllowCheck(), Snapshot([store])));
+        Assert.Equal((Severity.High, Confidence.Unknown), (f.Severity, f.Confidence));
+        Assert.Contains(f.Evidence, e => e.Contains("Store-app", StringComparison.Ordinal));
+
+        // A hand-made owner-only rule on one port: any program of that account.
+        var port = Rule("custom", ports: "8080") with { Owner = owner };
+        var p = Assert.Single(Run(new BroadInboundAllowCheck(), Snapshot([port])));
+        Assert.Contains(p.Evidence, e => e.Contains("any program that account runs", StringComparison.Ordinal));
+
+        // Owner-only TCP rule on any port counts as remote administration exposure.
+        var tcp = Rule("tcp-any", protocol: "TCP") with { Owner = owner };
+        Assert.Equal(Confidence.Unknown, Assert.Single(Run(new RemoteAdminExposureCheck(), Snapshot([tcp]))).Confidence);
     }
 }
