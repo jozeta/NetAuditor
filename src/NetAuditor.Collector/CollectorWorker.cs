@@ -276,7 +276,12 @@ public sealed class CollectorWorker(
             }
             store.WriteBatch(rows, result.HourlyDeltas, _pendingDns);
             _pendingDns.Clear();
-            while (_identities.TryDequeue(out var item)) store.UpsertFileIdentity(item.Identity, item.ProcessRowId, now);
+            // Dequeue only after a successful write: a failed write is retried at the next flush.
+            while (_identities.TryPeek(out var item))
+            {
+                store.UpsertFileIdentity(item.Identity, item.ProcessRowId, now);
+                _identities.TryDequeue(out _);
+            }
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
         {

@@ -48,7 +48,16 @@ public sealed class HistoryStore : IDisposable
         db.Open();
         Exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
         var store = new HistoryStore(path, db) { UntrustedDirectoryMovedTo = movedAside };
-        store.Migrate();
+        try
+        {
+            store.Migrate();
+            store.VerifySchema();
+        }
+        catch
+        {
+            store.Dispose();
+            throw;
+        }
         return store;
     }
 
@@ -162,6 +171,32 @@ public sealed class HistoryStore : IDisposable
 
     /// <summary>Set when an existing data directory was not trusted and was renamed to this path.</summary>
     public string? UntrustedDirectoryMovedTo { get; private init; }
+
+    /// <summary>
+    /// Schema version 1 is the baseline of the first release. Databases written by earlier
+    /// development builds may carry version 1 with a different shape: refuse them with a clear
+    /// message instead of failing row by row. Later schema changes get numbered migrations.
+    /// </summary>
+    private void VerifySchema()
+    {
+        var required = new Dictionary<string, string[]>
+        {
+            ["process"] = ["sha256", "path_matches_running"],
+            ["file_identity"] = ["sha256", "checked_ms"],
+            ["flow"] = ["process_id"],
+        };
+        foreach (var (table, columns) in required)
+        {
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var cmd = Cmd("SELECT name FROM pragma_table_info($t);");
+            cmd.Parameters.AddWithValue("$t", table);
+            using (var r = cmd.ExecuteReader()) while (r.Read()) present.Add(r.GetString(0));
+            var missing = columns.Where(c => !present.Contains(c)).ToList();
+            if (missing.Count > 0)
+                throw new InvalidOperationException(
+                    $"The history database {Path} was written by an incompatible development build (table {table} lacks {string.Join(", ", missing)}). Move it aside to start a new history.");
+        }
+    }
 
     private void Migrate()
     {

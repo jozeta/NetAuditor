@@ -98,6 +98,22 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void Database_from_an_incompatible_build_is_refused_with_a_clear_message()
+    {
+        Directory.CreateDirectory(_dir);
+        using (var old = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Db};Pooling=False"))
+        {
+            old.Open();
+            using var cmd = old.CreateCommand();
+            cmd.CommandText = "CREATE TABLE schema_version(version INTEGER NOT NULL); INSERT INTO schema_version VALUES (1);" +
+                              "CREATE TABLE process(id INTEGER PRIMARY KEY, pid INTEGER);";
+            cmd.ExecuteNonQuery();
+        }
+        var ex = Assert.Throws<InvalidOperationException>(() => HistoryStore.Open(Db, secureDirectory: false));
+        Assert.Contains("incompatible", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Directory_created_by_a_standard_user_is_not_trusted()
     {
         // Under %ProgramData% a standard user can pre-create the folder; such a folder must be moved aside.
