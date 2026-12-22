@@ -19,15 +19,27 @@
                 <TextBlock Text="Assessment" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
                 <TextBlock Text="Configuration checks of Windows Firewall, with evidence, impact and a suggested fix for each finding." Style="{StaticResource PageSubtitleStyle}" />
             </StackPanel>
-            <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                    <TextBlock Text="Refresh" />
-                </StackPanel>
-            </Button>
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal" Spacing="8">
+                <Button Click="OnExportClick" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Export report"
+                        ToolTipService.ToolTip="Save the audit report as HTML, CSV and JSON, optionally redacted">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xEDE1;" FontSize="14" />
+                        <TextBlock Text="Export report…" />
+                    </StackPanel>
+                </Button>
+                <Button Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                        <TextBlock Text="Refresh" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
         </Grid>
-        <InfoBar x:Name="IncompleteBar" Grid.Row="1" Severity="Warning" IsClosable="False" IsOpen="False" Title="The assessment is incomplete"
-                 Message="Some input could not be read or a check failed. A missing finding is not a pass." />
+        <StackPanel Grid.Row="1" Spacing="8">
+            <InfoBar x:Name="ExportBar" IsClosable="True" IsOpen="False" />
+            <InfoBar x:Name="IncompleteBar" Severity="Warning" IsClosable="False" IsOpen="False" Title="The assessment is incomplete"
+                     Message="Some input could not be read or a check failed. A missing finding is not a pass." />
+        </StackPanel>
         <Grid Grid.Row="2" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />

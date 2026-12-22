@@ -31,6 +31,7 @@ try
         case "sockets": Sockets(options.ContainsKey("compare-netstat")); break;
         case "audit": return FirewallCommands.Audit(options);
         case "rules": return FirewallCommands.Rules(options);
+        case "report": return await ReportCommand.RunAsync(options);
         default: Usage(); return command is "help" or "--help" or "-h" ? 0 : 2;
     }
     return 0;
@@ -226,6 +227,8 @@ static void Usage() => Console.WriteLine($"""
       rule-traffic --rule id [--since 30d]    connections evaluated against one rule
       blocked [--since 24h] [--filter text]   blocked traffic (WFP drop events; audit events if enabled)
       exposure                                listening ports against the inbound rules, per active profile
+      report --out folder [--redact all|none|users,host,addresses] [--format html,csv,json]
+                                              audit report (HTML, CSV, JSON) in a new subfolder
 
       --json                                  raw JSON output
     """);

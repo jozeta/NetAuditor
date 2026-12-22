@@ -359,13 +359,10 @@ public sealed partial class RulesetPage : Page, IAppPage
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { Show(InfoBarSeverity.Warning, ex.Message); return; }
 
-        var picker = new Windows.Storage.Pickers.FolderPicker { SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary };
-        picker.FileTypeFilter.Add("*");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(MainWindow.Instance));
-        var folder = await picker.PickSingleFolderAsync();
+        var folder = await Pickers.FolderAsync();
         if (folder is null) return;
         // Each package gets its own new folder, so an older package is never mixed with or overwritten by this one.
-        string dir = Path.Combine(folder.Path, $"{NetAuditor.Core.ProductInfo.Name}-package-{package.PackageId[..8]}");
+        string dir = Path.Combine(folder, $"{NetAuditor.Core.ProductInfo.Name}-package-{package.PackageId[..8]}");
         Directory.CreateDirectory(dir);
         foreach (var f in files)
             await File.WriteAllTextAsync(Path.Combine(dir, f.Name), f.Text, NetAuditor.Scripting.PowerShellWriter.FileEncoding);

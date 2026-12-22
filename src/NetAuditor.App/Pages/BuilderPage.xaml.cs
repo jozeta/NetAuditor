@@ -269,15 +269,12 @@ public sealed partial class BuilderPage : Page, IAppPage
         if (_checked is not { } draft) return;
         var portable = Portability.Analyze(draft).Rule;
         string script = PowerShellWriter.StandaloneExport(new ExportRequest { ExportId = RuleDraft.NewId(), Title = draft.DisplayName, Rules = [portable] });
-        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary, SuggestedFileName = $"{NetAuditor.Core.ProductInfo.Name}-rule" };
-        picker.FileTypeChoices.Add("PowerShell script", [".ps1"]);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(MainWindow.Instance));
-        var file = await picker.PickSaveFileAsync();
+        var file = await Pickers.SaveFileAsync($"{NetAuditor.Core.ProductInfo.Name}-rule", "PowerShell script", ".ps1");
         if (file is null) return;
-        await File.WriteAllTextAsync(file.Path, script, PowerShellWriter.FileEncoding);
+        await File.WriteAllTextAsync(file, script, PowerShellWriter.FileEncoding);
         ResultBar.Severity = InfoBarSeverity.Success;
         ResultBar.Title = "Exported";
-        ResultBar.Message = $"Saved {file.Path}. Run it as administrator on the target computer; -WhatIf shows what it would do, -Remove takes its rules away again.";
+        ResultBar.Message = $"Saved {file}. Run it as administrator on the target computer; -WhatIf shows what it would do, -Remove takes its rules away again.";
         ResultBar.IsOpen = true;
     }
 

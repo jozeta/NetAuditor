@@ -52,26 +52,22 @@ public sealed partial class SettingsPage : Page, IAppPage
 
     private async void OnImportLocation(object sender, RoutedEventArgs e) => await App.Guard(async () =>
     {
-        var picker = new Windows.Storage.Pickers.FileOpenPicker { SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Downloads };
-        picker.FileTypeFilter.Add(".mmdb");
-        picker.FileTypeFilter.Add(".gz");
-        // Unpackaged app: the picker needs the owner window.
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(MainWindow.Instance));
-        var file = await picker.PickSingleFileAsync();
-        if (file is null) return;
+        var path = await Pickers.OpenFileAsync(".mmdb", ".gz");
+        if (path is null) return;
+        string fileName = Path.GetFileName(path);
         ImportButton.IsEnabled = false;
-        LocationText.Text = $"Checking and importing {file.Name}…";
+        LocationText.Text = $"Checking and importing {fileName}…";
         try
         {
-            var info = await App.Locations.ImportAsync(file.Path);
+            var info = await App.Locations.ImportAsync(path);
             App.Connections.Invalidate();
             ShowLocation();
-            LocationText.Text = $"Imported {file.Name} as the {info.Kind} database ({info.Description}).\n" + LocationText.Text;
+            LocationText.Text = $"Imported {fileName} as the {info.Kind} database ({info.Description}).\n" + LocationText.Text;
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
         {
             ShowLocation();
-            LocationText.Text = $"{file.Name} was not imported: {ex.Message}\n" + LocationText.Text;
+            LocationText.Text = $"{fileName} was not imported: {ex.Message}\n" + LocationText.Text;
         }
     });
 
