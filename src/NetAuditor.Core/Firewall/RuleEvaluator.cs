@@ -27,6 +27,36 @@ public sealed record FlowQuery
 
 public enum Decision { Allow, Block, Unknown }
 
+/// <summary>The rules that match a query (certain) and those that may match (a condition could not be decided), by action.</summary>
+public sealed class RuleMatches
+{
+    private readonly List<FirewallRule> _yes = [];
+    private readonly List<FirewallRule> _maybe = [];
+
+    public void Add(FirewallRule rule, bool certain)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        (certain ? _yes : _maybe).Add(rule);
+    }
+
+    /// <summary>Every rule that matches or may match, whatever its action.</summary>
+    public IEnumerable<FirewallRule> All => _yes.Concat(_maybe);
+
+    public IEnumerable<FirewallRule> Yes(RuleAction action) => _yes.Where(r => r.Action == action);
+    public IEnumerable<FirewallRule> Maybe(RuleAction action) => _maybe.Where(r => r.Action == action);
+
+    /// <summary>This set without the rules <paramref name="drop"/> selects, plus every rule of <paramref name="more"/>.</summary>
+    public RuleMatches With(RuleMatches more, Func<FirewallRule, bool> drop)
+    {
+        ArgumentNullException.ThrowIfNull(more);
+        ArgumentNullException.ThrowIfNull(drop);
+        var combined = new RuleMatches();
+        foreach (var r in _yes.Where(r => !drop(r)).Concat(more._yes)) combined._yes.Add(r);
+        foreach (var r in _maybe.Where(r => !drop(r)).Concat(more._maybe)) combined._maybe.Add(r);
+        return combined;
+    }
+}
+
 /// <summary>How a verdict was reached. Observed verdicts come from Windows events, not from here.</summary>
 public enum EvaluationBasis { Evaluated, Unknown }
 
@@ -61,26 +91,50 @@ public sealed class RuleEvaluator
     public Verdict Evaluate(FlowQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if (!_profiles.TryGetValue(query.Profile, out var profile))
-            return new Verdict(Decision.Unknown, EvaluationBasis.Unknown, [], [], [$"No settings for the {query.Profile} profile."]);
+        return Decide(query, _profiles.GetValueOrDefault(query.Profile), Classify(query));
+    }
 
-        if (!profile.EffectiveEnabled)
-            return new Verdict(Decision.Allow, EvaluationBasis.Evaluated, [], [], [$"The firewall is off for the {query.Profile} profile: everything is allowed."]);
-
+    /// <summary>
+    /// The first half of <see cref="Evaluate"/>: which rules match the query, which may match, and which do not.
+    /// Kept apart so a replay can match a large rule set once and decide many times with a few added rules.
+    /// </summary>
+    public RuleMatches Classify(FlowQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var matches = new RuleMatches();
+        if (!_profiles.TryGetValue(query.Profile, out var profile) || !profile.EffectiveEnabled) return matches;
         string? program = ProgramPaths.Normalize(query.ProgramPath, _environment);
-        var reasons = ImmutableArray.CreateBuilder<string>();
-        var yes = new Dictionary<RuleAction, List<FirewallRule>> { [RuleAction.AllowBypass] = [], [RuleAction.Block] = [], [RuleAction.Allow] = [] };
-        var maybe = new Dictionary<RuleAction, List<FirewallRule>> { [RuleAction.AllowBypass] = [], [RuleAction.Block] = [], [RuleAction.Allow] = [] };
-
         foreach (var (rule, ruleProgram) in _rules)
         {
             if (!Applies(rule, query, profile)) continue;
             switch (Matches(rule, ruleProgram, query, program))
             {
-                case Match.Yes: yes[rule.Action].Add(rule); break;
-                case Match.Unknown: maybe[rule.Action].Add(rule); break;
+                case Match.Yes: matches.Add(rule, certain: true); break;
+                case Match.Unknown: matches.Add(rule, certain: false); break;
             }
         }
+        return matches;
+    }
+
+    /// <summary>
+    /// The second half of <see cref="Evaluate"/>: Windows Firewall precedence over the matching rules, then the
+    /// profile default. <paramref name="profile"/> null means the profile's settings are not known.
+    /// </summary>
+    public static Verdict Decide(FlowQuery query, FirewallProfileSettings? profile, RuleMatches matches)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(matches);
+        if (profile is null)
+            return new Verdict(Decision.Unknown, EvaluationBasis.Unknown, [], [], [$"No settings for the {query.Profile} profile."]);
+
+        if (!profile.EffectiveEnabled)
+            return new Verdict(Decision.Allow, EvaluationBasis.Evaluated, [], [], [$"The firewall is off for the {query.Profile} profile: everything is allowed."]);
+
+        var reasons = ImmutableArray.CreateBuilder<string>();
+        var yes = new Dictionary<RuleAction, List<FirewallRule>>
+            { [RuleAction.AllowBypass] = [.. matches.Yes(RuleAction.AllowBypass)], [RuleAction.Block] = [.. matches.Yes(RuleAction.Block)], [RuleAction.Allow] = [.. matches.Yes(RuleAction.Allow)] };
+        var maybe = new Dictionary<RuleAction, List<FirewallRule>>
+            { [RuleAction.AllowBypass] = [.. matches.Maybe(RuleAction.AllowBypass)], [RuleAction.Block] = [.. matches.Maybe(RuleAction.Block)], [RuleAction.Allow] = [.. matches.Maybe(RuleAction.Allow)] };
 
         bool inboundAllowsIgnored = query.Direction == RuleDirection.Inbound && !profile.EffectiveAllowInboundRules;
         if (inboundAllowsIgnored)

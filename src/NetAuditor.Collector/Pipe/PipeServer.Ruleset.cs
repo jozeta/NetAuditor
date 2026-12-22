@@ -1,3 +1,4 @@
+using NetAuditor.Core.Builder;
 using System.Text.Json;
 using NetAuditor.Core;
 using NetAuditor.Core.Changes;
@@ -94,6 +95,46 @@ public sealed partial class PipeServer
         var composed = RulesetComposer.Compose(selection, generated, essentials, existing);
         var result = RulesetSimulator.Simulate(view.Snapshot.Rules, view.Snapshot.Profiles, composed.Plan, flows, view.Environment);
         return new RulesetSimulateResult(RulesetDays, result with { Programs = [.. result.Programs.Take(300)] }, [.. composed.Notes, .. problems]);
+    }
+
+    private BuilderContextInfo BuilderContext()
+    {
+        var view = RulesetView();
+        var apps = BuilderInventory.Build(RulesetFlows(), IdentityLookup());
+        var existing = BuilderReplayFor(fresh: true).ExistingRules(r => string.Equals(r.Group, ProductInfo.FirewallRuleGroup, StringComparison.Ordinal));
+        return new BuilderContextInfo(RulesetDays, [.. apps.Take(MaxApplications)], apps.Count > MaxApplications, [.. view.Snapshot.Profiles], view.ReadUtc,
+            [.. existing.Take(BuilderContextInfo.MaxExistingRules)], existing.Count > BuilderContextInfo.MaxExistingRules);
+    }
+
+    private BuilderEffect BuilderSimulate(Dictionary<string, string> args)
+    {
+        if (!args.TryGetValue("plan", out var json) || json.Length > PipeFraming.MaxRequestBytes)
+            throw new ArgumentException("plan must be a rules-builder plan (JSON).");
+        BuilderPlan plan;
+        try { plan = BuilderPlanner.ParsePlan(json); }
+        catch (InvalidDataException e) { throw new ArgumentException(e.Message); }
+        var effect = BuilderReplayFor().Simulate(plan);
+        return effect with { Apps = [.. effect.Apps.Take(MaxApplications)] };
+    }
+
+    // The rules builder replays the history after every click. Matching the history against today's rules is the
+    // expensive part, so it is kept for a short while and rebuilt when the rules were read again.
+    private static readonly TimeSpan BuilderReplayLifetime = TimeSpan.FromMinutes(2);
+    private readonly Lock _builderReplayLock = new();
+    private (BuilderReplay Replay, DateTime RulesReadUtc, DateTime BuiltUtc)? _builderReplay;
+
+    /// <param name="fresh">Rebuild now (the page was opened or refreshed), so it starts from the current history.</param>
+    private BuilderReplay BuilderReplayFor(bool fresh = false)
+    {
+        var view = RulesetView();
+        lock (_builderReplayLock)
+        {
+            if (!fresh && _builderReplay is { } cached && cached.RulesReadUtc == view.ReadUtc && DateTime.UtcNow - cached.BuiltUtc < BuilderReplayLifetime)
+                return cached.Replay;
+            var replay = new BuilderReplay(view.Snapshot.Rules, view.Snapshot.Profiles, RulesetFlows(), view.Environment);
+            _builderReplay = (replay, view.ReadUtc, DateTime.UtcNow);
+            return replay;
+        }
     }
 
     private PackageVerification PackageVerify(Dictionary<string, string> args)

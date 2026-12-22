@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Window
         ["coverage"] = typeof(CoveragePage),
         ["builder"] = typeof(BuilderPage),
         ["ruleset"] = typeof(RulesetPage),
+        ["rulesbuilder"] = typeof(RulesBuilderPage),
         ["changes"] = typeof(ChangesPage),
         ["settings"] = typeof(SettingsPage),
     };

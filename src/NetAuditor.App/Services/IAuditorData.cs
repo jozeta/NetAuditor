@@ -33,6 +33,10 @@ public interface IAuditorData
     Task<RulesetSimulateResult> RulesetSimulateAsync(NetAuditor.Core.Ruleset.RulesetSelection selection, CancellationToken ct);
     Task<DriftStateInfo> DriftStateAsync(CancellationToken ct);
     Task<NetAuditor.Core.Ruleset.PackageVerification> PackageVerifyAsync(PackageVerifyRequest request, CancellationToken ct);
+    /// <summary>Rules builder: the apps with recorded connections, split into internet and local network. Changes nothing.</summary>
+    Task<BuilderContextInfo> BuilderContextAsync(CancellationToken ct);
+    /// <summary>Rules builder: replays the history against the plan. Changes nothing.</summary>
+    Task<NetAuditor.Core.Builder.BuilderEffect> BuilderSimulateAsync(NetAuditor.Core.Builder.BuilderPlan plan, CancellationToken ct);
     Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct);
 }
 

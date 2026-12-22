@@ -37,10 +37,14 @@ public static class PipeVerbs
     public const string DriftState = "drift-state";
     /// <summary>Checks package A of an administrator's package against this device's effective rules (arg "package": JSON). Read-only.</summary>
     public const string PackageVerify = "package-verify";
+    /// <summary>Rules builder: every app with recorded connections, split into internet and local network, by subnet. Read-only.</summary>
+    public const string BuilderContext = "builder-context";
+    /// <summary>Rules builder: replays history against a plan of builder rules (arg "plan": JSON). Read-only.</summary>
+    public const string BuilderSimulate = "builder-simulate";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
         { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic, DraftCheck,
-          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState, PackageVerify };
+          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState, PackageVerify, BuilderContext, BuilderSimulate };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -356,6 +360,20 @@ public sealed record RulesetContextInfo(
     List<string> Problems);
 
 public sealed record RulesetGenerateResult(List<Ruleset.GeneratedRule> Rules, List<Ruleset.GenerationProblem> Problems);
+
+/// <summary>The rules builder's starting point: the apps, today's profile settings and how far back the history goes.</summary>
+public sealed record BuilderContextInfo(
+    int Days,
+    List<Builder.BuilderApp> Apps,
+    bool AppsTruncated,
+    List<Firewall.FirewallProfileSettings> Profiles,
+    DateTime RulesReadUtc,
+    List<Builder.BuilderExistingRule> ExistingRules,
+    bool ExistingRulesTruncated)
+{
+    /// <summary>Most existing rules sent to the app (busiest first), to keep the response bounded.</summary>
+    public const int MaxExistingRules = 1500;
+}
 
 public sealed record RulesetSimulateResult(int Days, Ruleset.SimulationResult Simulation, List<string> Notes);
 

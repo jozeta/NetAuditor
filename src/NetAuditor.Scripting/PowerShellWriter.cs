@@ -20,6 +20,11 @@ public sealed record ExportRequest
     public required string Title { get; init; }
     public ImmutableArray<RuleDraft> Rules { get; init; } = [];
     public ImmutableArray<WeakeningRule> WeakeningRules { get; init; } = [];
+    /// <summary>
+    /// Existing local rules the script switches off unconditionally (the user chose this in the rules builder).
+    /// They are disabled, never deleted, only in the local store, and -Remove enables them again.
+    /// </summary>
+    public ImmutableArray<WeakeningRule> DisableRules { get; init; } = [];
     /// <summary>Profiles whose default outbound action the script sets to Block. Off (None) by default.</summary>
     public FirewallProfiles DefaultDenyOutbound { get; init; }
     /// <summary>Profiles whose default inbound action the script sets to Block. Off (None) by default.</summary>
@@ -271,6 +276,11 @@ public static class PowerShellWriter
             sb.AppendLine("    Existing rules that would weaken this ruleset (disabled only with -DisableWeakeningRules):");
             foreach (var w in r.WeakeningRules) sb.Append("      - ").AppendLine(PsEscaper.Comment($"{w.DisplayName} ({w.Name}): {w.Reason}"));
         }
+        if (!r.DisableRules.IsEmpty)
+        {
+            sb.AppendLine("    Existing local rules this export turns off (disabled, not deleted; -Remove enables them again):");
+            foreach (var w in r.DisableRules) sb.Append("      - ").AppendLine(PsEscaper.Comment($"{w.DisplayName} ({w.Name}): {w.Reason}"));
+        }
         sb.AppendLine("#>");
         sb.Append("[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]\nparam(\n    [switch]$Remove,\n    [switch]$DisableWeakeningRules");
         if (defaults) sb.Append(",\n    [switch]$ConfirmWorking");
@@ -284,6 +294,7 @@ public static class PowerShellWriter
         sb.Append("$RuleGroup = ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup));
         sb.Append("$RollbackTask = ").AppendLine(PsEscaper.SingleQuoted(task));
         sb.Append("$WeakeningRules = ").AppendLine(PsEscaper.Array(r.WeakeningRules.Select(w => w.Name)));
+        sb.Append("$DisableRules = ").AppendLine(PsEscaper.Array(r.DisableRules.Select(w => w.Name)));
         sb.Append("$Cmdlet = $PSCmdlet\n");
         sb.AppendLine("""
             $Created = New-Object Collections.Generic.List[string]
@@ -458,6 +469,33 @@ public static class PowerShellWriter
             }
 
             """);
+
+        if (!r.DisableRules.IsEmpty)
+        {
+            sb.AppendLine("""
+                # ---- Existing local rules this export turns off. Local store only: Group Policy and MDM rules are never touched.
+                $local = @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue)
+                foreach ($name in $DisableRules) {
+                    if (-not ($local | Where-Object { $_.Name -ceq $name })) { Write-Warning ("Rule {0} is not in the local store; it was left alone." -f $name) }
+                }
+                $off = @($local | Where-Object { $DisableRules -ccontains $_.Name -and [string]$_.Enabled -eq 'True' })
+                if ($off.Count -gt 0) {
+                    $state = Get-ExportState
+                    $disabled = New-Object Collections.Generic.List[string]
+                    foreach ($x in @($state.DisabledRules)) { $disabled.Add([string]$x) }
+                    foreach ($rule in $off) {
+                        if ($Cmdlet.ShouldProcess($rule.DisplayName, 'Disable firewall rule')) {
+                            try {
+                                $rule | Disable-NetFirewallRule
+                                if (-not $disabled.Contains($rule.Name)) { $disabled.Add($rule.Name) }
+                            } catch { $Failed.Add($rule.DisplayName); Write-Warning ("Could not disable {0}: {1}" -f $rule.DisplayName, $_) }
+                        }
+                    }
+                    if (-not $WhatIfPreference) { $state.DisabledRules = $disabled.ToArray(); Save-ExportState $state }
+                }
+
+                """);
+        }
 
         if (defaults)
         {

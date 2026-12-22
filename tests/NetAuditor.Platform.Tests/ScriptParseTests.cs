@@ -59,6 +59,7 @@ public class ScriptParseTests
             {
                 ExportId = "abcdef0123456789abcdef0123456789", Title = Evil, Rules = [rule, rule with { Id = "11111111111111111111111111111111", Service = "BITS", Program = @"%SystemRoot%\System32\svchost.exe" }],
                 WeakeningRules = [new WeakeningRule(Evil, Evil, Evil)],
+                DisableRules = [new WeakeningRule(Evil, Evil, Evil)],
             }),
             "export-defaults" => PowerShellWriter.StandaloneExport(new ExportRequest
             {

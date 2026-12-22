@@ -177,6 +177,26 @@ public sealed class SyntheticData : IAuditorData
     public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Task.Run(() =>
         new DriftStateInfo(NetAuditor.Core.Ruleset.DriftBaseline.Take(SyntheticRules(), SyntheticProfiles, [], _now), [.. SyntheticUsage().Values]), ct);
 
+    public Task<BuilderContextInfo> BuilderContextAsync(CancellationToken ct) => Task.Run(() =>
+    {
+        var apps = NetAuditor.Core.Builder.BuilderInventory.Build(SyntheticFlows(), SyntheticIdentity());
+        var existing = SyntheticReplay().ExistingRules(r => string.Equals(r.Group, ProductInfo.FirewallRuleGroup, StringComparison.Ordinal));
+        return new BuilderContextInfo(30, [.. apps.Take(400)], apps.Count > 400, [.. SyntheticProfiles], _now,
+            [.. existing.Take(BuilderContextInfo.MaxExistingRules)], existing.Count > BuilderContextInfo.MaxExistingRules);
+    }, ct);
+
+    private NetAuditor.Core.Builder.BuilderReplay? _builderReplay;
+
+    public Task<NetAuditor.Core.Builder.BuilderEffect> BuilderSimulateAsync(NetAuditor.Core.Builder.BuilderPlan plan, CancellationToken ct) => Task.Run(() =>
+    {
+        // The same checks the collector applies to a plan from the pipe.
+        var checkedPlan = NetAuditor.Core.Builder.BuilderPlanner.ParsePlan(NetAuditor.Core.Builder.BuilderPlanner.PlanToJson(plan));
+        return SyntheticReplay().Simulate(checkedPlan);
+    }, ct);
+
+    private NetAuditor.Core.Builder.BuilderReplay SyntheticReplay() =>
+        _builderReplay ??= new NetAuditor.Core.Builder.BuilderReplay(SyntheticRules(), SyntheticProfiles, SyntheticFlows(), Environment.GetEnvironmentVariable);
+
     public Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct) => Task.Run(() =>
     {
         var flows = SyntheticFlows();

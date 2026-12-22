@@ -1,0 +1,256 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="NetAuditor.App.Pages.RulesBuilderPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:NetAuditor.App.Pages"
+    xmlns:controls="using:NetAuditor.App.Controls">
+    <Grid RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Title and plan-wide actions -->
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel Spacing="2">
+                <TextBlock Text="Rules builder" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                <TextBlock Style="{StaticResource PageSubtitleStyle}" TextWrapping="Wrap"
+                           Text="Pick an app, allow or block it where it connects, and see at once what your rules would change in the recorded traffic. Nothing here changes the firewall: export the rules as a PowerShell script when you are done." />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                <Button x:Name="UndoButton" Click="OnUndo" IsEnabled="False" AutomationProperties.Name="Undo the last change (Ctrl+Z)" ToolTipService.ToolTip="Undo the last change (Ctrl+Z)">
+                    <Button.KeyboardAccelerators><KeyboardAccelerator Key="Z" Modifiers="Control" /></Button.KeyboardAccelerators>
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE7A7;" FontSize="14" /><TextBlock Text="Undo" /></StackPanel>
+                </Button>
+                <Button x:Name="ClearButton" Click="OnClear" IsEnabled="False" AutomationProperties.Name="Remove every rule from the plan">
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE74D;" FontSize="14" /><TextBlock Text="Clear" /></StackPanel>
+                </Button>
+                <Button x:Name="ExportButton" Click="OnExport" IsEnabled="False" Style="{StaticResource AccentButtonStyle}"
+                        AutomationProperties.Name="Export the rules as a PowerShell script" ToolTipService.ToolTip="Save the plan as a PowerShell script with backup, -WhatIf, -Remove and automatic rollback">
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xEDE1;" FontSize="14" /><TextBlock Text="Export PowerShell…" /></StackPanel>
+                </Button>
+                <Button Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Read the apps and replay the traffic again (F5)">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <InfoBar x:Name="Message" Grid.Row="1" IsClosable="True" IsOpen="False" />
+
+        <Grid Grid.Row="2" ColumnSpacing="16">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="300" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+
+            <!-- Apps -->
+            <Border Style="{StaticResource CardStyle}" Padding="12">
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <TextBlock x:Name="AppsTitle" Text="Apps" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                    <TextBox x:Name="SearchBox" Grid.Row="1" PlaceholderText="Search apps (Ctrl+F)" TextChanged="OnSearchChanged" AutomationProperties.Name="Search apps" />
+                    <ComboBox x:Name="FilterBox" Grid.Row="2" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnFilterChanged" AutomationProperties.Name="Show">
+                        <ComboBoxItem Content="All apps" Tag="all" />
+                        <ComboBoxItem Content="Connect to the internet" Tag="internet" />
+                        <ComboBoxItem Content="Connect to the local network" Tag="local" />
+                        <ComboBoxItem Content="Accept inbound connections" Tag="inbound" />
+                        <ComboBoxItem Content="No rule yet" Tag="norule" />
+                        <ComboBoxItem Content="Would stop working" Tag="broken" />
+                        <ComboBoxItem Content="Worth a closer look" Tag="concerns" />
+                    </ComboBox>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="12" AutomationProperties.AccessibilityView="Raw">
+                        <StackPanel Orientation="Horizontal" Spacing="4"><Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{ThemeResource Series1Brush}" /><TextBlock Text="Internet" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4"><Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{ThemeResource Series2Brush}" /><TextBlock Text="Local network" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                    </StackPanel>
+                    <ListView x:Name="AppList" Grid.Row="4" SelectionMode="Single" SelectionChanged="OnAppSelected" AutomationProperties.Name="Apps with recorded connections">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:BuilderAppItem">
+                                <Grid Padding="0,6" RowSpacing="4" ColumnSpacing="8" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                    <controls:StatusPill Grid.Column="1" Text="{x:Bind StatusText, Mode=OneWay}" Status="{x:Bind StatusKey, Mode=OneWay}" Glyph="{x:Bind StatusGlyph, Mode=OneWay}"
+                                                         Visibility="{x:Bind StatusVisibility, Mode=OneWay}" />
+                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{x:Bind Detail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" TextTrimming="CharacterEllipsis" />
+                                    <Grid Grid.Row="2" Grid.ColumnSpan="2" Height="6" ColumnSpacing="2" AutomationProperties.AccessibilityView="Raw">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="{x:Bind InternetShare}" /><ColumnDefinition Width="{x:Bind LocalShare}" /><ColumnDefinition Width="{x:Bind OtherShare}" />
+                                        </Grid.ColumnDefinitions>
+                                        <Rectangle RadiusX="2" RadiusY="2" Fill="{ThemeResource Series1Brush}" />
+                                        <Rectangle Grid.Column="1" RadiusX="2" RadiusY="2" Fill="{ThemeResource Series2Brush}" />
+                                        <Rectangle Grid.Column="2" RadiusX="2" RadiusY="2" Fill="{ThemeResource ChartTrackBrush}" />
+                                    </Grid>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <ProgressRing x:Name="Busy" Grid.Row="4" Width="32" Height="32" IsActive="False" AutomationProperties.Name="Loading" />
+                </Grid>
+            </Border>
+
+            <!-- Workspace -->
+            <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+                <StackPanel Spacing="16">
+
+                    <!-- Build a rule for the selected app -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel Spacing="10">
+                            <TextBlock x:Name="AppTitle" Text="Choose an app on the left" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="AppFacts" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.85"
+                                       Text="The list holds every app the collector saw connecting during the observation period, busiest first." />
+                            <StackPanel x:Name="ConcernsPanel" Spacing="4" Visibility="Collapsed" />
+                            <StackPanel x:Name="BuildPanel" Spacing="10" Visibility="Collapsed">
+                                <TextBlock Text="Allow" Style="{StaticResource KpiLabelStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="As observed" Click="OnQuickRule" Tag="allow-observed" AutomationProperties.Name="Allow as observed" ToolTipService.ToolTip="Allow only the subnets and ports this app used (the narrowest rule)" />
+                                    <Button Content="Internet" Click="OnQuickRule" Tag="allow-internet" AutomationProperties.Name="Allow to the internet" ToolTipService.ToolTip="Allow public addresses only" />
+                                    <Button Content="Local network" Click="OnQuickRule" Tag="allow-local" AutomationProperties.Name="Allow on the local network" ToolTipService.ToolTip="Allow private, link-local and multicast addresses only" />
+                                    <Button Content="Everywhere" Click="OnQuickRule" Tag="allow-everywhere" AutomationProperties.Name="Allow everywhere" ToolTipService.ToolTip="Allow any address" />
+                                </StackPanel>
+                                <TextBlock Text="Block" Style="{StaticResource KpiLabelStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Internet" Click="OnQuickRule" Tag="block-internet" AutomationProperties.Name="Block the internet" ToolTipService.ToolTip="Block public addresses: a block rule wins over every allow rule" />
+                                    <Button Content="Local network" Click="OnQuickRule" Tag="block-local" AutomationProperties.Name="Block the local network" ToolTipService.ToolTip="Block private, link-local and multicast addresses" />
+                                    <Button Content="Everywhere" Click="OnQuickRule" Tag="block-everywhere" AutomationProperties.Name="Block everywhere" ToolTipService.ToolTip="Block the app completely in this direction" />
+                                </StackPanel>
+
+                                <Expander x:Name="OptionsExpander" Header="Direction, protocol, ports and profiles" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="10">
+                                        <StackPanel Orientation="Horizontal" Spacing="12">
+                                            <ComboBox x:Name="DirectionBox" Header="Direction" SelectedIndex="0" MinWidth="150">
+                                                <ComboBoxItem Content="Outbound" /><ComboBoxItem Content="Inbound" />
+                                            </ComboBox>
+                                            <ComboBox x:Name="ProtocolBox" Header="Protocol" SelectedIndex="0" MinWidth="110">
+                                                <ComboBoxItem Content="Any" /><ComboBoxItem Content="TCP" /><ComboBoxItem Content="UDP" />
+                                            </ComboBox>
+                                            <TextBox x:Name="PortsBox" Header="Ports (remote for outbound, local for inbound)" PlaceholderText="any, or e.g. 443, 8000-8100" MinWidth="260" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="12">
+                                            <TextBlock Text="Profiles:" VerticalAlignment="Center" />
+                                            <CheckBox x:Name="DomainBox" Content="Domain" IsChecked="True" />
+                                            <CheckBox x:Name="PrivateBox" Content="Private" IsChecked="True" />
+                                            <CheckBox x:Name="PublicBox" Content="Public" IsChecked="True" />
+                                        </StackPanel>
+                                        <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8"
+                                                   Text="These options apply to the next rule you add with the buttons above or below. &quot;As observed&quot; always uses the observed ports." />
+                                    </StackPanel>
+                                </Expander>
+
+                                <TextBlock x:Name="SubnetsTitle" Text="Where it connected" Style="{StaticResource CardTitleStyle}" Margin="0,6,0,0" />
+                                <ListView x:Name="SubnetList" SelectionMode="Multiple" MaxHeight="300" AutomationProperties.Name="Subnets this app connected to">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:SubnetItem">
+                                            <Grid Padding="0,4" ColumnSpacing="10" AutomationProperties.Name="{x:Bind AccessibleName}">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <StackPanel Spacing="2">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <TextBlock Text="{x:Bind Network}" FontFamily="Consolas" />
+                                                        <controls:StatusPill Text="{x:Bind ScopeText}" Status="{x:Bind ScopeKey}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{x:Bind Detail}" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="1" Text="{x:Bind CountText}" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Allow selected" Click="OnSubnetRule" Tag="allow" />
+                                    <Button Content="Block selected" Click="OnSubnetRule" Tag="block" />
+                                    <Button Content="Block selected for every app" Click="OnSubnetRule" Tag="block-all"
+                                            ToolTipService.ToolTip="One block rule for these subnets that applies to every program" />
+                                </StackPanel>
+                                <TextBlock x:Name="AppRulesTitle" Text="Rules that decide its traffic today" Style="{StaticResource CardTitleStyle}" Margin="0,6,0,0" />
+                                <TextBlock x:Name="AppRulesEmpty" Text="No existing rule decides this app's recorded connections: the profile default does." Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" TextWrapping="Wrap" />
+                                <StackPanel x:Name="AppRulesPanel" Spacing="4" />
+
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Effect -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel Spacing="12">
+                            <Grid>
+                                <TextBlock Text="Effect on the recorded traffic" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                <ProgressRing x:Name="Simulating" HorizontalAlignment="Right" Width="18" Height="18" IsActive="False" AutomationProperties.Name="Replaying the traffic" />
+                            </Grid>
+                            <TextBlock x:Name="LastChange" TextWrapping="Wrap" Visibility="Collapsed" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                <StackPanel Spacing="2"><TextBlock x:Name="KpiAllowed" Text="–" Style="{StaticResource KpiValueStyle}" /><TextBlock Text="Allowed with the plan" Style="{StaticResource KpiLabelStyle}" /><TextBlock x:Name="KpiAllowedDelta" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="2"><TextBlock x:Name="KpiBroken" Text="–" Style="{StaticResource KpiValueStyle}" /><TextBlock Text="Would stop working" Style="{StaticResource KpiLabelStyle}" /><TextBlock x:Name="KpiBrokenDelta" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                                <StackPanel Grid.Column="2" Spacing="2"><TextBlock x:Name="KpiFixed" Text="–" Style="{StaticResource KpiValueStyle}" /><TextBlock Text="Blocked today, allowed with the plan" Style="{StaticResource KpiLabelStyle}" TextWrapping="Wrap" /></StackPanel>
+                                <StackPanel Grid.Column="3" Spacing="2"><TextBlock x:Name="KpiUnknown" Text="–" Style="{StaticResource KpiValueStyle}" /><TextBlock Text="Not known (condition undecidable)" Style="{StaticResource KpiLabelStyle}" TextWrapping="Wrap" /></StackPanel>
+                            </Grid>
+                            <Grid ColumnSpacing="12" RowSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="130" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                <TextBlock Text="Today" VerticalAlignment="Center" />
+                                <controls:SegmentBar x:Name="BarNow" Grid.Column="1" Height="14" />
+                                <TextBlock Grid.Row="1" Text="With the plan" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <controls:SegmentBar x:Name="BarPlanned" Grid.Row="1" Grid.Column="1" Height="14" />
+                                <TextBlock Grid.Row="2" Text="Internet" VerticalAlignment="Center" />
+                                <controls:SegmentBar x:Name="BarInternet" Grid.Row="2" Grid.Column="1" />
+                                <TextBlock Grid.Row="3" Text="Local network" VerticalAlignment="Center" />
+                                <controls:SegmentBar x:Name="BarLocal" Grid.Row="3" Grid.Column="1" />
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="16" AutomationProperties.AccessibilityView="Raw">
+                                <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE73E;" FontSize="12" Foreground="{ThemeResource StatusGoodBrush}" /><TextBlock Text="Allowed" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE711;" FontSize="12" Foreground="{ThemeResource StatusCriticalBrush}" /><TextBlock Text="Blocked" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE9CE;" FontSize="12" Foreground="{ThemeResource StatusNeutralBrush}" /><TextBlock Text="Not known" Style="{StaticResource KpiLabelStyle}" /></StackPanel>
+                            </StackPanel>
+                            <TextBlock x:Name="DefaultsHint" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.85" />
+
+                            <TextBlock Text="Default actions" Style="{StaticResource CardTitleStyle}" Margin="0,4,0,0" />
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <TextBlock Text="Block outbound by default (default deny):" VerticalAlignment="Center" Width="270" />
+                                <CheckBox x:Name="DenyOutDomain" Content="Domain" AutomationProperties.Name="Block outbound by default: Domain" Click="OnDefaultsChanged" />
+                                <CheckBox x:Name="DenyOutPrivate" Content="Private" AutomationProperties.Name="Block outbound by default: Private" Click="OnDefaultsChanged" />
+                                <CheckBox x:Name="DenyOutPublic" Content="Public" AutomationProperties.Name="Block outbound by default: Public" Click="OnDefaultsChanged" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <TextBlock Text="Block inbound by default:" VerticalAlignment="Center" Width="270" />
+                                <CheckBox x:Name="DenyInDomain" Content="Domain" AutomationProperties.Name="Block inbound by default: Domain" Click="OnDefaultsChanged" />
+                                <CheckBox x:Name="DenyInPrivate" Content="Private" AutomationProperties.Name="Block inbound by default: Private" Click="OnDefaultsChanged" />
+                                <CheckBox x:Name="DenyInPublic" Content="Public" AutomationProperties.Name="Block inbound by default: Public" Click="OnDefaultsChanged" />
+                            </StackPanel>
+
+                            <TextBlock Text="Most affected apps" Style="{StaticResource CardTitleStyle}" Margin="0,4,0,0" />
+                            <TextBlock Text="Per app, the thin bar is today and the thick bar is with the plan. Select a name to work on that app." Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" TextWrapping="Wrap" />
+                            <TextBlock x:Name="AffectedEmpty" Text="No app changes yet." Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" />
+                            <StackPanel x:Name="AffectedPanel" Spacing="10" />
+                            <TextBlock x:Name="EffectNotes" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- The plan -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="PlanTitle" Text="Rules in the plan" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="PlanEmpty" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8"
+                                       Text="No rules yet. Choose an app and use the Allow or Block buttons. Rules are evaluated the way Windows does: a block rule wins over an allow rule, and the default action applies when no rule matches." />
+                            <StackPanel x:Name="PlanPanel" Spacing="6" />
+                            <TextBlock x:Name="TurnedOffTitle" Text="Existing rules turned off" Style="{StaticResource CardTitleStyle}" Margin="0,8,0,0" Visibility="Collapsed" />
+                            <StackPanel x:Name="TurnedOffPanel" Spacing="4" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Existing rules -->
+                    <Border Style="{StaticResource CardStyle}">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ExistingTitle" Text="Existing rules" Style="{StaticResource CardTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.85"
+                                       Text="The rules in Windows Firewall today, busiest first. Turn one off to see what would happen without it. The export switches such rules off (it never deletes them), and its -Remove switches them on again. Rules from Group Policy or MDM cannot be changed here." />
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="ExistingSearch" PlaceholderText="Search rules by name, program or service" TextChanged="OnExistingSearch" AutomationProperties.Name="Search existing rules" />
+                                <CheckBox x:Name="ExistingUsedOnly" Grid.Column="1" Content="Only rules that matched traffic" IsChecked="True" Click="OnExistingSearch" />
+                            </Grid>
+                            <StackPanel x:Name="ExistingPanel" Spacing="4" />
+                            <TextBlock x:Name="ExistingMore" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</Page>

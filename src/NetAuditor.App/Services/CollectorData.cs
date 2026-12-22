@@ -84,6 +84,11 @@ public sealed class CollectorData(string pipeName) : IAuditorData
         return Query<DraftCheckResult>(PipeVerbs.DraftCheck, args, ct);
     }
 
+    public Task<BuilderContextInfo> BuilderContextAsync(CancellationToken ct) => Query<BuilderContextInfo>(PipeVerbs.BuilderContext, [], ct);
+
+    public Task<NetAuditor.Core.Builder.BuilderEffect> BuilderSimulateAsync(NetAuditor.Core.Builder.BuilderPlan plan, CancellationToken ct) =>
+        Query<NetAuditor.Core.Builder.BuilderEffect>(PipeVerbs.BuilderSimulate, new() { ["plan"] = NetAuditor.Core.Builder.BuilderPlanner.PlanToJson(plan) }, ct);
+
     public Task<RulesetContextInfo> RulesetContextAsync(CancellationToken ct) => Query<RulesetContextInfo>(PipeVerbs.RulesetContext, [], ct);
 
     public Task<RulesetGenerateResult> RulesetGenerateAsync(IReadOnlyCollection<string> appKeys, CancellationToken ct) =>

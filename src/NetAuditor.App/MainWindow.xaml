@@ -72,6 +72,9 @@
                 <NavigationViewItem Content="Rule builder" Tag="builder" ToolTipService.ToolTip="Rule builder (Ctrl+9)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="Rules builder" Tag="rulesbuilder" ToolTipService.ToolTip="Rules builder: allow or block apps and see the effect on recorded traffic">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE71C;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Changes" Tag="changes" ToolTipService.ToolTip="Changes and undo (Ctrl+0)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE81C;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
