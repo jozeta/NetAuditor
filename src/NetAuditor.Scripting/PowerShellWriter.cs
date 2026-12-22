@@ -88,6 +88,22 @@ public static class PowerShellWriter
     // ---------------------------------------------------------------- shared script parts
 
     /// <summary>
+    /// First lines of every script: modules load only from the PowerShell and System32 folders, never from
+    /// a per-user module path (a standard user could otherwise plant a NetSecurity module that runs with
+    /// administrator rights), and nothing loads automatically.
+    /// </summary>
+    private const string SafeModules = """
+        $SystemModules = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')
+        $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') + ';' + $SystemModules
+        $PSModuleAutoLoadingPreference = 'None'
+        foreach ($m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security') {
+            Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', $m)) -ErrorAction Stop
+        }
+        foreach ($m in 'NetSecurity', 'ScheduledTasks') { Import-Module ([IO.Path]::Combine($SystemModules, $m)) -ErrorAction Stop }
+        """;
+
+
+    /// <summary>
     /// Functions every generated script uses: an admin-only state folder (refuses reparse points and
     /// folders owned by anyone but SYSTEM or Administrators), and the absolute path to netsh.exe.
     /// </summary>
@@ -96,6 +112,9 @@ public static class PowerShellWriter
         sb.AppendLine("""
             Set-StrictMode -Version 2.0
             $ErrorActionPreference = 'Stop'
+            """);
+        sb.AppendLine(SafeModules);
+        sb.AppendLine("""
             $Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
             $AdminSids = @('S-1-5-18', 'S-1-5-32-544')   # SYSTEM, Administrators
 
@@ -410,10 +429,14 @@ public static class PowerShellWriter
             sb.AppendLine("""
                 if ($Failed.Count -gt 0) {
                     Write-Warning 'Some rules failed, so the profile defaults were not changed. Fix the failures and run the script again.'
+                } elseif (Get-ScheduledTask -TaskName $RollbackTask -TaskPath $RollbackTaskPath -ErrorAction SilentlyContinue) {
+                    # A pending rollback must keep restoring the configuration from before the first run;
+                    # replacing it with a backup taken now would make it restore the new configuration.
+                    Write-Warning 'A timed rollback from an earlier run is still pending. Run the script with -ConfirmWorking to keep the change, or wait for the rollback, then run it again.'
                 } elseif ($Cmdlet.ShouldProcess(($Defaults | ForEach-Object { '{0} {1}' -f $_.Profile, $_.Direction }) -join ', ', 'Set the default action to Block')) {
                     if ($Backup) { Register-FirewallRollback $RollbackTask $Backup $RollbackMinutes }
                     $state = Get-ExportState
-                    $state.Backup = $Backup
+                    if (-not $state.Backup) { $state.Backup = $Backup }
                     $previous = New-Object Collections.Generic.List[object]
                     foreach ($x in @($state.Defaults)) { $previous.Add($x) }
                     foreach ($d in $Defaults) {
@@ -460,6 +483,7 @@ public static class PowerShellWriter
         sb.Append("# ").AppendLine(PsEscaper.Comment($"{ProductInfo.Name} change set {set.Id}: {set.Title}"));
         sb.AppendLine("Set-StrictMode -Version 2.0");
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
         sb.Append("$RuleGroup = ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup));
         sb.AppendLine("""
             $Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
@@ -540,6 +564,7 @@ public static class PowerShellWriter
         sb.AppendLine("#Requires -RunAsAdministrator");
         sb.AppendLine("Set-StrictMode -Version 2.0");
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
         sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
         RollbackFunctions(sb);
         sb.Append("Register-FirewallRollback ").Append(PsEscaper.SingleQuoted(taskName)).Append(' ').Append(PsEscaper.SingleQuoted(backupFile)).Append(' ').AppendLine(Num(minutes));
@@ -554,6 +579,7 @@ public static class PowerShellWriter
         sb.AppendLine("#Requires -RunAsAdministrator");
         sb.AppendLine("Set-StrictMode -Version 2.0");
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
         sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
         RollbackFunctions(sb);
         sb.Append("Unregister-FirewallRollback ").AppendLine(PsEscaper.SingleQuoted(taskName));

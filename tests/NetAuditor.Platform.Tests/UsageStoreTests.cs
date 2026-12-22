@@ -155,6 +155,17 @@ public sealed class UsageStoreTests : IDisposable
         Assert.Single(q.RuleTraffic("{web}", T0.AddDays(-1), 5000, @"C:\a\browser.exe", unverified: true));
         Assert.Equal(601, q.RuleTraffic("{web}", T0.AddDays(-1), 5000, @"C:\a\browser.exe", unverified: false).Count);
         Assert.Empty(q.RuleApplications("{other}", T0.AddDays(-1), 50));
+
+        // The draft replay sees each connection shape once, with its count.
+        var shapes = q.DraftFlows(T0.AddDays(-1), 1000);
+        Assert.Equal(603, shapes.Sum(f => f.Count));
+        Assert.Equal(200, shapes.Single(f => f.RemoteAddress!.ToString() == "203.0.113.0").Count);
+        var draft = new NetAuditor.Core.Planning.RuleDraft
+        {
+            Id = "0123456789abcdef0123456789abcdef", DisplayName = "browser", Program = @"C:\a\browser.exe", Protocol = "TCP", RemotePorts = ["443"],
+        };
+        var preview = NetAuditor.Core.Planning.DraftChecker.Preview(draft, shapes, _ => null);
+        Assert.Equal(601, preview.Matched); // 600 verified plus the event-only one at the same path
     }
 
     [Fact]

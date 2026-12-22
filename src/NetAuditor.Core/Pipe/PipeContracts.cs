@@ -25,9 +25,11 @@ public static class PipeVerbs
     public const string Rules = "rules";
     public const string NewSince = "new-since";
     public const string Traffic = "traffic";
+    /// <summary>Replays a rule draft over the recorded history and compares it with the current rules. Changes nothing.</summary>
+    public const string DraftCheck = "draft-check";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
-        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic };
+        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic, DraftCheck };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -303,3 +305,11 @@ public sealed record NewSinceInfo(DateTime SinceUtc, IReadOnlyList<NewItem> Appl
 
 /// <summary>Traffic per hour, from the hourly summary (bytes are attributed to the hour they were counted in).</summary>
 public sealed record TrafficPoint(DateTime HourUtc, long Flows, long BytesSent, long BytesReceived);
+
+/// <summary>Result of <c>draft-check</c>: what a draft would have matched, how it relates to existing rules, and the profile settings it depends on.</summary>
+public sealed record DraftCheckResult(
+    int Days,
+    Planning.DraftPreview Preview,
+    List<Planning.DraftRelation> Relations,
+    List<Firewall.FirewallProfileSettings> Profiles,
+    DateTime RulesReadUtc);

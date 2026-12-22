@@ -6,7 +6,7 @@ namespace NetAuditor.Core.Planning;
 /// <summary>One observed connection, as the history preview needs it.</summary>
 public sealed record HistoryFlow(
     string? Program, string? Service, RuleDirection Direction, int Protocol, IPAddress? RemoteAddress, int? RemotePort, int? LocalPort,
-    FirewallProfiles Profile, string? PackageSid = null);
+    FirewallProfiles Profile, string? PackageSid = null, long Count = 1);
 
 public enum DraftRelationKind
 {
@@ -24,10 +24,10 @@ public enum DraftRelationKind
 
 public sealed record DraftRelation(string RuleId, string DisplayName, RuleOrigin Origin, DraftRelationKind Kind, bool Certain, string Text);
 
-public sealed record ProgramCount(string Program, int Connections);
+public sealed record ProgramCount(string Program, long Connections);
 
 /// <summary>What the draft would have matched in the history: counts per program, and programs other than the intended one.</summary>
-public sealed record DraftPreview(int Evaluated, int Matched, int Unknown, IReadOnlyList<ProgramCount> Programs, IReadOnlyList<ProgramCount> OtherPrograms);
+public sealed record DraftPreview(long Evaluated, long Matched, long Unknown, IReadOnlyList<ProgramCount> Programs, IReadOnlyList<ProgramCount> OtherPrograms);
 
 /// <summary>Compares a draft with the existing rules and replays it over the recorded connections.</summary>
 public static class DraftChecker
@@ -70,12 +70,12 @@ public static class DraftChecker
         var rule = draft.ToFirewallRule();
         string? ruleProgram = ProgramPaths.Normalize(rule.Program, environment);
         string? intended = ProgramPaths.Normalize(intendedProgram ?? draft.Program, environment);
-        int evaluated = 0, matched = 0, unknown = 0;
-        var perProgram = new Dictionary<string, (string Shown, int Count)>(StringComparer.Ordinal);
+        long evaluated = 0, matched = 0, unknown = 0;
+        var perProgram = new Dictionary<string, (string Shown, long Count)>(StringComparer.Ordinal);
         foreach (var f in flows)
         {
             if (f.Direction != draft.Direction || (f.Profile & rule.Profiles) == 0) continue;
-            evaluated++;
+            evaluated += f.Count;
             var q = new FlowQuery
             {
                 Direction = f.Direction, Profile = f.Profile, Protocol = f.Protocol, LocalPort = f.LocalPort, RemotePort = f.RemotePort,
@@ -85,11 +85,11 @@ public static class DraftChecker
             switch (RuleEvaluator.Matches(rule, ruleProgram, q, program))
             {
                 case Match.Yes:
-                    matched++;
+                    matched += f.Count;
                     string key = program ?? "";
-                    perProgram[key] = (f.Program ?? "(unknown program)", perProgram.GetValueOrDefault(key).Count + 1);
+                    perProgram[key] = (f.Program ?? "(unknown program)", perProgram.GetValueOrDefault(key).Count + f.Count);
                     break;
-                case Match.Unknown: unknown++; break;
+                case Match.Unknown: unknown += f.Count; break;
             }
         }
         var programs = perProgram.OrderByDescending(kv => kv.Value.Count).Select(kv => (kv.Key, new ProgramCount(kv.Value.Shown, kv.Value.Count))).ToList();

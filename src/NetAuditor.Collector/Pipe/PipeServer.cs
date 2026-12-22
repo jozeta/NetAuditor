@@ -9,6 +9,7 @@ using NetAuditor.Collector.Storage;
 using NetAuditor.Core;
 using NetAuditor.Core.Assessment;
 using NetAuditor.Core.Pipe;
+using NetAuditor.Core.Planning;
 using NetAuditor.Core.Usage;
 
 namespace NetAuditor.Collector.Pipe;
@@ -158,6 +159,7 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.Rules => Rules(),
                 PipeVerbs.NewSince => NewSince(args),
                 PipeVerbs.Traffic => _queries.Traffic(Since(args, TimeSpan.FromHours(24))),
+                PipeVerbs.DraftCheck => DraftCheck(args),
                 _ => throw new InvalidOperationException("unreachable"),
             };
             return new PipeResponse(ProductInfo.PipeProtocolVersion, true, null, JsonSerializer.SerializeToElement(data, PipeJson.Options));
@@ -214,6 +216,28 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
         return new ExposureInfo(view.ReadUtc, fw.ListenersReadUtc, view.Network.ActiveProfiles.ToString(), [.. rows.Select(x => new ExposureItem(
             x.Endpoint.Protocol == 6 ? "TCP" : "UDP", x.Endpoint.Port, x.Endpoint.LocalAddress.ToString(), x.Endpoint.Pid, x.Endpoint.ProgramPath,
             x.Endpoint.ServiceName, x.Profile.ToString(), x.Decision.ToString(), x.Basis.ToString(), [.. x.DecidingRules, .. x.PossibleRules.Select(p => p + " (possible)")], [.. x.Reasons]))]);
+    }
+
+    /// <summary>A rule draft replayed over 30 days of history and compared with the current rules. Read-only.</summary>
+    private DraftCheckResult DraftCheck(Dictionary<string, string> args)
+    {
+        var view = state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
+        if (!args.TryGetValue("draft", out var json) || json.Length > 64 * 1024) throw new ArgumentException("draft must be a rule draft (at most 64 KiB of JSON).");
+        RuleDraft draft;
+        try { draft = JsonSerializer.Deserialize<RuleDraft>(json, PipeJson.Options) ?? throw new ArgumentException("draft is empty."); }
+        catch (JsonException) { throw new ArgumentException("draft is not a valid rule draft."); }
+        var errors = RuleDraftValidator.Validate(draft).Where(p => p.IsError).ToList();
+        if (errors.Count > 0) throw new ArgumentException(errors[0].Text);
+        string? intended = args.TryGetValue("app", out var app) ? Program(args) : null;
+
+        const int days = 30;
+        var flows = _queries.DraftFlows(DateTime.UtcNow.AddDays(-days), 200_000);
+        var preview = DraftChecker.Preview(draft, flows, view.Environment, intended);
+        var relations = DraftChecker.Relations(draft, view.Snapshot.Rules, view.Environment);
+        return new DraftCheckResult(days, preview with
+        {
+            Programs = [.. preview.Programs.Take(50)], OtherPrograms = [.. preview.OtherPrograms.Take(50)],
+        }, [.. relations.Take(100)], [.. view.Snapshot.Profiles], view.ReadUtc);
     }
 
     private static string? Program(Dictionary<string, string> args) =>

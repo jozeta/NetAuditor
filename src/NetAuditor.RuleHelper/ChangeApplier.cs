@@ -92,9 +92,20 @@ internal static class ChangeApplier
         progress("Applying the reviewed changes…");
         string scriptFile = Path.Combine(ProductInfo.ScriptsDirectory, set.Id + ".ps1");
         File.WriteAllText(scriptFile, prepared.Script, PowerShellWriter.FileEncoding);
-        var (exit, output) = Run(
-            SystemTool("WindowsPowerShell", "v1.0", "powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile], ScriptTimeout);
+        // From here on the firewall may have changed: every outcome, including a timeout, is read back and recorded,
+        // so the undo plan and the backup stay available.
+        int exit;
+        string output;
+        try
+        {
+            (exit, output) = Run(
+                SystemTool("WindowsPowerShell", "v1.0", "powershell.exe"),
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile], ScriptTimeout);
+        }
+        catch (Exception e) when (e is TimeoutException or IOException or System.ComponentModel.Win32Exception)
+        {
+            (exit, output) = (-1, e.Message);
+        }
 
         progress("Reading the firewall back to verify…");
         IReadOnlyList<string> problems;
@@ -148,6 +159,19 @@ internal static class ChangeApplier
         SaveRecord(record with { UndoneBy = byId });
     }
 
+    /// <summary>
+    /// The elevated child gets the user's environment, which a standard user can change (HKCU\Environment).
+    /// Variables that make a process load other code are removed, and modules load only from System32.
+    /// </summary>
+    private static void ScrubEnvironment(ProcessStartInfo psi)
+    {
+        string[] prefixes = ["COR_", "CORECLR_", "COMPLUS_", "DOTNET_", "PSEXECUTIONPOLICY"];
+        foreach (var key in psi.Environment.Keys.ToList())
+            if (prefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                psi.Environment.Remove(key);
+        psi.Environment["PSModulePath"] = SystemTool("WindowsPowerShell", "v1.0", "Modules");
+    }
+
     /// <summary>Starts a system tool by absolute path, never through PATH or the current directory (CWE-426).</summary>
     private static (int ExitCode, string Output) Run(string exe, string[] arguments, TimeSpan timeout)
     {
@@ -157,6 +181,7 @@ internal static class ChangeApplier
             WorkingDirectory = Environment.SystemDirectory,
         };
         foreach (var a in arguments) psi.ArgumentList.Add(a);
+        ScrubEnvironment(psi);
         using var process = Process.Start(psi) ?? throw new IOException($"{exe} could not be started.");
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();

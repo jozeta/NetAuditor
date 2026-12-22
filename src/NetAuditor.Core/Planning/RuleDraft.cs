@@ -73,6 +73,13 @@ public sealed partial record RuleDraft
         ArgumentNullException.ThrowIfNull(rule);
         var id = IdFromDescription(rule.Description);
         if (id is null || rule.Id != $"{ProductInfo.Name}-{id}") return null;
+        // Only a rule whose every condition a draft can express is recreated from its reading; anything
+        // else (unreadable parts, owners, interfaces, IPsec, edge traversal, dynamic keywords) would come
+        // back wider. The undo then restores the backup instead.
+        if (rule.Unreadable != UnreadableParts.None || rule.Owner is not null || !rule.Interfaces.IsDefaultOrEmpty
+            || !rule.SecurityConditions.IsDefaultOrEmpty || !rule.RemoteDynamicKeywords.IsDefaultOrEmpty
+            || rule.EdgeTraversal != EdgeTraversal.Block || rule.Action is not (RuleAction.Allow or RuleAction.Block))
+            return null;
         string description = rule.Description!.Replace($"[{ProductInfo.Name} id={id}]", "", StringComparison.Ordinal).Trim();
         return new RuleDraft
         {
@@ -166,12 +173,15 @@ public static partial class RuleDraftValidator
                 Error("Program", "Windows Firewall does not support wildcards in program paths. Name one program.");
             if (!(PathPattern().IsMatch(program) || program.Equals("System", StringComparison.OrdinalIgnoreCase)))
                 Error("Program", "The program must be a full path (for example C:\\… or %ProgramFiles%\\…), or System.");
-            if (FileName(program).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) && (d.Service is null or "" or "*"))
+            if (FileName(program).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(d.Service))
                 Error("Service", "svchost.exe runs many Windows services. A rule for it must name one service; otherwise it allows all of them.");
-            if (IsScriptHost(program) && d.Action == RuleAction.Allow && d.RemoteAddresses.Length == 0)
-                Error("RemoteAddresses", $"{FileName(program)} can run any script. An allow rule for it must name the destination addresses it may reach.");
+            if (IsScriptHost(program) && d.Action == RuleAction.Allow && CoversAnyDestination(d.RemoteAddresses))
+                Error("RemoteAddresses", $"{FileName(program)} can run any script. An allow rule for it must name the destination addresses it may reach, not any address or the whole internet.");
         }
-        if (d.Service is { Length: > 0 } service && service != "*" && !ServicePattern().IsMatch(service))
+        // "Any" and "*" mean every service to Windows: a rule must name one service or none.
+        if (d.Service is { } service && (service.Trim().Equals("Any", StringComparison.OrdinalIgnoreCase) || service.Trim() == "*"))
+            Error("Service", "Name one service. \"Any\" or \"*\" would match every Windows service.");
+        else if (d.Service is { Length: > 0 } named && !ServicePattern().IsMatch(named))
             Error("Service", "A service is named by its short name (letters, digits, _ . - $), at most 256 characters.");
         if (!string.IsNullOrEmpty(d.PolicyAppId) && !string.IsNullOrEmpty(d.Service))
             Error("PolicyAppId", "Windows does not allow an App Control tag and a service in the same rule (Firewall CSP).");
@@ -180,6 +190,20 @@ public static partial class RuleDraftValidator
         if (d.PackageSid is { Length: > 0 } sid && !PackagePattern().IsMatch(sid))
             Error("PackageSid", "A package is identified by its AppContainer SID (S-1-15-2-…).");
         return p;
+    }
+
+    /// <summary>True for an empty list, "Any", all IPv4 or all IPv6 addresses, or the Internet keyword. Unparseable lists are reported elsewhere.</summary>
+    private static bool CoversAnyDestination(ImmutableArray<string> addresses)
+    {
+        try
+        {
+            var set = AddressSet.Parse(addresses);
+            var allV4 = IntervalSet.Range(0, uint.MaxValue);
+            var allV6 = IntervalSet.Range(0, UInt128.MaxValue);
+            return set.IsAny || allV4.IsSubsetOf(set.V4) || allV6.IsSubsetOf(set.V6)
+                || set.Keywords.Contains("Internet", StringComparer.OrdinalIgnoreCase);
+        }
+        catch (FormatException) { return false; }
     }
 
     internal static string FileName(string path)

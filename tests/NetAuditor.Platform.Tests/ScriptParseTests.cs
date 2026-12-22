@@ -21,7 +21,7 @@ public class ScriptParseTests
 
     private static readonly HashSet<string> Allowed = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Set-StrictMode", "Join-Path", "Test-Path", "Get-Item", "Get-Acl", "Set-Acl", "New-Item", "New-Object", "Get-Date", "Out-Null",
+        "Set-StrictMode", "Import-Module", "Join-Path", "Test-Path", "Get-Item", "Get-Acl", "Set-Acl", "New-Item", "New-Object", "Get-Date", "Out-Null",
         "Get-NetFirewallRule", "New-NetFirewallRule", "Remove-NetFirewallRule", "Enable-NetFirewallRule", "Disable-NetFirewallRule",
         "Get-NetFirewallProfile", "Set-NetFirewallProfile", "Where-Object", "ForEach-Object", "Write-Host", "Write-Warning", "Write-Output",
         "Get-Content", "Set-Content", "ConvertFrom-Json", "ConvertTo-Json", "Remove-Item", "Get-Service",

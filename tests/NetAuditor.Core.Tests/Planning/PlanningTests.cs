@@ -67,6 +67,11 @@ public class RuleDraftTests
     [InlineData("no profiles")]
     [InlineData("bad id")]
     [InlineData("AllowBypass")]
+    [InlineData("script host to all IPv4")]
+    [InlineData("script host to Any")]
+    [InlineData("script host to the internet")]
+    [InlineData("svchost with Any service")]
+    [InlineData("any service")]
     public void Invalid_drafts_are_refused(string what)
     {
         var d = what switch
@@ -84,6 +89,11 @@ public class RuleDraftTests
             "no profiles" => Draft(x => x with { Profiles = FirewallProfiles.None }),
             "bad id" => Draft(x => x with { Id = "../x" }),
             "AllowBypass" => Draft(x => x with { Action = RuleAction.AllowBypass }),
+            "script host to all IPv4" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["0.0.0.0/0"] }),
+            "script host to Any" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["Any"] }),
+            "script host to the internet" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["Internet"] }),
+            "svchost with Any service" => Draft(x => x with { Program = @"%SystemRoot%\System32\svchost.exe", Service = " any " }),
+            "any service" => Draft(x => x with { Service = "*" }),
             _ => throw new ArgumentException(what),
         };
         Assert.Contains(RuleDraftValidator.Validate(d), p => p.IsError);
@@ -438,6 +448,31 @@ public class PowerShellTests
             Assert.Contains(required, script, StringComparison.Ordinal);
         Assert.DoesNotContain("Set-NetFirewallProfile", script, StringComparison.Ordinal); // defaults only when selected
         Assert.DoesNotContain("\nline two", script, StringComparison.Ordinal);           // a description cannot break into code
+        // Modules load from System32 only, before any firewall cmdlet runs.
+        int modules = script.IndexOf("$env:PSModulePath =", StringComparison.Ordinal);
+        Assert.True(modules > 0 && modules < script.IndexOf("Get-NetFirewall", StringComparison.Ordinal));
+        Assert.Contains("$PSModuleAutoLoadingPreference = 'None'", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RuleHelper_scripts_also_pin_the_module_path()
+    {
+        var set = new ChangeSet { Id = "fedcba9876543210fedcba9876543210", Title = "t", CreatedUtc = DateTime.UtcNow, Operations = [ChangeOperation.Create(Draft)] };
+        foreach (var script in new[] { PowerShellWriter.ChangeSetScript(set, new Dictionary<string, string>()), PowerShellWriter.RegisterRollbackScript("t", @"C:\b.wfw", 10), PowerShellWriter.UnregisterRollbackScript("t") })
+            Assert.Contains("$env:PSModulePath =", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_pending_rollback_is_never_replaced()
+    {
+        string script = PowerShellWriter.StandaloneExport(new ExportRequest
+        {
+            Rules = [Draft], ExportId = "abcdef0123456789abcdef0123456789", Title = "Test", DefaultDenyOutbound = FirewallProfiles.Public,
+        });
+        int check = script.IndexOf("still pending", StringComparison.Ordinal);
+        int register = script.IndexOf("Register-FirewallRollback $RollbackTask", StringComparison.Ordinal);
+        Assert.True(check > 0 && check < register);
+        Assert.Contains("if (-not $state.Backup) { $state.Backup = $Backup }", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -553,5 +588,10 @@ public class VerificationTests
         Assert.Equal("why", draft.Description);
         Assert.Empty(ChangeVerifier.Differences(draft, rule, Env));
         Assert.Null(RuleDraft.FromCreatedRule(rule with { Id = "{other}" }));
+        // Conditions a draft cannot express must not be silently dropped (the undo would widen the rule).
+        Assert.Null(RuleDraft.FromCreatedRule(rule with { Unreadable = UnreadableParts.Addresses }));
+        Assert.Null(RuleDraft.FromCreatedRule(rule with { Owner = "S-1-5-21-1-2-3-1001" }));
+        Assert.Null(RuleDraft.FromCreatedRule(rule with { Interfaces = ["Ethernet"] }));
+        Assert.Null(RuleDraft.FromCreatedRule(rule with { SecurityConditions = ["Authentication=Required"] }));
     }
 }

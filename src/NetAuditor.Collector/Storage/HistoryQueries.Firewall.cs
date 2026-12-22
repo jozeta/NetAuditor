@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Planning;
 using NetAuditor.Core.Model;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Core.Usage;
@@ -185,6 +186,37 @@ public sealed partial class HistoryQueries
                 ((TransportProtocol)r.GetInt32(4)).ToString(), ((FlowDirection)r.GetInt32(5)).ToString(),
                 Ep(r.GetString(6), r.GetInt32(7))!, Ep(r.GetString(8), r.GetInt32(9))!, S(r, 10), ((RuleCredit)r.GetInt32(11)).ToString(),
                 r.IsDBNull(12) ? null : ((FirewallProfiles)r.GetInt32(12)).ToString(), r.GetInt64(13), r.GetInt64(14), r.GetInt64(15) == 1));
+        return rows;
+    }
+
+    /// <summary>
+    /// Distinct connection shapes since a time, with how often each occurred, for replaying a rule draft.
+    /// Verified and event-only paths stay apart; at most <paramref name="limit"/> shapes, most frequent first.
+    /// </summary>
+    public List<HistoryFlow> DraftFlows(DateTime sinceUtc, int limit)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.path, NULLIF(f.service, ''), f.direction, f.protocol, f.remote_addr, f.remote_port, f.local_port, f.profile, p.package, COUNT(*)
+            FROM flow f JOIN process p ON p.id = f.process_id
+            WHERE f.last_seen_ms >= $since AND f.direction IN (1, 2) AND f.profile IS NOT NULL
+            GROUP BY lower(COALESCE(p.path, '')), f.service, f.direction, f.protocol, f.remote_addr, f.remote_port,
+                     CASE WHEN f.direction = 2 THEN f.local_port ELSE 0 END, f.profile, p.package
+            ORDER BY 10 DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
+        cmd.Parameters.AddWithValue("$limit", limit);
+        var rows = new List<HistoryFlow>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var direction = (FlowDirection)r.GetInt32(2) == FlowDirection.Inbound ? RuleDirection.Inbound : RuleDirection.Outbound;
+            // An unparseable stored address stays unknown (null): the evaluator then treats address conditions as Unknown.
+            var remote = System.Net.IPAddress.TryParse(r.GetString(4), out var parsed) ? parsed : null;
+            rows.Add(new HistoryFlow(S(r, 0), S(r, 1), direction, r.GetInt32(3), remote, r.GetInt32(5), r.GetInt32(6),
+                (FirewallProfiles)r.GetInt32(7), S(r, 8), r.GetInt64(9)));
+        }
         return rows;
     }
 
