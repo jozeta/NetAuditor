@@ -71,8 +71,9 @@ public static unsafe class ProcessInspector
 
     /// <summary>
     /// Image path of the process <paramref name="pid"/>, but only if it is the instance that started
-    /// at <paramref name="createTimeUtc"/> (PIDs are reused). The kernel tracks renames of the image,
-    /// so this is the file the process really runs. Null if the process has exited or differs.
+    /// at <paramref name="createTimeUtc"/> (PIDs are reused). Null if the process has exited or differs.
+    /// This is a path, not a file object: it does not prove that the file now at this path is the
+    /// one the process runs (it could have been renamed away and replaced).
     /// </summary>
     public static string? ImagePathIfSameInstance(int pid, DateTime createTimeUtc, TimeSpan tolerance)
     {

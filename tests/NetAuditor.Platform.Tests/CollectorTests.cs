@@ -81,6 +81,23 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void Unpinned_observation_is_never_upgraded_by_a_later_verified_result()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            long early = store.UpsertProcess(new ProcessRecord { Key = new ProcessKey(10, T0), ImagePath = @"C:\app\x.exe" }, "", T0);
+            long later = store.UpsertProcess(new ProcessRecord { Key = new ProcessKey(11, T0.AddMinutes(1)), ImagePath = @"C:\app\x.exe" }, "", T0);
+            var unpinned = new Platform.Identity.FileIdentity(@"C:\app\x.exe", 1, T0, "AB12", null, null, Platform.Identity.SignatureStatus.Error,
+                Platform.Identity.SignatureKind.None, null, "open for writing", PathMatchesRunningProcess: false, Pinned: false);
+            store.UpsertFileIdentity(unpinned, early, T0);
+            store.UpsertFileIdentity(unpinned with { Signature = Platform.Identity.SignatureStatus.Valid, Pinned = true, SignatureDetail = null }, later, T0);
+        }
+        var rows = new HistoryQueries(Db).Processes(10).ToDictionary(r => r.Pid);
+        Assert.Equal("Error", rows[10].SignatureStatus);
+        Assert.Equal("Valid", rows[11].SignatureStatus);
+    }
+
+    [Fact]
     public void Directory_created_by_a_standard_user_is_not_trusted()
     {
         // Under %ProgramData% a standard user can pre-create the folder; such a folder must be moved aside.

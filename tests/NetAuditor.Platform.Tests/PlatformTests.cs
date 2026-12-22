@@ -235,7 +235,7 @@ public class FileIdentityTests
     }
 
     [Fact]
-    public void Running_image_is_confirmed_only_for_the_same_process_instance()
+    public void Path_match_is_checked_only_for_the_same_process_instance()
     {
         using var me = Process.GetCurrentProcess();
         var start = me.StartTime.ToUniversalTime();
@@ -245,7 +245,7 @@ public class FileIdentityTests
         Assert.Null(ProcessInspector.ImagePathIfSameInstance(me.Id, start.AddSeconds(-10), tolerance)); // a reused PID
 
         var id = new FileIdentityReader().Read(image, pinned => string.Equals(pinned, image, StringComparison.OrdinalIgnoreCase))!;
-        Assert.True(id.RunningImageConfirmed);
+        Assert.True(id.PathMatchesRunningProcess);
     }
 
     [Fact]

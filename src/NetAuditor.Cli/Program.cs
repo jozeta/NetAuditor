@@ -72,9 +72,9 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
             {
                 p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path ?? "?", p.Services ?? "",
                 p.SignatureStatus ?? "pending", p.Publisher ?? "", p.FileVersion ?? "", p.Sha256 is not { Length: >= 12 } ? "" : p.Sha256[..12] + "…",
-                p.SignatureStatus is null ? "" : p.ImageConfirmed == true ? "running image" : "path only",
+                p.SignatureStatus is null ? "" : p.PathMatchesRunningProcess == true ? "path, process running" : "path only",
             }), "PID", "STARTED", "PATH", "SERVICES", "SIGNATURE", "PUBLISHER", "VERSION", "SHA-256", "MATCHED BY");
-            Console.WriteLine("Matched by: running image = the kernel confirmed the process ran this file; path only = the file now at that path (not proven).");
+            Console.WriteLine("Matched by: the identity is of the file at the process's path. \"process running\" = the process still reported that path when the file was checked. Neither proves the file is what ran.");
             break;
         case PipeVerbs.Coverage:
             var cov = data.Deserialize<CoverageInfo>(PipeJson.Options)!;

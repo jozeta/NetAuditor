@@ -69,9 +69,10 @@ public sealed record ProcessRow(
     string? SignatureStatus,
     string? Publisher,
     DateTime FirstSeenUtc,
-    // True: the kernel confirmed the process ran exactly the hashed file. False or null: the
-    // identity is of the file found at that path, not proven to be what ran (e.g. the process had exited).
-    bool? ImageConfirmed = null);
+    // True: while the file was pinned, the same process instance still reported this path as its
+    // image. That is a path match, not proof that this content is what runs. False or null: the
+    // identity is only of the file found at that path (e.g. the process had already exited).
+    bool? PathMatchesRunningProcess = null);
 
 /// <summary>Health of one data source, as shown on the Coverage page.</summary>
 public sealed record SourceHealthRow(string Source, string State, DateTime? LastEventUtc, long Events, long EventsLost, long Errors, string? Detail);

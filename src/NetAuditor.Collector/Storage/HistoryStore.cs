@@ -102,7 +102,7 @@ public sealed class HistoryStore : IDisposable
         {
             string parent = System.IO.Path.GetDirectoryName(dir)!, name = System.IO.Path.GetFileName(dir);
             string? fallback = Directory.EnumerateDirectories(parent, name + ".fallback-*")
-                .FirstOrDefault(d => IsTrusted(new DirectoryInfo(d)));
+                .FirstOrDefault(IsTrustedNoThrow);
             if (fallback is null)
             {
                 fallback = System.IO.Path.Combine(parent, $"{name}.fallback-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8))}");
@@ -116,6 +116,12 @@ public sealed class HistoryStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Key linking a process to an identity row. An unpinned read gets its own key, so a later
+    /// verified result for the same path and hash can never upgrade that process.
+    /// </summary>
+    private static string JoinKey(FileIdentity f) => f.Sha256 is null ? "" : f.Pinned ? f.Sha256 : "unpinned:" + f.Sha256;
+
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdminsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
 
@@ -128,6 +134,14 @@ public sealed class HistoryStore : IDisposable
             security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         security.SetOwner(AdminsSid);
         return security;
+    }
+
+    /// <summary>A candidate that cannot even be inspected (planted with a hostile ACL) is untrusted.</summary>
+    private static bool IsTrustedNoThrow(string dir)
+    {
+        try { return IsTrusted(new DirectoryInfo(dir)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                                   or InvalidOperationException or IdentityNotMappedException) { return false; }
     }
 
     internal static bool IsTrusted(DirectoryInfo info)
@@ -163,7 +177,7 @@ public sealed class HistoryStore : IDisposable
                     id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, start_ms INTEGER NOT NULL, exit_ms INTEGER,
                     path TEXT, parent_pid INTEGER, parent_start_ms INTEGER, user_sid TEXT, package TEXT,
                     services TEXT, started_before_collector INTEGER NOT NULL, first_seen_ms INTEGER NOT NULL,
-                    sha256 TEXT, image_confirmed INTEGER,
+                    sha256 TEXT, path_matches_running INTEGER,
                     UNIQUE(pid, start_ms));
                 CREATE TABLE file_identity(
                     path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT,
@@ -264,10 +278,10 @@ public sealed class HistoryStore : IDisposable
     public void UpsertFileIdentity(FileIdentity f, long processRowId, DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(f);
-        using (var link = Cmd("UPDATE process SET sha256 = $h, image_confirmed = $c WHERE id = $id;"))
+        using (var link = Cmd("UPDATE process SET sha256 = $h, path_matches_running = $c WHERE id = $id;"))
         {
-            link.Parameters.AddWithValue("$h", f.Sha256 ?? "");
-            link.Parameters.AddWithValue("$c", f.RunningImageConfirmed is { } c ? (c ? 1 : 0) : DBNull.Value);
+            link.Parameters.AddWithValue("$h", JoinKey(f));
+            link.Parameters.AddWithValue("$c", f.PathMatchesRunningProcess is { } c ? (c ? 1 : 0) : DBNull.Value);
             link.Parameters.AddWithValue("$id", processRowId);
             link.ExecuteNonQuery();
         }
@@ -278,7 +292,7 @@ public sealed class HistoryStore : IDisposable
         cmd.Parameters.AddWithValue("$p", f.Path);
         cmd.Parameters.AddWithValue("$s", f.Size);
         cmd.Parameters.AddWithValue("$m", Ms(f.LastWriteUtc));
-        cmd.Parameters.AddWithValue("$h", f.Sha256 ?? "");
+        cmd.Parameters.AddWithValue("$h", JoinKey(f));
         cmd.Parameters.AddWithValue("$v", (object?)f.FileVersion ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$pr", (object?)f.ProductName ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$st", f.Signature.ToString());

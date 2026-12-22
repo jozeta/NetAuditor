@@ -94,7 +94,7 @@ public sealed class HistoryQueries(string databasePath)
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT p.pid, p.start_ms, p.exit_ms, p.path, p.parent_pid, p.user_sid, p.services,
-                   fi.sha256, fi.version, fi.sig_status, fi.publisher, p.first_seen_ms, p.image_confirmed
+                   fi.sha256, fi.version, fi.sig_status, fi.publisher, p.first_seen_ms, p.path_matches_running
             FROM process p
             LEFT JOIN file_identity fi ON fi.path = p.path AND fi.sha256 = p.sha256
             ORDER BY p.first_seen_ms DESC LIMIT $limit;

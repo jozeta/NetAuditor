@@ -25,7 +25,8 @@ public sealed record FileIdentity(
     SignatureKind SignatureKind,
     string? Publisher,
     string? SignatureDetail,
-    bool? RunningImageConfirmed = null);
+    bool? PathMatchesRunningProcess = null,
+    bool Pinned = true);
 
 /// <summary>
 /// Computes SHA-256, version info and Authenticode status (embedded or catalog signature).
@@ -49,11 +50,12 @@ public sealed unsafe class FileIdentityReader
     private readonly DevicePathConverter _devices = new();
 
     /// <summary>
-    /// Returns null when the file does not exist. <paramref name="confirmRunningImage"/>, if given, is
-    /// called while the file is held open (it cannot be renamed or replaced then) and should return
-    /// true only if the process being checked runs exactly this file; the answer is recorded.
+    /// Returns null when the file does not exist. <paramref name="pathMatchesRunningProcess"/>, if
+    /// given, is called while the file is pinned and should say whether the process being checked
+    /// still reports this path as its image. The answer is recorded as a path match only, never as
+    /// proof of content. It is not asked (and recorded as false) when the file could not be pinned.
     /// </summary>
-    public FileIdentity? Read(string path, Func<string, bool>? confirmRunningImage = null)
+    public FileIdentity? Read(string path, Func<string, bool>? pathMatchesRunningProcess = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         string full;
@@ -85,11 +87,12 @@ public sealed unsafe class FileIdentityReader
         string sha = Convert.ToHexString(SHA256.HashData(stream));
         long size = stream.Length;
         DateTime lastWrite = File.GetLastWriteTimeUtc(handle);
-        bool? confirmed = confirmRunningImage?.Invoke(full);
-
         if (!pinned)
             return new FileIdentity(full, size, lastWrite, sha, null, null, SignatureStatus.Error, SignatureKind.None, null,
-                "The file is open for writing by another program: the hash may not match what runs, and the signature was not checked.", confirmed);
+                "The file is open for writing by another program: the hash may not match what runs, and the signature was not checked.",
+                PathMatchesRunningProcess: false, Pinned: false);
+
+        bool? confirmed = pathMatchesRunningProcess?.Invoke(full);
 
         var r = _cache.GetOrAdd((full.ToUpperInvariant(), sha), _ => Inspect(full, stream));
         return new FileIdentity(full, size, lastWrite, sha, r.Version, r.Product, r.Status, r.Kind, r.Publisher, r.Detail, confirmed);

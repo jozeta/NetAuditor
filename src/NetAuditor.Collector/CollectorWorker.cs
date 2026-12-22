@@ -328,9 +328,8 @@ public sealed class CollectorWorker(
             {
                 try
                 {
-                    // While the file is pinned, ask the kernel which file this process instance runs.
-                    // Only a match binds the identity to the process; a process that has exited (or a
-                    // path that came only from an event) stays "matched by path only".
+                    // While the file is pinned, check that this process instance still reports this
+                    // path as its image. Recorded as a path match only: it does not prove the content.
                     var identity = _identityReader.Read(path, pinnedPath =>
                         ProcessInspector.ImagePathIfSameInstance(process.Pid, process.CreateTimeUtc, ProcessRegistry.StartTimeTolerance) is { } running
                         && string.Equals(running, pinnedPath, StringComparison.OrdinalIgnoreCase));
