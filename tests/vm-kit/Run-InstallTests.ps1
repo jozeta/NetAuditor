@@ -157,7 +157,7 @@ try {
     $shared = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) "$Product-VmTest"
     New-Item -ItemType Directory -Force -Path $shared | Out-Null
     $acl = Get-Acl -LiteralPath $shared
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule('S-1-5-32-545', 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')), 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
     Set-Acl -LiteralPath $shared -AclObject $acl
     $out = Invoke-CliUnelevated 'status' (Join-Path $shared 'unelevated.txt')
     Set-Content -LiteralPath (Join-Path $Logs '3-unelevated.txt') -Value $out -Encoding UTF8
@@ -171,14 +171,14 @@ try {
     $cred = New-Object Management.Automation.PSCredential(".\$tempUser", $secure)
     $otherOut = Join-Path $shared 'other.txt'
     $otherErr = Join-Path $shared 'other-err.txt'
-    $p = Start-Process -FilePath $Cli -ArgumentList 'status' -Credential $cred -LoadUserProfile -WorkingDirectory $shared -RedirectStandardOutput $otherOut -RedirectStandardError $otherErr -PassThru -Wait -WindowStyle Hidden
+    $p = Start-Process -FilePath $Cli -ArgumentList 'status' -Credential $cred -LoadUserProfile -WorkingDirectory $shared -RedirectStandardOutput $otherOut -RedirectStandardError $otherErr -PassThru -Wait
     $other = (Get-Content -LiteralPath $otherOut -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $otherErr -Raw -ErrorAction SilentlyContinue)
     Set-Content -LiteralPath (Join-Path $Logs '3-other-user.txt') -Value ("exit code $($p.ExitCode)`r`n$other") -Encoding UTF8
     Write-Result '3  another user is refused' ($p.ExitCode -ne 0 -and $other -notmatch 'flows stored') "exit $($p.ExitCode): $((($other -split "`r?`n") | Where-Object { $_ } | Select-Object -First 1))"
 
     # ---- 4. CLI report against the running collector.
     $reportRoot = Join-Path $Logs 'report'
-    $r = Invoke-Cli "report --out `"$reportRoot`" --redact all" '4-report.txt'
+    $r = Invoke-Cli "report --out '$reportRoot' --redact all" '4-report.txt'
     $files = @(Get-ChildItem -LiteralPath $reportRoot -Recurse -File -ErrorAction SilentlyContinue)
     Write-Result '4  netauditor report writes html, csv and json' ($r.Code -eq 0 -and @($files | Where-Object Extension -eq '.html').Count -gt 0 -and @($files | Where-Object Extension -eq '.json').Count -gt 0 -and @($files | Where-Object Extension -eq '.csv').Count -gt 0) "exit $($r.Code), $($files.Count) files"
 
