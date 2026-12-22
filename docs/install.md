@@ -89,6 +89,11 @@ You can also run it yourself as administrator.
 - Firewall backups and change records are kept, because undo needs them.
 - The firewall does not change.
 
+## Signed packages
+
+`Build-Package.ps1 -CertificateThumbprint <thumbprint> [-TimestampServer <url>]` signs the product's programs and the
+three scripts. See `docs/packaging.md` for details and for the choice between scripts, MSI and MSIX.
+
 ## Uninstall
 
 Run as administrator:

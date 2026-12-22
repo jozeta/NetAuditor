@@ -7,16 +7,32 @@
     <Output>\Collector\         collector service
     <Output>\Cli\               command-line tool
     <Output>\Install.ps1, Uninstall.ps1, Clear-History.ps1
+  With -CertificateThumbprint, the product's own programs and libraries (<Product>*.exe, *.dll) and the three
+  scripts are signed with that code-signing certificate from the current user's or the computer's certificate
+  store. Other files (the .NET runtime, Windows App SDK) already carry Microsoft's signatures and are left as they are.
+  -TimestampServer adds a timestamp, so the signatures stay valid after the certificate expires; it is the only
+  step that contacts a server, and only the file hashes are sent to the server named.
 #>
 param(
     [ValidateSet('x64', 'arm64')] [string] $Platform = 'x64',
-    [string] $Output = (Join-Path $PSScriptRoot "..\artifacts\package-$Platform")
+    [string] $Output = (Join-Path $PSScriptRoot "..\artifacts\package-$Platform"),
+    [string] $CertificateThumbprint,
+    [string] $TimestampServer
 )
 $ErrorActionPreference = 'Stop'
 $Product = 'NetAuditor'   # must equal NetAuditor.Core.ProductInfo.Name (checked by ArchitectureTests)
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $rid = "win-$Platform"
 $Output = [IO.Path]::GetFullPath($Output)
+if ($TimestampServer -and -not $CertificateThumbprint) { throw '-TimestampServer needs -CertificateThumbprint.' }
+if ($TimestampServer -and $TimestampServer -notmatch '^https?://') { throw '-TimestampServer must be an http:// or https:// address.' }
+$certificate = $null
+if ($CertificateThumbprint) {
+    # Look the certificate up before building, so a wrong thumbprint fails in seconds, not after the publish.
+    $certificate = @(Get-ChildItem -LiteralPath Cert:\CurrentUser\My, Cert:\LocalMachine\My |
+        Where-Object { $_.Thumbprint -eq $CertificateThumbprint -and $_.HasPrivateKey -and ($_.EnhancedKeyUsageList | Where-Object ObjectId -eq '1.3.6.1.5.5.7.3.3') }) | Select-Object -First 1
+    if (-not $certificate) { throw "No code-signing certificate with a private key and thumbprint $CertificateThumbprint was found in CurrentUser\My or LocalMachine\My." }
+}
 if (Test-Path -LiteralPath $Output) { throw "The output folder $Output exists. Remove it or choose another; nothing was overwritten." }
 
 function Publish([string] $project, [string] $to, [string[]] $extra) {
@@ -43,4 +59,19 @@ Publish 'src\NetAuditor.RuleHelper' (Join-Path $Output 'App\RuleHelper') @('--se
 Publish 'src\NetAuditor.Collector' (Join-Path $Output 'Collector') @('--self-contained', 'true')
 Publish 'src\NetAuditor.Cli' (Join-Path $Output 'Cli') @('--self-contained', 'true')
 foreach ($s in 'Install.ps1', 'Uninstall.ps1', 'Clear-History.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $s) -Destination $Output }
+
+if ($certificate) {
+    $own = @(Get-ChildItem -LiteralPath $Output -Recurse -File | Where-Object {
+        ($_.Name -like "$Product*" -and $_.Extension -in '.exe', '.dll') -or ($_.DirectoryName -eq $Output -and $_.Extension -eq '.ps1') })
+    $signArgs = @{ Certificate = $certificate; HashAlgorithm = 'SHA256' }
+    if ($TimestampServer) { $signArgs.TimestampServer = $TimestampServer }
+    foreach ($f in $own) {
+        $result = Set-AuthenticodeSignature -LiteralPath $f.FullName @signArgs
+        # Valid, or UnknownError when the certificate does not chain to a trusted root (a test certificate): signed either way.
+        if (-not $result.SignerCertificate -or $result.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) { throw "Signing $($f.FullName) failed: $($result.StatusMessage)" }
+    }
+    $bad = @($own | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -notin 'Valid', 'UnknownError' })
+    if ($bad.Count -gt 0) { throw "These files did not verify after signing: $(($bad | ForEach-Object Name) -join ', ')" }
+    Write-Host "Signed $($own.Count) files with $($certificate.Subject)$(if ($TimestampServer) { " (timestamp: $TimestampServer)" } else { ' (no timestamp)' })."
+}
 Write-Host "Package written to $Output. Install it with: powershell -NoProfile -ExecutionPolicy Bypass -File `"$Output\Install.ps1`" (as administrator)."
