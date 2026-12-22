@@ -52,7 +52,9 @@ public sealed record ConnectionRow(
     string HostnameSource,
     long BytesSent,
     long BytesReceived,
-    bool Closed);
+    bool Closed,
+    // True: the program path came only from an ETW event and is not verified (see ProcessRow).
+    bool PathUnverified = false);
 
 public sealed record TopRow(string Key, long Flows, long BytesSent, long BytesReceived);
 

@@ -37,6 +37,9 @@ public sealed class CollectorWorker(
         new BoundedChannelOptions(10_000) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly HashSet<long> _identityRequested = [];
     private long _identityDrops, _impossibleStarts;
+
+    /// <summary>Marks a program path known only from an ETW event. Placed first, so truncation never hides it.</summary>
+    public const string UnverifiedPrefix = "[unverified] ";
     private readonly FileIdentityReader _identityReader = new();
 
     private volatile IReadOnlyDictionary<int, IReadOnlyList<string>> _services = new Dictionary<int, IReadOnlyList<string>>();
@@ -157,6 +160,14 @@ public sealed class CollectorWorker(
                 _pendingDns.Add(d);
                 break;
             case ProcessStartEvent s:
+                // A real start event is written as the process is created: a claimed creation time
+                // that does not fit the event's own timestamp is not believed.
+                if (s.CreateTimeUtc > s.TimestampUtc + TimeSpan.FromSeconds(1) || s.CreateTimeUtc < s.TimestampUtc - TimeSpan.FromSeconds(10))
+                {
+                    if (Interlocked.Increment(ref _impossibleStarts) == 1)
+                        log.LogWarning("Ignored a process-start event for PID {Pid}: its creation time does not fit the event time. Events may be forged.", s.Pid);
+                    break;
+                }
                 // Capture details now: short-lived processes may be gone by the time traffic is flushed.
                 // The event is a claim (any running program can write events under this provider):
                 // check it against the live process with that PID.
@@ -281,7 +292,12 @@ public sealed class CollectorWorker(
                 var host = AddressDecoding.IsLocalOnly(flow.Endpoints.RemoteAddress)
                     ? HostnameResult.None
                     : _dns.Lookup(flow.Endpoints.RemoteAddress, flow.Process.Pid, flow.FirstSeenUtc);
-                rows.Add(new FlowRow(flow, processRowId, record?.ImagePath ?? (flow.Process.IsUnknown ? $"unknown (pid {flow.Process.Pid})" : ""),
+                // The hourly summaries group by this label: an event-only path is labelled so that it
+                // never merges with traffic of the verified program at the same path.
+                string appLabel = record?.ImagePath is { } image
+                    ? (record.PathFromEventOnly ? UnverifiedPrefix + image : image)
+                    : (flow.Process.IsUnknown ? $"unknown (pid {flow.Process.Pid})" : "");
+                rows.Add(new FlowRow(flow, processRowId, appLabel,
                     service.Display, host.Candidates.Count > 0 ? host.Display : null, host.Source));
             }
             store.WriteBatch(rows, result.HourlyDeltas, _pendingDns);
@@ -377,7 +393,7 @@ public sealed class CollectorWorker(
             new("Process attribution", Interlocked.Read(ref _impossibleStarts) == 0 ? "OK" : "Suspicious", null, _registry.Count, 0, Interlocked.Read(ref _unattributed),
                 Interlocked.Read(ref _impossibleStarts) == 0
                     ? "Errors = events whose process could not be identified (shown as unknown)."
-                    : $"{Interlocked.Read(ref _impossibleStarts)} process-start events were impossible (PID still held by an older process) and were ignored: events may be forged."),
+                    : $"{Interlocked.Read(ref _impossibleStarts)} process-start events were impossible (PID still held by an older process, or a creation time that does not fit the event) and were ignored: events may be forged."),
             new("File identity", Interlocked.Read(ref _identityErrors) + Interlocked.Read(ref _identityDrops) == 0 ? "OK" : "Degraded", null,
                 _identityRequested.Count, Interlocked.Read(ref _identityDrops), Interlocked.Read(ref _identityErrors),
                 "Revocation is not checked online (no network access). Files on network paths or behind links are not opened."),

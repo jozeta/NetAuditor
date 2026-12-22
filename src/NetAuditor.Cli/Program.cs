@@ -56,7 +56,7 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
         case PipeVerbs.Connections:
             Table.Print(data.Deserialize<List<ConnectionRow>>(PipeJson.Options)!.Select(c => new[]
             {
-                Local(c.LastSeenUtc, "HH:mm:ss"), $"{Path.GetFileName(c.ProcessPath ?? "?")} ({c.Pid})", c.Service ?? "",
+                Local(c.LastSeenUtc, "HH:mm:ss"), $"{(c.PathUnverified ? "[unverified] " : "")}{Path.GetFileName(c.ProcessPath ?? "?")} ({c.Pid})", c.Service ?? "",
                 $"{c.Protocol} {Arrow(c.Direction)}", c.RemoteEndpoint, c.Hostname is null ? "unknown" : $"{c.Hostname} [{Abbrev(c.HostnameSource)}]",
                 Bytes(c.BytesSent), Bytes(c.BytesReceived), c.Closed ? "closed" : "open",
             }), "LAST", "PROCESS", "SERVICE", "PROTO", "REMOTE", "HOSTNAME [SOURCE]", "SENT", "RECV", "STATE");
@@ -70,9 +70,9 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
         case PipeVerbs.Processes:
             Table.Print(data.Deserialize<List<ProcessRow>>(PipeJson.Options)!.Select(p => new[]
             {
-                p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path is null ? "?" : p.PathUnverified ? $"{p.Path} (from event, unverified)" : p.Path, p.Services ?? "",
+                p.Pid.ToString(CultureInfo.InvariantCulture), Local(p.StartUtc), p.Path is null ? "?" : p.PathUnverified ? $"[unverified] {p.Path}" : p.Path, p.Services ?? "",
                 p.SignatureStatus ?? "pending", p.Publisher ?? "", p.FileVersion ?? "", p.Sha256 is not { Length: >= 12 } ? "" : p.Sha256[..12] + "…",
-                p.SignatureStatus is null ? "" : p.PathUnverified ? "unverified path" : p.PathMatchesRunningProcess == true ? "path, process running" : "path only",
+                p.PathUnverified ? "unverified path" : p.SignatureStatus is null ? "" : p.PathMatchesRunningProcess == true ? "path, process running" : "path only",
             }), "PID", "STARTED", "PATH", "SERVICES", "SIGNATURE", "PUBLISHER", "VERSION", "SHA-256", "MATCHED BY");
             Console.WriteLine("Matched by: the identity is of the file at the process's path. \"process running\" = the process still reported that path when the file was checked. Neither proves the file is what ran.");
             break;

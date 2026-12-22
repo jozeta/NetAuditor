@@ -119,8 +119,10 @@ public sealed class HistoryStoreTests : IDisposable
         using (var store = HistoryStore.Open(Db, secureDirectory: false))
         {
             var key = new ProcessKey(20, T0);
-            store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\claimed.exe", PathFromEventOnly = true }, "", T0);
+            long rowId = store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\claimed.exe", PathFromEventOnly = true }, "", T0);
+            store.WriteBatch([new FlowRow(Flow(1, key, T0, T0, 1, 1), rowId, "[unverified] C:\\claimed.exe", "", null, HostnameSource.Unknown)], [], []);
             Assert.True(new HistoryQueries(Db).Processes(10).Single().PathUnverified);
+            Assert.True(new HistoryQueries(Db).Connections(T0.AddMinutes(-1), 10, null).Single().PathUnverified);
             store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\real.exe" }, "", T0);
             store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = @"C:\forged.exe", PathFromEventOnly = true }, "", T0);
         }

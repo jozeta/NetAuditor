@@ -71,8 +71,8 @@ The working set is within target but close to it. Most of it is shared .NET runt
 
 ## Security review
 
-The background security reviews raised 20 findings over five rounds. All were addressed in commits `d837c77`, `38931d3`, `fe2ce2d`, `7450ecb` and the final Phase 1 commit. Remaining limits are documented in the code and listed on the Coverage page:
-- **Faked events:** a program already running on the computer can write events under the providers read here. Its DNS answers never label other programs. A process-start event is checked against the live process with that PID: an impossible start (the PID is still held by an older process) is ignored and flagged on Coverage, and a path known only from an event is stored and shown as "unverified". Its network events cannot yet be told apart from real ones. The follow-up is to evaluate the kernel's own trace events (system logger mode) in the VM.
+The background security reviews raised 23 findings over six rounds. All were addressed in commits `d837c77`, `38931d3`, `fe2ce2d`, `7450ecb` and the final Phase 1 commit. Remaining limits are documented in the code and listed on the Coverage page:
+- **Faked events:** a program already running on the computer can write events under the providers read here. Its DNS answers never label other programs. A process-start event is checked against the live process with that PID: an impossible start (the PID is still held by an older process, or a creation time that does not fit the event time) is ignored and flagged on Coverage, and a path known only from an event is stored and shown as "[unverified]" in every view, and its traffic is summarised separately from the verified program. Its network events cannot yet be told apart from real ones. The follow-up is to evaluate the kernel's own trace events (system logger mode) in the VM.
 - **Signature binding:** a program's signature is that of the file at its path when it was checked. The record says whether the process still reported that path at the time; this is a path match, not proof of content.
 
 ## Not verified
@@ -87,4 +87,5 @@ The background security reviews raised 20 findings over five rounds. All were ad
 
 - The CLI hand-parses its few options instead of using System.CommandLine (see `docs/DEPENDENCIES.md`).
 - Database schema v1 is the unreleased baseline. Incompatible development databases are refused, not migrated.
+
 

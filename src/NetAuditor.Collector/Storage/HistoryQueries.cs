@@ -39,7 +39,7 @@ public sealed class HistoryQueries(string databasePath)
         cmd.CommandText = """
             SELECT f.id, f.first_seen_ms, f.last_seen_ms, p.pid, p.start_ms, p.path, f.service, f.protocol, f.direction,
                    f.direction_basis, f.local_addr, f.local_port, f.remote_addr, f.remote_port, f.hostname, f.hostname_source,
-                   f.bytes_sent, f.bytes_recv, f.closed
+                   f.bytes_sent, f.bytes_recv, f.closed, p.path_unverified
             FROM flow f JOIN process p ON p.id = f.process_id
             WHERE f.last_seen_ms >= $since
               AND ($filter IS NULL OR instr(lower(COALESCE(p.path,'') || ' ' || f.service || ' ' || COALESCE(f.hostname,'') || ' ' || f.remote_addr), lower($filter)) > 0)
@@ -58,7 +58,7 @@ public sealed class HistoryQueries(string databasePath)
                 r.GetString(6), ((TransportProtocol)r.GetInt32(7)).ToString(), ((FlowDirection)r.GetInt32(8)).ToString(),
                 ((DirectionBasis)r.GetInt32(9)).ToString(), Endpoint(r.GetString(10), r.GetInt32(11)), Endpoint(r.GetString(12), r.GetInt32(13)),
                 r.IsDBNull(14) ? null : r.GetString(14), ((HostnameSource)r.GetInt32(15)).ToString(),
-                r.GetInt64(16), r.GetInt64(17), r.GetInt64(18) != 0));
+                r.GetInt64(16), r.GetInt64(17), r.GetInt64(18) != 0, r.GetInt64(19) == 1));
         }
         return rows;
     }
