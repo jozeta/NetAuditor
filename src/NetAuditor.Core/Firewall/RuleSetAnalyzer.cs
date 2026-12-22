@@ -100,7 +100,7 @@ public static class RuleSetAnalyzer
     {
         foreach (var dimension in Enum.GetValues<MergeDimension>())
         {
-            foreach (var group in sameAction.Where(s => s.Rule.Unreadable == UnreadableParts.None)
+            foreach (var group in sameAction.Where(s => s.Rule.Unreadable == UnreadableParts.None && !s.Rule.HasHiddenConditions)
                                             .GroupBy(s => Signature(s, dimension)).Where(g => g.Count() > 1))
             {
                 var members = group.ToList();

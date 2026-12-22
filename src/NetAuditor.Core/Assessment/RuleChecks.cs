@@ -9,12 +9,17 @@ namespace NetAuditor.Core.Assessment;
 internal static class RuleText
 {
     public static string Describe(FirewallRule r) =>
-        $"\"{r.DisplayName}\" ({r.Direction}, {r.Action}, {CheckText.Profiles(r.Profiles)}, {r.Protocol}, local ports {(r.Unreadable.HasFlag(UnreadableParts.PortsAndProtocol) ? "unknown" : r.LocalPorts.ToString())}, remote {(r.Unreadable.HasFlag(UnreadableParts.Addresses) ? "unknown" : r.RemoteAddresses.ToString())}, program {r.Program ?? "any"}{(r.Service is null ? "" : $", service {r.Service}")}, origin {r.Origin})";
+        $"\"{r.DisplayName}\" ({r.Direction}, {r.Action}, {CheckText.Profiles(r.Profiles)}, {r.Protocol}, local ports {(r.Unreadable.HasFlag(UnreadableParts.PortsAndProtocol) ? "unknown" : r.LocalPorts.ToString())}, remote {(r.Unreadable.HasFlag(UnreadableParts.Addresses) ? "unknown" : r.RemoteAddresses.ToString())}, program {r.Program ?? "any"}{(r.Service is null ? "" : $", service {r.Service}")}{(r.Package is null ? "" : $", package {r.Package}")}{(r.Owner is null ? "" : $", owner {r.Owner}")}, origin {r.Origin})";
 
     public static string Fix(FirewallRule r, string local) =>
         r.Origin.IsLocal() ? local : $"This rule comes from {r.Origin} policy and cannot be changed locally: send the change to the administrator. ({local})";
 
-    public static bool AnyProgram(FirewallRule r) => r.Program is null && r.Service is null && r.Package is null;
+    /// <summary>
+    /// No condition limits which process the rule applies to. A rule with an owner (user SID) is
+    /// limited: Windows creates such rules for Store apps from their declared capabilities, and the
+    /// package condition behind them is not exposed through CIM, so they are never "any program".
+    /// </summary>
+    public static bool AnyProgram(FirewallRule r) => r.Program is null && r.Service is null && r.Package is null && r.Owner is null && r.PolicyAppId is null;
 
     public static bool ScopeReadable(FirewallRule r) =>
         !r.Unreadable.HasFlag(UnreadableParts.PortsAndProtocol) && !r.Unreadable.HasFlag(UnreadableParts.Addresses);
@@ -54,12 +59,14 @@ public sealed class BroadInboundAllowCheck : ICheck
             var (severity, what) = (anyPort, anyProgram) switch
             {
                 (true, true) => (onPublic ? Severity.High : Severity.Medium, "any program, on any port, from any address"),
-                (true, false) => (onPublic && listening ? Severity.Medium : Severity.Low, "its program on any port from any address"),
+                (true, false) => (onPublic && listening ? Severity.Medium : Severity.Low, r.Program is null && r.Owner is not null ? "one app on any port from any address" : "its program on any port from any address"),
                 _ => (onPublic ? Severity.Medium : Severity.Low, "any program on these ports from any address"),
             };
             var evidence = ImmutableArray.CreateBuilder<string>();
             evidence.Add(RuleText.Describe(r));
             if (listening) evidence.Add("The program is listening now.");
+            if (r.Program is null && r.Owner is not null)
+                evidence.Add("The rule is limited to processes of the owner account, typically one Store app; Windows does not expose which app, so the program is shown as unknown.");
             yield return new Finding
             {
                 CheckId = Id, Title = $"Inbound rule allows {what}", Severity = severity, Groups = FindingGroups.Dangerous,

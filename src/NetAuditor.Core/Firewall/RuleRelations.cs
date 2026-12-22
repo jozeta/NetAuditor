@@ -24,6 +24,7 @@ public static class RuleRelations
         if (b.Direction != n.Direction) return false;
         if ((n.Profiles & ~b.Profiles) != 0) return false;
         if (b.Unreadable != UnreadableParts.None || n.Unreadable != UnreadableParts.None) return false;
+        if (b.HasHiddenConditions) return false;
 
         // Protocol and ports.
         if (!b.Protocol.IsAny && b.Protocol != n.Protocol) return false;

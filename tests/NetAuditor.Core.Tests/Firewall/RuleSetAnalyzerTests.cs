@@ -63,4 +63,16 @@ public class RuleSetAnalyzerTests
         var relations = RuleSetAnalyzer.Analyze([Rule("a", ports: "443") with { Unreadable = UnreadableParts.Addresses }, Rule("b")], Env);
         Assert.DoesNotContain(relations, r => r.Kind is RelationKind.CoveredBy or RelationKind.Duplicate);
     }
+
+    [Fact]
+    public void Store_app_rules_with_hidden_package_conditions_are_never_duplicates()
+    {
+        const string owner = "S-1-5-21-1-2-3-1001";
+        var relations = RuleSetAnalyzer.Analyze([
+            Rule("AppA-Out", direction: RuleDirection.Outbound, protocol: "Any") with { Owner = owner },
+            Rule("AppB-Out", direction: RuleDirection.Outbound, protocol: "Any") with { Owner = owner },
+            Rule("AppC-80", ports: "80") with { Owner = owner }, Rule("AppD-443", ports: "443") with { Owner = owner },
+        ], Env);
+        Assert.Empty(relations);
+    }
 }

@@ -149,6 +149,13 @@ public sealed record FirewallRule
 
     public bool IsAllow => Action is RuleAction.Allow or RuleAction.AllowBypass;
 
+    /// <summary>
+    /// The rule has conditions Windows does not expose. Seen on Store-app capability rules: an owner
+    /// SID, no program and no package, yet each rule is bound to one app package. Two such rules
+    /// that look identical can apply to different apps, so they are never compared as sets.
+    /// </summary>
+    public bool HasHiddenConditions => Owner is not null && Program is null && Package is null;
+
     /// <summary>Windows reports that it does not enforce this rule at all.</summary>
     public bool IsReportedNotEnforced => EnforcementStatus.Any(s =>
         s is "LocalFirewallRulesDisallowed" or "DisabledObject" or "NotTargetPlatform" or "Invalid");

@@ -329,4 +329,14 @@ public class CheckTests
         var f = Assert.Single(Run(new ProgramPathChecks(), Snapshot([Rule("t", program: @"C:\Tools\t.exe")]), facts));
         Assert.Contains(f.Evidence, e => e.Contains("write access could not be read", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Store_app_capability_rule_with_an_owner_is_not_any_program()
+    {
+        var rule = Rule("Microsoft.App_8wekyb3d8bbweS-1-5-21-1-2-3-1001-In-Allow-ServerCapability", protocol: "Any") with { Owner = "S-1-5-21-1-2-3-1001" };
+        var f = Assert.Single(Run(new BroadInboundAllowCheck(), Snapshot([rule])));
+        Assert.Equal(Severity.Low, f.Severity);
+        Assert.Contains("one app", f.Title, StringComparison.Ordinal);
+        Assert.Contains(f.Evidence, e => e.Contains("owner account", StringComparison.Ordinal));
+    }
 }
