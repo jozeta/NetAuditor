@@ -1,0 +1,13 @@
+root = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+dotnet_diagnostic.CA1515.severity = none   # public types in exe projects are fine
+dotnet_diagnostic.CA1848.severity = none   # LoggerMessage delegates: readability over micro-perf
+dotnet_diagnostic.CA1873.severity = none
+dotnet_diagnostic.CA2007.severity = none   # no ConfigureAwait in app code
+dotnet_diagnostic.CA1031.severity = suggestion # boundary catch-alls are deliberate and logged
+dotnet_diagnostic.CA1707.severity = none   # test method names use underscores
+dotnet_diagnostic.CA1062.severity = none
+dotnet_diagnostic.IDE0005.severity = none
