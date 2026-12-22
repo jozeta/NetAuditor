@@ -92,7 +92,7 @@ public static class RulesetGenerator
         var addresses = flows.Select(f => f.RemoteAddress).OfType<IPAddress>().Distinct().ToList();
         string who = Who(app);
         string portText = portList.Count == 0 ? "" : $" port {Ports(portList)}";
-        var baseDraft = BaseDraft(app, RuleDirection.Outbound, proto);
+        var baseDraft = BaseDraft(app, RuleDirection.Outbound, proto) with { Profiles = ProfilesSeen(flows) };
 
         var choices = new List<RuleChoice>
         {
@@ -129,7 +129,8 @@ public static class RulesetGenerator
         return new GeneratedRule
         {
             AppKey = app.Key, Title = $"{who}: {proto} out", Direction = RuleDirection.Outbound, Protocol = proto,
-            Connections = flows.Sum(f => f.Count), Choices = choices, Recommended = level, Reason = reason,
+            Connections = flows.Sum(f => f.Count), Choices = choices, Recommended = level,
+            Reason = reason + $" Only for the {ProfileText(baseDraft.Profiles)} profile(s), where it was seen.",
         };
     }
 
@@ -140,7 +141,7 @@ public static class RulesetGenerator
         var senders = flows.Select(f => f.RemoteAddress).OfType<IPAddress>().Distinct().ToList();
         string who = Who(app);
         string portText = portList.Count == 0 ? "" : $" on local port {Ports(portList)}";
-        var baseDraft = BaseDraft(app, RuleDirection.Inbound, proto) with { LocalPorts = [.. portList.Select(Num)] };
+        var baseDraft = BaseDraft(app, RuleDirection.Inbound, proto) with { LocalPorts = [.. portList.Select(Num)], Profiles = ProfilesSeen(flows) };
         bool allPrivate = senders.Count > 0 && senders.All(IsPrivate);
         var choices = new List<RuleChoice>
         {
@@ -158,7 +159,7 @@ public static class RulesetGenerator
             AppKey = app.Key, Title = $"{who}: {proto} in", Direction = RuleDirection.Inbound, Protocol = proto,
             Connections = flows.Sum(f => f.Count), Choices = choices, Recommended = level, IncludedByDefault = false,
             Reason = (level == ScopeLevel.Balanced ? "Every sender was on the local network." : "Senders came from outside the local network: allow only those seen.")
-                     + " Inbound is excluded until you have checked it on the Exposure page.",
+                     + $" Only for the {ProfileText(baseDraft.Profiles)} profile(s), where it was seen. Inbound is excluded until you have checked it on the Exposure page.",
         };
     }
 
@@ -186,6 +187,15 @@ public static class RulesetGenerator
     /// <summary>A rule ID derived from what the rule is for, so generating again does not create duplicates.</summary>
     public static string StableId(string seed) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(seed)))[..32];
+
+    /// <summary>The profiles the traffic was seen on: a rule is not granted where the program never needed it.</summary>
+    private static FirewallProfiles ProfilesSeen(IEnumerable<HistoryFlow> flows)
+    {
+        var seen = flows.Aggregate(FirewallProfiles.None, (acc, f) => acc | (f.Profile & FirewallProfiles.All));
+        return seen == FirewallProfiles.None ? FirewallProfiles.All : seen;
+    }
+
+    private static string ProfileText(FirewallProfiles p) => p == FirewallProfiles.All ? "Domain, Private and Public" : p.ToString();
 
     private static string Who(ApplicationSummary app) =>
         app.Service is { Length: > 0 } s ? $"{Path.GetFileName(app.Program ?? "")} ({s})".Trim()

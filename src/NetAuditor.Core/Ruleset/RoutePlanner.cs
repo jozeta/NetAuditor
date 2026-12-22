@@ -46,18 +46,37 @@ public static class LocalStepPlanner
 {
     public const int DefaultRollbackMinutes = 10;
 
-    /// <param name="existingRuleIds">Rules already in the firewall: new rules that exist already are not created again.</param>
-    public static ChangeSet Build(RulesetPlan plan, FirewallProfiles profile, bool outbound, bool inbound, IReadOnlySet<string> existingRuleIds, DateTime nowUtc)
+    /// <summary>Marks the descriptions of rules the ruleset builder generates, so rules no longer in the plan can be found.</summary>
+    public static bool IsRulesetRule(FirewallRule rule) =>
+        FirewallState.IsCreatedByThisApp(rule) && rule.Description is { } d
+        && (d.Contains("ruleset builder", StringComparison.Ordinal));
+
+    /// <param name="existing">The local rules now. A planned rule that exists already is updated when its definition
+    /// differs, and ruleset rules no longer in the plan are removed: an old, broader version never stays behind.</param>
+    public static ChangeSet Build(RulesetPlan plan, FirewallProfiles profile, bool outbound, bool inbound, IReadOnlyCollection<FirewallRule> existing, DateTime nowUtc,
+        Func<string, string?>? environment = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        ArgumentNullException.ThrowIfNull(existingRuleIds);
+        ArgumentNullException.ThrowIfNull(existing);
+        environment ??= _ => null;
         if (profile is not (FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public))
             throw new ArgumentException("Enable one profile at a time.", nameof(profile));
         if (!outbound && !inbound) throw new ArgumentException("Choose outbound, inbound or both.", nameof(outbound));
 
         var ops = new List<ChangeOperation>();
         // Rules first, defaults last: if a rule fails, the defaults are never tightened.
-        ops.AddRange(plan.NewRules.Where(d => !existingRuleIds.Contains(d.RuleName)).Select(ChangeOperation.Create));
+        var byName = existing.GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var draft in plan.NewRules)
+        {
+            if (!byName.TryGetValue(draft.RuleName, out var live)) { ops.Add(ChangeOperation.Create(draft)); continue; }
+            // Same name but not ours, or not expressible: RuleHelper's validator refuses it, and the review shows why.
+            var current = RuleDraft.FromCreatedRule(live);
+            if (current is null) { ops.Add(ChangeOperation.Create(draft)); continue; }
+            if (ChangeVerifier.Differences(draft with { Enabled = live.Enabled }, live, environment).Count > 0)
+                ops.Add(ChangeOperation.Update(draft, current));
+        }
+        var planned = new HashSet<string>(plan.NewRules.Select(d => d.RuleName), StringComparer.OrdinalIgnoreCase);
+        ops.AddRange(existing.Where(r => IsRulesetRule(r) && !planned.Contains(r.Id)).Select(r => ChangeOperation.Remove(r.Id)));
         ops.AddRange(plan.EnableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase).Select(ChangeOperation.Enable));
         ops.AddRange(plan.DisableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase).Select(ChangeOperation.Disable));
         if (outbound) ops.Add(ChangeOperation.SetDefault(profile, RuleDirection.Outbound, DefaultAction.Block));

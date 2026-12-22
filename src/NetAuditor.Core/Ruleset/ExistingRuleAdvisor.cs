@@ -61,17 +61,18 @@ public static class ExistingRuleAdvisor
 
     private static (ExistingAdvice, string) Decide(FirewallRule rule, RuleUseFacts? facts, bool essential)
     {
-        if (essential) return (ExistingAdvice.Keep, "A Windows essential: core networking needs it.");
-        if (FirewallState.IsCreatedByThisApp(rule)) return (ExistingAdvice.Keep, "Created by this app; the ruleset manages it.");
-
         bool anyProgram = rule.Program is null && rule.Service is null && rule.Package is null && rule.PolicyAppId is null;
         bool anyDestination = rule.RemoteAddresses.IsAny && (rule.Direction == RuleDirection.Outbound ? rule.RemotePorts.IsAny : rule.LocalPorts.IsAny);
         bool broad = anyProgram || (anyDestination && rule.Protocol.IsAny);
         string usageClass = facts?.UsageClass ?? "NotMeasurable";
 
-        if (anyProgram && anyDestination)
+        // Checked before any "keep" shortcut: a marker in a description is easy to copy.
+        if (anyProgram && anyDestination && !essential)
             return (facts?.Flows > 0 ? ExistingAdvice.Replace : ExistingAdvice.Disable,
                 "Allows every program to any destination: it would undo default-deny." + (facts?.Flows > 0 ? " It was used: replace it with rules for the programs that used it." : ""));
+        if (essential) return (ExistingAdvice.Keep, "A Windows essential: core networking needs it.");
+        if (FirewallState.IsCreatedByThisApp(rule)) return (ExistingAdvice.Keep, "Carries this app's marker; the ruleset manages it.");
+
         if (usageClass == "NoMatchingTraffic" && facts?.DisableSuggested == true)
             return (ExistingAdvice.Disable, "No matching traffic in the observation period." + (facts.RareEventWarning is { } w ? " " + w : ""));
         if (usageClass is "Used" or "Covered" && broad)
