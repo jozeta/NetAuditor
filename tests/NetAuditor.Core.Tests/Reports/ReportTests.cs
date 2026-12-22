@@ -16,6 +16,12 @@ public class CsvTests
     [InlineData("plain", "\"plain\"")]
     [InlineData("say \"hi\"", "\"say \"\"hi\"\"\"")]
     [InlineData("", "\"\"")]
+    // A spreadsheet that splits on ';' or tab (some locales, or when pasted) would start a new cell there.
+    [InlineData("foo;=1+1;", "\"foo;'=1+1;\"")]
+    [InlineData("a; \"@SUM(A1)", "\"a; \"\"'@SUM(A1)\"")]
+    [InlineData("a\t-2", "\"a\t'-2\"")]
+    [InlineData("line\n+1", "\"line\n'+1\"")]
+    [InlineData("10.0.0.1-10.0.0.9", "\"10.0.0.1-10.0.0.9\"")]
     public void Every_field_is_quoted_and_formulas_are_neutralised(string value, string expected) =>
         Assert.Equal(expected, Csv.Field(value));
 
@@ -33,6 +39,10 @@ public class RedactorTests
     public void Profile_paths_lose_the_user_name()
     {
         Assert.Equal(@"C:\Users\[user]\AppData\Local\x.exe", Make().Text(@"C:\Users\alice\AppData\Local\x.exe"));
+        // Kernel device paths and UNC paths carry the profile name too.
+        Assert.Equal(@"\Device\HarddiskVolume3\Users\[user]\x.exe", Make().Text(@"\Device\HarddiskVolume3\Users\bob\x.exe"));
+        Assert.Equal(@"\\server\Users\[user]\x.exe", Make().Text(@"\\server\Users\bob\x.exe"));
+        Assert.Equal(@"\\?\C:\Users\[user]\x.exe", Make().Text(@"\\?\C:\Users\bob\x.exe"));
         // A user name not passed in is still removed from a profile path.
         Assert.Equal(@"c:\users\[user]\x.exe", Make().Text(@"c:\users\bob\x.exe"));
     }

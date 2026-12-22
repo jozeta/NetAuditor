@@ -108,8 +108,9 @@ public sealed partial class Redactor
     [GeneratedRegex(@"S-1-5-21(?:-\d+){3,4}", RegexOptions.CultureInvariant, 1000)]
     private static partial Regex AccountSid();
 
-    // C:\Users\<name> (any drive, either slash, any case); the name is replaced, the rest of the path kept.
-    [GeneratedRegex(@"(?<root>[A-Za-z]:[\\/]Users[\\/])(?!\[user\])[^\\/:*?""<>|\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+    // ...\Users\<name> with any prefix: a drive (C:), a kernel device path (\Device\HarddiskVolume3), a UNC or
+    // \\?\ path; either slash, any case. Only the name is replaced; the rest of the path is kept.
+    [GeneratedRegex(@"(?<root>[\\/]Users[\\/])(?!\[user\])[^\\/:*?""<>|\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
     private static partial Regex ProfilePath();
 
     // Dotted quads not inside longer dotted numbers (so version strings like 10.0.26100.1 are left alone).
