@@ -216,7 +216,7 @@ public sealed partial class RulesBuilderPage : Page, IAppPage
     private static BuilderRule Base(BuilderApp a, RuleAction action) => new()
     {
         Id = RuleDraft.NewId(), AppKey = a.Key, Program = a.Program, Service = a.Service, PackageSid = a.PackageSid,
-        PathUnverified = a.PathUnverified, AppLabel = a.Label.Replace(" [unverified path]", "", StringComparison.Ordinal), Action = action,
+        PathUnverified = a.PathUnverified, AppLabel = a.Label, Action = action,
     };
 
     /// <summary>Reads the options; returns a problem to show, or null.</summary>

@@ -302,6 +302,7 @@ public static class PowerShellWriter
             $Failed  = New-Object Collections.Generic.List[string]
             $StateFile = $null
             $DefaultsSkipped = $false
+            $DisableSkipped = $false
 
             function Get-ExportState {
                 if (-not $script:StateFile -or -not (Test-Path -LiteralPath $script:StateFile)) {
@@ -479,7 +480,11 @@ public static class PowerShellWriter
                     if (-not ($local | Where-Object { $_.Name -ceq $name })) { Write-Warning ("Rule {0} is not in the local store; it was left alone." -f $name) }
                 }
                 $off = @($local | Where-Object { $DisableRules -ccontains $_.Name -and [string]$_.Enabled -eq 'True' })
-                if ($off.Count -gt 0) {
+                if ($off.Count -gt 0 -and $Failed.Count -gt 0) {
+                    # Fail closed: the plan's new rules are incomplete, so the rules it replaces stay on.
+                    Write-Warning 'Some rules failed, so no existing rule was switched off. Fix the failures and run the script again.'
+                    $DisableSkipped = $true
+                } elseif ($off.Count -gt 0) {
                     $state = Get-ExportState
                     $disabled = New-Object Collections.Generic.List[string]
                     foreach ($x in @($state.DisabledRules)) { $disabled.Add([string]$x) }
@@ -539,6 +544,7 @@ public static class PowerShellWriter
         sb.AppendLine("""
             Write-Host ''
             Write-Host ('Created: {0}   Skipped (already present): {1}   Failed: {2}' -f $Created.Count, $Skipped.Count, $Failed.Count)
+            if ($DisableSkipped) { Write-Host 'No existing rule was switched off.' }
             if ($Failed.Count -gt 0) { Write-Host ('Failed: ' + ($Failed -join '; ')); exit 1 }
             if ($DefaultsSkipped) { Write-Host 'The profile defaults were NOT changed.'; exit 1 }
             """);

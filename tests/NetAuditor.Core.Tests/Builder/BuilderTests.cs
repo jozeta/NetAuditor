@@ -105,7 +105,7 @@ public class BuilderPlannerTests
         Assert.Contains(BuilderPlanner.Validate(emptyList), p => p.Level == DraftProblemLevel.Error);
         var badAddress = B.Rule(TestFlows.Browser, RuleAction.Block, BuilderScope.Destinations, "not-an-address");
         Assert.Contains(BuilderPlanner.Validate(badAddress), p => p.Level == DraftProblemLevel.Error);
-        var unverified = B.Rule(TestFlows.Browser, RuleAction.Allow, BuilderScope.Internet) with { PathUnverified = true };
+        var unverified = B.Rule(TestFlows.Browser, RuleAction.Block, BuilderScope.Internet) with { PathUnverified = true };
         Assert.Contains(BuilderPlanner.Validate(unverified), p => p.Level == DraftProblemLevel.Warning);
         // Blocking a subnet for every app is fine.
         Assert.DoesNotContain(BuilderPlanner.Validate(B.Rule(null, RuleAction.Block, BuilderScope.Destinations, "198.51.100.0/24")), p => p.Level == DraftProblemLevel.Error);
@@ -135,6 +135,63 @@ public class BuilderPlannerTests
         var tooMany = new BuilderPlan { Rules = [.. Enumerable.Range(0, BuilderPlanner.MaxRules + 1).Select(_ => B.Rule(TestFlows.Browser, RuleAction.Block, BuilderScope.Internet))] };
         Assert.Throws<InvalidDataException>(() => BuilderPlanner.ParsePlan(BuilderPlanner.PlanToJson(tooMany)));
         Assert.Throws<InvalidDataException>(() => BuilderPlanner.ParsePlan(BuilderPlanner.PlanToJson(good with { DefaultDenyOutbound = (FirewallProfiles)64 })));
+    }
+
+    [Theory]
+    [InlineData("8.8.8.8")]
+    [InlineData("1.1.1.1")]
+    [InlineData("100.63.255.255")]
+    [InlineData("100.128.0.1")]
+    [InlineData("10.1.2.3")]
+    [InlineData("172.31.0.1")]
+    [InlineData("192.168.4.4")]
+    [InlineData("169.254.1.1")]
+    [InlineData("127.0.0.1")]
+    [InlineData("224.0.0.251")]
+    [InlineData("2606:4700::1111")]
+    [InlineData("64:ff9b::808:808")]
+    [InlineData("64:ff9b:1::1")]
+    [InlineData("100::1")]
+    [InlineData("3fff::1")]
+    [InlineData("::2")]
+    [InlineData("fe00::1")]
+    [InlineData("fc00::1")]
+    [InlineData("fd12:3456::1")]
+    [InlineData("fe80::1")]
+    [InlineData("fec0::1")]
+    [InlineData("ff02::1")]
+    [InlineData("::1")]
+    [InlineData("::")]
+    public void The_internet_range_is_exactly_the_public_addresses(string text)
+    {
+        var address = IPAddress.Parse(text);
+        bool inInternet = AddressSet.Parse(BuilderPlanner.InternetRanges).Contains(address) == Match.Yes;
+        Assert.Equal(NetAuditor.Core.Network.AddressDecoding.IsPublic(address), inInternet);
+    }
+
+    [Fact]
+    public void An_unverified_path_cannot_be_allowed_but_can_be_blocked()
+    {
+        var allow = B.Rule(TestFlows.Browser, RuleAction.Allow, BuilderScope.Internet) with { PathUnverified = true };
+        Assert.Contains(BuilderPlanner.Validate(allow), p => p.IsError);
+        Assert.Throws<InvalidDataException>(() => BuilderPlanner.ParsePlan(BuilderPlanner.PlanToJson(new BuilderPlan { Rules = [allow] })));
+        var block = allow with { Action = RuleAction.Block };
+        Assert.DoesNotContain(BuilderPlanner.Validate(block), p => p.IsError);
+        Assert.Contains(BuilderPlanner.Validate(block), p => p.Level == DraftProblemLevel.Warning);
+    }
+
+    [Fact]
+    public void The_export_leaves_existing_rules_on_when_a_new_rule_failed()
+    {
+        string script = PowerShellWriter.StandaloneExport(new ExportRequest
+        {
+            ExportId = RuleDraft.NewId(), Title = "t",
+            DisableRules = [new WeakeningRule("{a}", "a", "turned off in the rules builder")],
+        });
+        int section = script.IndexOf("# ---- Existing local rules this export turns off", StringComparison.Ordinal);
+        int gate = script.IndexOf("if ($off.Count -gt 0 -and $Failed.Count -gt 0)", StringComparison.Ordinal);
+        int disable = script.IndexOf("$rule | Disable-NetFirewallRule", section, StringComparison.Ordinal);
+        Assert.True(section > 0 && section < gate && gate < disable);
     }
 
     [Fact]

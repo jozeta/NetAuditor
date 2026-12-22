@@ -33,7 +33,10 @@ public static class BuilderPlanner
     [
         "1.0.0.0-9.255.255.255", "11.0.0.0-100.63.255.255", "100.128.0.0-126.255.255.255", "128.0.0.0-169.253.255.255",
         "169.255.0.0-172.15.255.255", "172.32.0.0-192.167.255.255", "192.169.0.0-223.255.255.255",
-        "2000::/3",
+        // IPv6: everything except unspecified (::), loopback (::1), IPv4-mapped (::ffff:0:0/96, matched as IPv4),
+        // unique-local, link-local, site-local and multicast: the exact complement, so NAT64 (64:ff9b::/96) and
+        // any newly allocated range count as internet, as AddressDecoding.IsPublic says.
+        "::2-::fffe:ffff:ffff", "::1:0:0:0-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     ];
 
     /// <summary>Most rules one plan may hold; the simulation and the pipe request stay bounded.</summary>
@@ -139,8 +142,11 @@ public static class BuilderPlanner
         bool anyApp = string.IsNullOrEmpty(rule.Program) && string.IsNullOrEmpty(rule.Service) && string.IsNullOrEmpty(rule.PackageSid);
         if (anyApp && rule.Action == RuleAction.Allow)
             problems.Add(new(DraftProblemLevel.Error, "App", "An allow rule must name an app: allowing every app would undo default deny. Block rules may apply to every app."));
+        // As in RulesetGenerator: an unverified path is not a trustworthy identity to allow. Blocking it is harmless.
         if (rule.PathUnverified)
-            problems.Add(new(DraftProblemLevel.Warning, "App", "The program path is known only from an event and was not verified. The rule binds to that path, whatever program is there."));
+            problems.Add(rule.Action == RuleAction.Block
+                ? new(DraftProblemLevel.Warning, "App", "The program path is known only from an event and was not verified. The rule binds to that path, whatever program is there.")
+                : new(DraftProblemLevel.Error, "App", "The program path is known only from an event and was not verified, so it cannot be allowed: whatever program is at that path would be allowed. Block it, or wait until the collector has verified the path."));
         if (rule.Scope == BuilderScope.Destinations)
         {
             if (rule.Destinations.IsDefaultOrEmpty)
