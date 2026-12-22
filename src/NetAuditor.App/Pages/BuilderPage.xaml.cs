@@ -19,6 +19,13 @@ namespace NetAuditor.App.Pages;
 public sealed partial class BuilderPage : Page, IAppPage
 {
     private string _id = RuleDraft.NewId();
+
+    // The draft the form was filled from. Fields the form has no control for (package, App Control tag,
+    // local addresses, ICMP types, interface types, enabled state) are kept from it, so editing never drops a condition.
+    private RuleDraft? _original;
+
+    // The opened rule uses a protocol the form cannot show: it is shown read-only and cannot be applied.
+    private bool _unrepresentable;
     private bool _editing;
     private string? _intendedProgram;
     private ScopeSubject? _subject;
@@ -64,7 +71,10 @@ public sealed partial class BuilderPage : Page, IAppPage
                 Fill(draft);
                 ResultBar.Severity = InfoBarSeverity.Informational;
                 ResultBar.Title = "Editing a rule this app created";
-                ResultBar.Message = "Applying replaces the rule with the new definition; the Changes page can undo it.";
+                ResultBar.Message = _unrepresentable
+                    ? $"This rule uses protocol {draft.Protocol}, which the form cannot show. It can be removed, but not edited here."
+                    : "Applying replaces the rule with the new definition; conditions the form does not show are kept"
+                      + (draft.Enabled ? "." : ", and the rule stays disabled.") + " The Changes page can undo it.";
                 ResultBar.IsOpen = true;
                 break;
         }
@@ -78,6 +88,8 @@ public sealed partial class BuilderPage : Page, IAppPage
     private void Fill(RuleDraft d)
     {
         _id = d.Id;
+        _original = d;
+        _unrepresentable = IpProtocol.Parse(d.Protocol) is { IsAny: false, Number: not (6 or 17 or 1 or 58) };
         NameBox.Text = d.DisplayName;
         Select(DirectionBox, d.Direction.ToString());
         Select(ActionBox, d.Action.ToString());
@@ -102,7 +114,7 @@ public sealed partial class BuilderPage : Page, IAppPage
     private static ImmutableArray<string> List(TextBox box) =>
         [.. box.Text.Split([',', ';', ' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
 
-    private RuleDraft Current() => new()
+    private RuleDraft Current() => (_original ?? new RuleDraft { Id = _id, DisplayName = "" }) with
     {
         Id = _id,
         DisplayName = NameBox.Text.Trim(),
@@ -183,7 +195,7 @@ public sealed partial class BuilderPage : Page, IAppPage
 
             _checked = draft;
             bool blocked = advice.Any(a => a.Severity == InfoBarSeverity.Error);
-            ApplyButton.IsEnabled = !blocked;
+            ApplyButton.IsEnabled = !blocked && !_unrepresentable;
             ExportButton.IsEnabled = true;
         }
         catch (DataUnavailableException ex)
@@ -240,7 +252,7 @@ public sealed partial class BuilderPage : Page, IAppPage
         finally
         {
             Busy.IsActive = false;
-            ApplyButton.IsEnabled = _checked is not null;
+            ApplyButton.IsEnabled = _checked is not null && !_unrepresentable;
         }
     }
 
@@ -268,6 +280,8 @@ public sealed partial class BuilderPage : Page, IAppPage
     private void Clear()
     {
         _id = RuleDraft.NewId();
+        _original = null;
+        _unrepresentable = false;
         _editing = false;
         _intendedProgram = null;
         _subject = null;

@@ -45,8 +45,26 @@ public sealed partial class ChangesPage : Page, IAppPage
         // A rule this app created can be opened in the builder again while it still exists.
         if (item.Record.UndoneBy is null && item.Record.Status != ChangeStatus.RolledBack
             && item.Record.Applied.Operations is [{ Kind: ChangeKind.CreateRule or ChangeKind.UpdateCreatedRule, Rule: { } rule }])
-            model = model.WithActions(new DetailAction("Edit this rule in the rule builder…", () => MainWindow.Instance?.Navigate("builder", rule)));
+            model = model.WithActions(new DetailAction("Edit this rule in the rule builder…", () => _ = App.Guard(() => EditAsync(rule))));
         App.Details.Show(model);
+    }
+
+    /// <summary>
+    /// Opens the rule as it is now: it must still exist, and its current enabled state is kept
+    /// (the record holds the state at the time of the change).
+    /// </summary>
+    private async Task EditAsync(NetAuditor.Core.Planning.RuleDraft recorded)
+    {
+        var rules = await App.Data.RulesAsync(CancellationToken.None);
+        var live = rules.FirstOrDefault(r => string.Equals(r.Id, recorded.RuleName, StringComparison.Ordinal));
+        if (live is null)
+        {
+            MessageBar.Severity = InfoBarSeverity.Warning;
+            MessageBar.Message = "This rule no longer exists in the firewall, so it cannot be edited. Create a new rule instead.";
+            MessageBar.IsOpen = true;
+            return;
+        }
+        MainWindow.Instance?.Navigate("builder", recorded with { Enabled = live.Enabled });
     }
 
     private async void OnUndoClick(object sender, RoutedEventArgs e) => await App.Guard(UndoAsync);

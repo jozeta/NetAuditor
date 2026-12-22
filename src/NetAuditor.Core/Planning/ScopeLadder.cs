@@ -46,6 +46,8 @@ public static class ScopeLadder
     public static IReadOnlyList<ScopeOption> Suggest(ScopeSubject s)
     {
         ArgumentNullException.ThrowIfNull(s);
+        // A scope is always for one piece of software: with no program, service or package there is nothing to narrow to.
+        if (string.IsNullOrEmpty(s.Program) && string.IsNullOrEmpty(s.Service) && string.IsNullOrEmpty(s.PackageSid)) return [];
         string id = RuleDraft.NewId();
         bool ports = IpProtocol.Parse(s.Protocol).HasPorts;
         string who = s.PackageSid is not null ? "this app" : s.Service is { Length: > 0 } svc ? $"service {svc}" : FileLabel(s.Program);

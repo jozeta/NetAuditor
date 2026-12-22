@@ -57,6 +57,8 @@ public static class AppIdTaggingWriter
         sb.AppendLine("[CmdletBinding()] param([string]$OutputFolder = (Get-Location).Path)");
         sb.AppendLine("Set-StrictMode -Version 2.0");
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(PowerShellWriter.SafeModules);
+        sb.AppendLine("Import-Module ([IO.Path]::Combine($SystemModules, 'ConfigCI')) -ErrorAction SilentlyContinue");
         sb.AppendLine("if (-not (Get-Command New-CIPolicy -ErrorAction SilentlyContinue)) {");
         sb.AppendLine("    throw 'The ConfigCI cmdlets are not available here (they are missing on Windows Home). Run this script on Windows Pro, Enterprise or Education.'");
         sb.AppendLine("}");
@@ -124,6 +126,7 @@ public static class AppIdTaggingWriter
         sb.AppendLine("[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')] param()");
         sb.AppendLine("Set-StrictMode -Version 2.0");
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(PowerShellWriter.SafeModules);
         sb.Append("$Cip = Join-Path $PSScriptRoot ").AppendLine(PsEscaper.SingleQuoted(cipFileName));
         sb.Append("$Rules = Join-Path $PSScriptRoot ").AppendLine(PsEscaper.SingleQuoted(RulesScriptName));
         sb.AppendLine("""

@@ -45,7 +45,8 @@ public sealed partial class ConnectionsPage : Page, IAppPage
     private static NetAuditor.Core.Planning.ScopeSubject? RuleSubject(ConnectionItem item)
     {
         var r = item.Row;
-        if (r.PathUnverified || r.Direction is not ("Inbound" or "Outbound")) return null;
+        // Fail closed: without a verified program (or a service) the rule would apply to every program.
+        if (r.PathUnverified || string.IsNullOrEmpty(r.ProcessPath) || r.Direction is not ("Inbound" or "Outbound")) return null;
         var f = item.Facts;
         return new NetAuditor.Core.Planning.ScopeSubject
         {

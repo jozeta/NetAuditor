@@ -92,7 +92,8 @@ public static class PowerShellWriter
     /// a per-user module path (a standard user could otherwise plant a NetSecurity module that runs with
     /// administrator rights), and nothing loads automatically.
     /// </summary>
-    private const string SafeModules = """
+    /// <summary>Pins the module path to the system folders and imports the modules the scripts use by absolute path.</summary>
+    internal const string SafeModules = """
         $SystemModules = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')
         $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') + ';' + $SystemModules
         $PSModuleAutoLoadingPreference = 'None'

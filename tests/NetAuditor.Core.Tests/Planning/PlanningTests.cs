@@ -651,3 +651,20 @@ public class AppIdTaggingTests
     }
 }
 
+
+public class ReviewFixTests
+{
+    [Fact]
+    public void A_subject_without_program_service_or_package_gets_no_scopes() =>
+        Assert.Empty(ScopeLadder.Suggest(new ScopeSubject { Direction = RuleDirection.Outbound, Protocol = "TCP", RemoteAddress = System.Net.IPAddress.Parse("192.0.2.1"), RemotePort = 443 }));
+
+    [Fact]
+    public void AppId_scripts_pin_the_module_path()
+    {
+        string author = AppIdTaggingWriter.AuthoringScript("p", [new AppIdTagTarget(@"C:\a.exe", "k", "v")]);
+        string deploy = AppIdTaggingWriter.DeploymentScript("{BF61FE40-8929-4FDF-9EC2-F7A767717F0B}.cip");
+        foreach (var s in new[] { author, deploy })
+            Assert.True(s.IndexOf("$env:PSModulePath =", StringComparison.Ordinal) is > 0 and var i && i < s.IndexOf("Join-Path", StringComparison.Ordinal) || !s.Contains("Join-Path", StringComparison.Ordinal));
+        Assert.Contains("'ConfigCI'", author, StringComparison.Ordinal);
+    }
+}
