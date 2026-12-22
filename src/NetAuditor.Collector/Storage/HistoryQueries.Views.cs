@@ -19,7 +19,7 @@ public sealed partial class HistoryQueries
             FROM flow f JOIN process p ON p.id = f.process_id
             GROUP BY lower(COALESCE(p.path, '')), (p.path IS NULL OR p.path_unverified = 1)
             HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
-            """, after, limit);
+            """, after, limit + 1);
         // By address: a hostname from DNS events can be forged, so it only labels the address.
         var hosts = Read(c, """
             SELECT f.remote_addr || COALESCE(' (' || (SELECT h.hostname FROM flow h WHERE h.remote_addr = f.remote_addr AND h.hostname IS NOT NULL
@@ -28,8 +28,10 @@ public sealed partial class HistoryQueries
             FROM flow f
             WHERE f.remote_addr NOT LIKE '127.%' AND f.remote_addr <> '::1'
             GROUP BY f.remote_addr HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
-            """, after, limit);
-        return new NewSinceInfo(afterUtc, apps, hosts);
+            """, after, limit + 1);
+        // One extra row was read to tell whether the lists are complete.
+        bool truncated = apps.Count > limit || hosts.Count > limit;
+        return new NewSinceInfo(afterUtc, [.. apps.Take(limit)], [.. hosts.Take(limit)], truncated);
     }
 
     private static List<NewItem> Read(Microsoft.Data.Sqlite.SqliteConnection c, string sql, long after, int limit)

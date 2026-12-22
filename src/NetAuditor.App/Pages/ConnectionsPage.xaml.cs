@@ -19,7 +19,11 @@ public sealed partial class ConnectionsPage : Page, IAppPage
 {
     private readonly DispatcherQueueTimer _debounce;
     private List<ConnectionItem> _all = [];
+    // Keyed by path and whether it is verified: a forged (event-only) path never merges with a real one.
     private Dictionary<string, List<ConnectionItem>> _byProgram = new(StringComparer.OrdinalIgnoreCase);
+    private bool _newTruncated;
+
+    private static string ProgramKey(ConnectionItem i) => (i.Row.PathUnverified ? "[unverified] " : "") + (i.Row.ProcessPath ?? "");
     private ImmutableHashSet<string> _newAddresses = [];
     private bool _loaded;
     private int _filterVersion;
@@ -67,10 +71,11 @@ public sealed partial class ConnectionsPage : Page, IAppPage
             (_all, _byProgram) = await Task.Run(() =>
             {
                 var items = rows.Select(r => new ConnectionItem(r)).ToList();
-                var byProgram = items.GroupBy(i => i.Row.ProcessPath ?? "").ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+                var byProgram = items.GroupBy(ProgramKey, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
                 return (items, byProgram);
             });
             _newAddresses = Explainer.AddressSet(news);
+            _newTruncated = news.Truncated;
             Chart.SetData([.. traffic.Select(t => (t.HourUtc.ToLocalTime(), (double)(t.BytesSent + t.BytesReceived)))], "Traffic per hour",
                 v => Format.Bytes((long)v), d => d.ToString("g", CultureInfo.CurrentCulture));
             ChartLabel.Text = "Traffic per hour (bytes counted in the hour they were seen)";
@@ -143,7 +148,7 @@ public sealed partial class ConnectionsPage : Page, IAppPage
         static string Quote(string v) => v.Contains(' ', StringComparison.Ordinal) ? $"\"{v}\"" : v;
         return [.. items.GroupBy(i => by switch
             {
-                "app" => i.Row.ProcessPath ?? "",
+                "app" => ProgramKey(i),
                 "service" => i.Facts.Service ?? "",
                 "host" => i.Row.Hostname ?? "",
                 "country" => i.Facts.Country ?? "",
@@ -153,7 +158,8 @@ public sealed partial class ConnectionsPage : Page, IAppPage
             .Select(g =>
             {
                 string key = g.Key.Length == 0 ? "Not known" : g.Key;
-                string term = g.Key.Length == 0 ? $"{by}:unknown" : by == "app" ? $"app:{Quote(Path.GetFileName(g.Key))}" : $"{by}:{Quote(g.Key)}";
+                string term = g.Key.Length == 0 ? $"{by}:unknown"
+                    : by == "app" ? $"app:{Quote(Path.GetFileName(g.Key.Replace("[unverified] ", "", StringComparison.Ordinal)))}" : $"{by}:{Quote(g.Key)}";
                 return new ConnectionGroup(key, term, g.Count(), g.Sum(i => i.TotalBytes), g.Select(i => i.Row.ProcessPath).Distinct(StringComparer.OrdinalIgnoreCase).Count());
             })
             .OrderByDescending(g => g.Bytes)];
@@ -162,8 +168,8 @@ public sealed partial class ConnectionsPage : Page, IAppPage
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (List.SelectedItem is not ConnectionItem item) return;
-        var same = _byProgram.GetValueOrDefault(item.Row.ProcessPath ?? "") ?? [item];
-        App.Details.Show(Explainer.Connection(item, App.Knowledge.Knowledge, same, _newAddresses));
+        var same = _byProgram.GetValueOrDefault(ProgramKey(item)) ?? [item];
+        App.Details.Show(Explainer.Connection(item, App.Knowledge.Knowledge, same, _newAddresses, _newTruncated));
     }
 
     private void OnGroupClick(object sender, ItemClickEventArgs e)

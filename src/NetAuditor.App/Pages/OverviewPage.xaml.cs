@@ -50,7 +50,10 @@ public sealed partial class OverviewPage : Page, IAppPage
     private async Task LoadTalkersAsync()
     {
         var top = await App.Data.TopAsync("app", TimeSpan.FromHours(24), 6, CancellationToken.None);
-        TopTalkers.ItemsSource = top.Select(t => new TextItem(Format.FileName(t.Key),
+        // The collector marks event-only paths with "[unverified] "; the marker is kept on display.
+        const string Unverified = "[unverified] ";
+        TopTalkers.ItemsSource = top.Select(t => new TextItem(t.Key.StartsWith(Unverified, StringComparison.Ordinal)
+                ? Format.FileName(t.Key[Unverified.Length..]) + " [unverified]" : Format.FileName(t.Key),
             $"{Format.Bytes(t.BytesSent + t.BytesReceived)} · {Format.Count(t.Flows)} connections")).ToList();
     }
 
@@ -69,7 +72,8 @@ public sealed partial class OverviewPage : Page, IAppPage
         {
             var items2 = rows.Select(r => new ConnectionItem(r)).ToList();
             return items2.GroupBy(i => (i.Row.ProcessPath ?? "", i.Row.PathUnverified))
-                .SelectMany(g => ReviewHighlighter.Find(Explainer.Activity(g.First(), g, newAddresses)).Select(h => new TextItem($"{Format.FileName(g.Key.Item1)}: {h.Title}", h.Evidence)))
+                .SelectMany(g => ReviewHighlighter.Find(Explainer.Activity(g.First(), g, newAddresses))
+                    .Select(h => new TextItem($"{Format.FileName(g.Key.Item1)}{(g.Key.Item2 ? " [unverified]" : "")}: {h.Title}", h.Evidence)))
                 .Take(30).ToList();
         });
         Highlights.ItemsSource = highlights.Count > 0 ? highlights : [new TextItem("Nothing stands out in the last 24 hours.")];
@@ -77,7 +81,7 @@ public sealed partial class OverviewPage : Page, IAppPage
 
     private void OnHighlightClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is TextItem t && t.Text.Split(':')[0] is { Length: > 0 } app && t.Secondary is not null)
+        if (e.ClickedItem is TextItem t && t.Text.Split(':')[0].Replace(" [unverified]", "", StringComparison.Ordinal) is { Length: > 0 } app && t.Secondary is not null)
             MainWindow.Instance?.Navigate("connections", app.Contains(' ', StringComparison.Ordinal) ? $"app:\"{app}\"" : $"app:{app}");
     }
 

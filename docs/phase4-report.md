@@ -65,12 +65,16 @@ Nothing on the development computer was changed. The real-data check ran the col
 - The column headers were offset from the rows.
 - The status bar's accessible name hid its text.
 - A missing collector took 10 s to report.
-- Ten automatic security-review findings across the Phase 3 and 4 commits, all fixed. Among them:
+- Fifteen automatic security-review findings across the Phase 3 and 4 commits, all fixed. Among them:
   - a knowledge-file publisher match is not trusted from a bad signature or an unverified path;
   - a multicast profile is not chosen from a spoofable sender;
   - unknown write access no longer counts as protected;
   - file facts no longer go stale;
-  - a forged hostname cannot hide a new address.
+  - a forged hostname cannot hide a new address;
+  - event-only (unverified) program paths are never grouped with verified ones, and keep their "[unverified]" marker in every list;
+  - the signature highlight uses the worst signature across a program's instances;
+  - a cut-off new-destination list is reported as an incomplete check;
+  - only loopback addresses are called "not reachable from other computers" (link-local addresses get their own text).
 
 ## What could not be verified
 

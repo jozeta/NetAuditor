@@ -276,7 +276,8 @@ public sealed record NewItem(string Name, DateTime FirstSeenUtc, long Flows, boo
 /// Destinations are remote addresses (with the last hostname seen for them): a hostname is
 /// self-reported by DNS events and never hides a new address.
 /// </summary>
-public sealed record NewSinceInfo(DateTime SinceUtc, IReadOnlyList<NewItem> Applications, IReadOnlyList<NewItem> Destinations);
+/// <param name="Truncated">More items exist than were returned: a "first seen" check on these lists is incomplete.</param>
+public sealed record NewSinceInfo(DateTime SinceUtc, IReadOnlyList<NewItem> Applications, IReadOnlyList<NewItem> Destinations, bool Truncated = false);
 
 /// <summary>Traffic per hour, from the hourly summary (bytes are attributed to the hour they were counted in).</summary>
 public sealed record TrafficPoint(DateTime HourUtc, long Flows, long BytesSent, long BytesReceived);

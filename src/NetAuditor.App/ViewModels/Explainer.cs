@@ -14,7 +14,7 @@ public static class Explainer
 {
     /// <param name="sameProgram">Loaded connections of the same program, for the highlights.</param>
     /// <param name="newDestinations">Remote addresses first seen since the last visit.</param>
-    public static DetailsModel Connection(ConnectionItem item, KnowledgeBase knowledge, IEnumerable<ConnectionItem> sameProgram, IReadOnlySet<string> newDestinations)
+    public static DetailsModel Connection(ConnectionItem item, KnowledgeBase knowledge, IEnumerable<ConnectionItem> sameProgram, IReadOnlySet<string> newDestinations, bool newDestinationsTruncated)
     {
         var r = item.Row;
         bool verified = !r.PathUnverified && r.ProcessPath is not null;
@@ -44,9 +44,10 @@ public static class Explainer
             $"Direction basis: {r.DirectionBasis}", "Observed (Kernel-Network events)."));
 
         var highlights = ReviewHighlighter.Find(Activity(item, sameProgram, newDestinations));
+        string incomplete = newDestinationsTruncated ? " The list of new destinations was too long to load completely, so the new-destination check is incomplete." : "";
         sections.Add(highlights.Count == 0
-            ? new("Worth a look", "Nothing in the loaded connections of this program stands out.", "Checks: signature, folder, new destinations, uncommon ports, regular intervals, Office or script host.")
-            : new("Worth a look", string.Join("\n\n", highlights.Select(x => $"{x.Title}: {x.Evidence}")), "Evidence from the loaded connections of this program. These are reasons to look, not a verdict."));
+            ? new("Worth a look", "Nothing in the loaded connections of this program stands out.", "Checks: signature, folder, new destinations, uncommon ports, regular intervals, Office or script host." + incomplete)
+            : new("Worth a look", string.Join("\n\n", highlights.Select(x => $"{x.Title}: {x.Evidence}")), "Evidence from the loaded connections of this program. These are reasons to look, not a verdict." + incomplete));
 
         return new DetailsModel { Title = Format.FileName(r.ProcessPath), Subtitle = $"{r.Direction} {r.Protocol.ToUpperInvariant()} {r.RemoteEndpoint}", Sections = sections };
     }
@@ -56,15 +57,24 @@ public static class Explainer
     {
         var r = item.Row;
         bool verified = !r.PathUnverified && r.ProcessPath is not null;
+        var connections = sameProgram.ToList();
         return new AppActivity
         {
             ProgramPath = r.ProcessPath,
-            SignatureStatus = r.SignatureStatus,
+            // Several process instances can share a path; the worst known signature counts.
+            SignatureStatus = WorstSignature(connections.Select(c => c.Row.SignatureStatus).Append(r.SignatureStatus)),
             PathUserWritable = verified && ReviewHighlighter.IsUsuallyUserWritable(r.ProcessPath) ? true : null,
             PathWritableBasis = "location",
-            Connections = [.. sameProgram.Where(c => c.Facts.RemoteAddress is not null).Select(c => new ActivityConnection(
+            Connections = [.. connections.Where(c => c.Facts.RemoteAddress is not null).Select(c => new ActivityConnection(
                 c.Facts.RemoteAddress!, c.Facts.RemotePort, c.Row.FirstSeenUtc, newDestinations.Contains(c.Facts.RemoteAddress!.ToString()), c.Row.Hostname))],
         };
+    }
+
+    /// <summary>Invalid, then NotSigned, then Valid; null when none is known.</summary>
+    public static string? WorstSignature(IEnumerable<string?> statuses)
+    {
+        var known = statuses.Where(s => s is "Invalid" or "NotSigned" or "Valid").ToHashSet();
+        return known.Contains("Invalid") ? "Invalid" : known.Contains("NotSigned") ? "NotSigned" : known.Contains("Valid") ? "Valid" : null;
     }
 
     private static string Signature(ConnectionRow r) => r.SignatureStatus switch
@@ -141,11 +151,20 @@ public static class Explainer
             new("Listening program", $"{e.Program ?? "Not known."}{(e.Service is { } s ? $"\nService: {s}" : "")}\nProcess ID {e.Pid}", "Observed (socket table)."),
             new("Firewall", $"Decision: {e.Decision} ({e.Basis})\n" + (e.RuleIds.Count > 0 ? "Rules: " + string.Join("; ", e.RuleIds) + "\n" : "") + string.Join("\n", e.Reasons.Select(x => "• " + x)),
                 "Evaluated for a new inbound connection from another computer on the network."),
-            new("Scope", AddressDecoding.IsLocalOnly(System.Net.IPAddress.TryParse(e.LocalAddress, out var a) ? a : System.Net.IPAddress.Any) && e.LocalAddress != "0.0.0.0" && e.LocalAddress != "::"
-                ? "Listens on a local-only address: not reachable from other computers."
-                : "Listens on an address other computers can reach, if the firewall allows it."),
+            new("Scope", ScopeText(e.LocalAddress)),
         ],
     };
+
+    private static string ScopeText(string localAddress)
+    {
+        if (!System.Net.IPAddress.TryParse(localAddress, out var parsed)) return "The listening address could not be read.";
+        var a = AddressDecoding.Normalize(parsed);
+        if (System.Net.IPAddress.IsLoopback(a)) return "Listens on a loopback address: not reachable from other computers.";
+        if (a.Equals(System.Net.IPAddress.Any) || a.Equals(System.Net.IPAddress.IPv6Any)) return "Listens on all addresses: reachable from other computers on any network, if the firewall allows it.";
+        if (a.IsIPv6LinkLocal || (a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is [169, 254, ..]))
+            return "Listens on a link-local address: reachable from computers on the same network segment, if the firewall allows it.";
+        return "Listens on an address other computers can reach, if the firewall allows it.";
+    }
 
     public static DetailsModel Blocked(BlockedRow b) => new()
     {
