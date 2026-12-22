@@ -163,6 +163,61 @@ public class FileIdentityTests
     }
 
     [Fact]
+    public void Network_path_is_never_opened()
+    {
+        // Opening a UNC path as SYSTEM would authenticate the computer account to that server.
+        var id = new FileIdentityReader().Read(@"\\192.0.2.1\share\app.exe")!;
+        Assert.Equal(SignatureStatus.NotChecked, id.Signature);
+        Assert.Null(id.Sha256);
+        Assert.Contains("network", id.SignatureDetail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Path_through_a_junction_is_not_opened()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "na-junction-" + Guid.NewGuid().ToString("N"));
+        string target = Path.Combine(root, "target"), link = Path.Combine(root, "link");
+        Directory.CreateDirectory(target);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(target, "x.exe"));
+        try
+        {
+            // Junctions need no special privilege, unlike symbolic links.
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/c mklink /J \"{link}\" \"{target}\"")
+            { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory, RedirectStandardOutput = true };
+            using (var p = Process.Start(psi)!) p.WaitForExit();
+            Assert.True(Directory.Exists(link));
+            var id = new FileIdentityReader().Read(Path.Combine(link, "x.exe"))!;
+            Assert.Equal(SignatureStatus.NotChecked, id.Signature);
+            Assert.Contains("link", id.SignatureDetail, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link); // removes the junction, not the target
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Replaced_binary_at_the_same_path_gets_a_new_identity()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"na-replace-{Guid.NewGuid():N}.exe");
+        var reader = new FileIdentityReader();
+        try
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), path);
+            var first = reader.Read(path)!;
+            var stamp = File.GetLastWriteTimeUtc(path);
+            var bytes = File.ReadAllBytes(path);
+            bytes[bytes.Length / 2] ^= 0xFF; // same size, same timestamp: only the content differs
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, stamp);
+            var second = reader.Read(path)!;
+            Assert.NotEqual(first.Sha256, second.Sha256);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Missing_file_returns_null() => Assert.Null(new FileIdentityReader().Read(@"C:\does\not\exist.exe"));
 }
 

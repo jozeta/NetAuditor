@@ -30,12 +30,16 @@ public sealed class CollectorWorker(
     private readonly DnsCorrelator _dns = new();
     private readonly Dictionary<ProcessKey, long> _processRowIds = new();
     private readonly List<DnsObservation> _pendingDns = new();
-    private readonly ConcurrentQueue<FileIdentity> _identities = new();
-    private readonly Channel<string> _identityRequests = Channel.CreateUnbounded<string>();
-    private readonly HashSet<string> _identityRequested = new(StringComparer.OrdinalIgnoreCase);
+    // Identity is checked per process instance (by process row id), not per path: a binary
+    // replaced at the same path must be hashed again.
+    private readonly ConcurrentQueue<(long ProcessRowId, FileIdentity Identity)> _identities = new();
+    private readonly Channel<(long ProcessRowId, string Path)> _identityRequests = Channel.CreateBounded<(long, string)>(
+        new BoundedChannelOptions(10_000) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
+    private readonly HashSet<long> _identityRequested = [];
+    private long _identityDrops;
     private readonly FileIdentityReader _identityReader = new();
 
-    private IReadOnlyDictionary<int, IReadOnlyList<string>> _services = new Dictionary<int, IReadOnlyList<string>>();
+    private volatile IReadOnlyDictionary<int, IReadOnlyList<string>> _services = new Dictionary<int, IReadOnlyList<string>>();
     private Dictionary<(int Pid, TransportProtocol, int LocalPort), string> _ownerModules = new();
 
     private long _queueDrops, _storeErrors, _socketErrors, _socketReads, _identityErrors, _unattributed;
@@ -46,13 +50,15 @@ public sealed class CollectorWorker(
     {
         var started = DateTime.UtcNow;
         using var store = HistoryStore.Open(_o.DatabasePath, _o.SecureDataDirectory);
+        if (store.UntrustedDirectoryMovedTo is { } moved)
+            log.LogWarning("The existing data directory did not have the expected owner and ACL (it may have been created by another user). It was moved to {Moved} and not used.", moved);
         long runId = store.StartRun(started);
         log.LogInformation("Collector started. Database {Path}, SQLite {Version}.", store.Path, store.SqliteVersion());
 
         var aggregator = new FlowAggregator(new FlowAggregatorOptions { UdpIdleTimeout = TimeSpan.FromSeconds(_o.UdpIdleTimeoutSeconds) }, store.NextFlowId());
         var queue = Channel.CreateBounded<object>(new BoundedChannelOptions(_o.EventQueueCapacity)
         {
-            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait, // TryWrite then fails when full, so drops are counted
         });
 
         SnapshotRunningProcesses();
@@ -62,6 +68,7 @@ public sealed class CollectorWorker(
         etw.NetworkEvent += e => Enqueue(queue, e);
         etw.DnsAnswer += e => Enqueue(queue, e);
         etw.ProcessStarted += e => Enqueue(queue, e);
+        etw.IsSystemResolverPid = pid => _services.TryGetValue(pid, out var hosted) && hosted.Contains("Dnscache", StringComparer.OrdinalIgnoreCase);
         etw.ProcessStopped += e => Enqueue(queue, e);
         etw.Faulted += reason => log.LogError("ETW source failed: {Reason}", reason);
         try { etw.Start(); }
@@ -153,6 +160,8 @@ public sealed class CollectorWorker(
             case ProcessStartEvent s:
                 // Capture details now: short-lived processes may be gone by the time traffic is flushed.
                 var details = ProcessInspector.Inspect(s.Pid, s.ParentPid, startedBeforeCollector: false);
+                // The PID may already belong to a newer process: use live details only for this instance.
+                if (details is not null && (details.Key.CreateTimeUtc - s.CreateTimeUtc).Duration() > ProcessRegistry.StartTimeTolerance) details = null;
                 _registry.Register(new ProcessRecord
                 {
                     Key = new ProcessKey(s.Pid, s.CreateTimeUtc),
@@ -268,7 +277,7 @@ public sealed class CollectorWorker(
             }
             store.WriteBatch(rows, result.HourlyDeltas, _pendingDns);
             _pendingDns.Clear();
-            while (_identities.TryDequeue(out var identity)) store.UpsertFileIdentity(identity, now);
+            while (_identities.TryDequeue(out var item)) store.UpsertFileIdentity(item.Identity, item.ProcessRowId, now);
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
         {
@@ -291,22 +300,24 @@ public sealed class CollectorWorker(
             var p = _registry.Get(pk);
             if (p is null) break;
             _processRowIds[pk] = store.UpsertProcess(p, ServicesOf(pk.Pid), now);
-            RequestIdentity(p.ImagePath);
+            RequestIdentity(_processRowIds[pk], p.ImagePath);
             parent = p.ParentKey;
         }
 
         id = store.UpsertProcess(record, ServicesOf(key.Pid), now);
         _processRowIds[key] = id;
-        RequestIdentity(record.ImagePath);
+        RequestIdentity(id, record.ImagePath);
         return id;
     }
 
     private string ServicesOf(int pid) => _services.TryGetValue(pid, out var s) ? string.Join(',', s) : "";
 
-    private void RequestIdentity(string? path)
+    private void RequestIdentity(long processRowId, string? path)
     {
         if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path)) return;
-        if (_identityRequested.Add(path)) _identityRequests.Writer.TryWrite(path);
+        if (!_identityRequested.Add(processRowId)) return;
+        // Wait mode: TryWrite returns false when full, so a dropped request is counted, not lost silently.
+        if (!_identityRequests.Writer.TryWrite((processRowId, path))) Interlocked.Increment(ref _identityDrops);
     }
 
     /// <summary>Hashing and signature checks run off the collector thread; results are written at the next flush.</summary>
@@ -314,11 +325,11 @@ public sealed class CollectorWorker(
     {
         try
         {
-            await foreach (var path in _identityRequests.Reader.ReadAllAsync(ct))
+            await foreach (var (rowId, path) in _identityRequests.Reader.ReadAllAsync(ct))
             {
                 try
                 {
-                    if (_identityReader.Read(path) is { } identity) _identities.Enqueue(identity);
+                    if (_identityReader.Read(path) is { } identity) _identities.Enqueue((rowId, identity));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                 {
@@ -337,14 +348,16 @@ public sealed class CollectorWorker(
         {
             new("ETW Kernel-Network", h.State, h.LastEventUtc, h.NetworkEvents, h.EventsLost, h.DecodeErrors, h.Detail),
             new("ETW DNS-Client", h.State, h.LastEventUtc, h.DnsEvents, 0, 0, "Hostnames from the Windows resolver only. Apps with their own DNS-over-HTTPS are not seen."),
-            new("ETW Kernel-Process", h.State, h.LastEventUtc, h.ProcessEvents, 0, 0, null),
+            new("ETW Kernel-Process", h.State, h.LastEventUtc, h.ProcessEvents, 0, h.ProcessStartsWithoutImage,
+                "Errors = process starts that carried no image name."),
             new("Event queue", Interlocked.Read(ref _queueDrops) == 0 ? "OK" : "Dropping", null, 0, Interlocked.Read(ref _queueDrops), 0,
                 $"Capacity {_o.EventQueueCapacity}; dropped events are counted as lost."),
             new("Socket tables", _socketErrors == 0 ? "OK" : "Degraded", _lastSocketReadUtc, _socketReads, 0, _socketErrors, _lastSocketError),
             new("Process attribution", "OK", null, _registry.Count, 0, Interlocked.Read(ref _unattributed),
                 "Errors = events whose process could not be identified (shown as unknown)."),
-            new("File identity", Interlocked.Read(ref _identityErrors) == 0 ? "OK" : "Degraded", null, _identityRequested.Count, 0, Interlocked.Read(ref _identityErrors),
-                "Revocation is not checked online (no network access)."),
+            new("File identity", Interlocked.Read(ref _identityErrors) + Interlocked.Read(ref _identityDrops) == 0 ? "OK" : "Degraded", null,
+                _identityRequested.Count, Interlocked.Read(ref _identityDrops), Interlocked.Read(ref _identityErrors),
+                "Revocation is not checked online (no network access). Files on network paths or behind links are not opened."),
             new("History store", _storeErrors == 0 ? "OK" : "Degraded", now, 0, 0, _storeErrors, _lastStoreError),
         };
         try { store.WriteHealth(rows, now); }

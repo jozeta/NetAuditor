@@ -20,7 +20,7 @@ internal sealed partial class CollectorClient : IDisposable
         // Request only read/write-data rights (the server grants no more) and allow the server to
         // identify, never impersonate, the caller.
         var pipe = new NamedPipeClientStream(".", pipeName,
-            PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.Synchronize,
+            PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
         try
         {
@@ -36,11 +36,18 @@ internal sealed partial class CollectorClient : IDisposable
     }
 
     /// <summary>
-    /// Refuses to talk to a pipe server that is not the collector executable. If the collector is
-    /// not running, another local process could create a pipe with the same name and feed false data.
+    /// Refuses to talk to a pipe server that is not the collector. If the collector is not running,
+    /// another local process could create a pipe with the same name and feed false data.
+    /// The decisive check is the pipe's owner: a pipe created by SYSTEM or an elevated administrator
+    /// is owned by SYSTEM or Administrators, which a standard user cannot forge. The image name is
+    /// checked as well, to catch an unrelated elevated program.
     /// </summary>
     private static void VerifyServer(NamedPipeClientStream pipe)
     {
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner is null || !(owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)))
+            throw new IOException($"The pipe is owned by {owner?.Value ?? "unknown"}, not by SYSTEM or Administrators; refusing to use it.");
+
         if (!NativePipe.GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out int serverPid))
             throw new IOException("Could not identify the pipe server process.");
         string? image = ProcessInspector.ImagePath(serverPid);

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Net;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -80,6 +81,14 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void Directory_created_by_a_standard_user_is_not_trusted()
+    {
+        // Under %ProgramData% a standard user can pre-create the folder; such a folder must be moved aside.
+        Directory.CreateDirectory(_dir);
+        Assert.False(HistoryStore.IsTrusted(new DirectoryInfo(_dir)));
+    }
+
+    [Fact]
     public void Sqlite_version_includes_the_pinned_cve_fixes()
     {
         using var store = HistoryStore.Open(Db, secureDirectory: false);
@@ -113,11 +122,29 @@ public sealed class PipeServerTests : IAsyncDisposable
         PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
 
     [Fact]
-    public void Client_requesting_generic_write_is_denied()
+    public void Allowed_user_of_another_account_gets_data_access_only()
     {
-        // GENERIC_WRITE includes FILE_CREATE_PIPE_INSTANCE, which the allowed user is not granted.
-        using var broad = new NamedPipeClientStream(".", _pipe, PipeDirection.InOut);
-        Assert.Throws<UnauthorizedAccessException>(() => broad.Connect(3000));
+        // FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE: no FILE_CREATE_PIPE_INSTANCE (0x4).
+        string sddl = PipeServer.BuildSddl("S-1-5-18", "S-1-5-21-1-2-3-1001");
+        var dacl = new RawSecurityDescriptor(sddl).DiscretionaryAcl!;
+        var user = dacl.Cast<CommonAce>().Single(a => a.SecurityIdentifier.Value == "S-1-5-21-1-2-3-1001");
+        Assert.Equal(0x120083, user.AccessMask);
+        Assert.Equal(0, user.AccessMask & 0x4);
+        Assert.Contains(dacl.Cast<CommonAce>(), a => a.AceType == AceType.AccessDenied && a.SecurityIdentifier.IsWellKnown(WellKnownSidType.NetworkSid));
+    }
+
+    [Fact]
+    public void Server_account_keeps_full_control_so_it_can_add_instances()
+    {
+        string sddl = PipeServer.BuildSddl("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1001");
+        var aces = new RawSecurityDescriptor(sddl).DiscretionaryAcl!.Cast<CommonAce>().Where(a => a.SecurityIdentifier.Value == "S-1-5-21-1-2-3-1001").ToList();
+        Assert.Equal(0x10000000, Assert.Single(aces).AccessMask); // GENERIC_ALL
+    }
+
+    [Fact]
+    public async Task Many_sequential_clients_are_served()
+    {
+        for (int i = 0; i < 10; i++) Assert.True((await Send(new PipeRequest(1, PipeVerbs.Status, null))).Ok);
     }
 
     private async Task<PipeResponse> Send(object request)
@@ -145,6 +172,14 @@ public sealed class PipeServerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Null_argument_is_rejected_and_the_server_keeps_serving()
+    {
+        var r = await Send(new { version = 1, verb = PipeVerbs.Connections, args = new Dictionary<string, string?> { ["since"] = null } });
+        Assert.False(r.Ok);
+        Assert.True((await Send(new PipeRequest(1, PipeVerbs.Status, null))).Ok);
+    }
+
+    [Fact]
     public async Task Invalid_arguments_are_rejected_with_a_message()
     {
         var r = await Send(new PipeRequest(1, PipeVerbs.Connections, new() { ["since"] = "1y; DROP" }));
@@ -162,14 +197,6 @@ public sealed class PipeServerTests : IAsyncDisposable
         await client.FlushAsync(TestContext.Current.CancellationToken);
         var buffer = new byte[1];
         Assert.Equal(0, await client.ReadAsync(buffer, TestContext.Current.CancellationToken)); // server dropped us
-    }
-
-    [Fact]
-    public void Same_user_cannot_create_a_second_server_instance()
-    {
-        // The allowed user has read/write-data rights only, not FILE_CREATE_PIPE_INSTANCE,
-        // so it cannot squat an instance and impersonate the collector to other clients.
-        Assert.ThrowsAny<Exception>(() => new NamedPipeServerStream(_pipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances));
     }
 
     public async ValueTask DisposeAsync()

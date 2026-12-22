@@ -26,7 +26,11 @@ public sealed record FileIdentity(
 
 /// <summary>
 /// Computes SHA-256, version info and Authenticode status (embedded or catalog signature).
-/// Results are cached by (path, size, last write time), so a replaced binary is checked again.
+/// The file is hashed on every call, while a handle that denies writers and deletion is held, so
+/// a binary replaced at the same path is never reported with the old result. Only the costlier
+/// version and signature checks are cached, keyed by path and content hash.
+/// Only files on local drives are opened: the collector runs as SYSTEM, and opening a network
+/// path would authenticate the computer account to that server (NTLM coercion).
 /// Revocation is not checked online: WinVerifyTrust is restricted to cached URL retrieval so that
 /// the app makes no network connections. That limitation is shown with each result.
 /// </summary>
@@ -35,8 +39,9 @@ public sealed unsafe class FileIdentityReader
     private const int TRUST_E_NOSIGNATURE = unchecked((int)0x800B0100);
     private const int TRUST_E_SUBJECT_FORM_UNKNOWN = unchecked((int)0x800B0003);
     private const int TRUST_E_PROVIDER_UNKNOWN = unchecked((int)0x800B0001);
-    private readonly ConcurrentDictionary<(string, long, DateTime), FileIdentity> _cache = new();
+    private readonly ConcurrentDictionary<(string Path, string Sha256), (string? Version, string? Product, SignatureStatus Status, SignatureKind Kind, string? Publisher, string? Detail)> _cache = new();
 
+    /// <summary>Returns null when the file does not exist.</summary>
     public FileIdentity? Read(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -44,6 +49,8 @@ public sealed unsafe class FileIdentityReader
         try
         {
             info = new FileInfo(path);
+            if (!IsPlainLocalPath(info.FullName, out string? why))
+                return NotChecked(info.FullName, why);
             if (!info.Exists) return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -51,30 +58,85 @@ public sealed unsafe class FileIdentityReader
             return null;
         }
 
-        var key = (info.FullName.ToUpperInvariant(), info.Length, info.LastWriteTimeUtc);
-        return _cache.GetOrAdd(key, _ => Compute(info));
+        FileStream stream;
+        try
+        {
+            // FileShare.Read only: nobody may write, rename or delete the file while we hash and verify it.
+            stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new FileIdentity(info.FullName, info.Length, info.LastWriteTimeUtc, null, null, null, SignatureStatus.Error, SignatureKind.None, null,
+                $"Could not open the file without sharing write access: {ex.Message}");
+        }
+
+        using (stream)
+        {
+            string sha = Convert.ToHexString(SHA256.HashData(stream));
+            var r = _cache.GetOrAdd((info.FullName.ToUpperInvariant(), sha), _ => Inspect(info.FullName));
+            return new FileIdentity(info.FullName, stream.Length, info.LastWriteTimeUtc, sha, r.Version, r.Product, r.Status, r.Kind, r.Publisher, r.Detail);
+        }
     }
 
-    private static FileIdentity Compute(FileInfo info)
-    {
-        string? sha = null, version = null, product = null;
-        try
-        {
-            using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
-            sha = Convert.ToHexString(SHA256.HashData(stream));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* locked or protected: hash stays unknown */ }
+    private static FileIdentity NotChecked(string path, string? why) =>
+        new(path, 0, DateTime.MinValue, null, null, null, SignatureStatus.NotChecked, SignatureKind.None, null, why);
 
+    /// <summary>
+    /// Accepts only paths on a local fixed or removable drive, with no reparse point (symbolic link,
+    /// junction) in any component: a link could redirect the open to a network share.
+    /// A race (a component replaced by a link after this check) remains possible; it would need
+    /// write access to a directory on the path, and the result would still never be trusted more.
+    /// </summary>
+    public static bool IsPlainLocalPath(string fullPath, out string? reason)
+    {
+        reason = null;
+        if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            reason = "Not checked: network or device path.";
+            return false;
+        }
+        string? root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root) || root.Length != 3)
+        {
+            reason = "Not checked: not a drive path.";
+            return false;
+        }
+        var type = new DriveInfo(root).DriveType;
+        if (type is not (DriveType.Fixed or DriveType.Removable))
+        {
+            reason = $"Not checked: {type} drive.";
+            return false;
+        }
+        string current = root;
+        foreach (var part in fullPath[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(current); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; } // missing: caller reports it
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                reason = "Not checked: the path contains a link (reparse point).";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static (string? Version, string? Product, SignatureStatus Status, SignatureKind Kind, string? Publisher, string? Detail) Inspect(string path)
+    {
+        string? version = null, product = null;
         try
         {
-            var v = FileVersionInfo.GetVersionInfo(info.FullName);
+            var v = FileVersionInfo.GetVersionInfo(path);
             version = v.FileVersion;
             product = v.ProductName;
         }
         catch (FileNotFoundException) { }
 
-        var (status, kind, publisher, detail) = VerifySignature(info.FullName);
-        return new FileIdentity(info.FullName, info.Length, info.LastWriteTimeUtc, sha, version, product, status, kind, publisher, detail);
+        var (status, kind, publisher, detail) = VerifySignature(path);
+        return (version, product, status, kind, publisher, detail);
     }
 
     /// <summary>Embedded signature first; if the file has none, look it up in the system catalogs.</summary>

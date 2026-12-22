@@ -31,7 +31,10 @@ public sealed record HostnameResult(HostnameSource Source, IReadOnlyList<string>
 }
 
 /// <summary>One parsed DNS answer from the DNS-Client ETW provider.</summary>
-public sealed record DnsObservation(DateTime TimestampUtc, int? ClientPid, string QueryName, IReadOnlyList<IPAddress> Addresses);
+/// <param name="FromSystemResolver">True when the event was written by the Windows DNS Client
+/// service itself. Any process can write events under the DNS-Client provider, so an answer from
+/// elsewhere is believed only for the process that wrote it.</param>
+public sealed record DnsObservation(DateTime TimestampUtc, int? ClientPid, string QueryName, IReadOnlyList<IPAddress> Addresses, bool FromSystemResolver = true);
 
 /// <summary>
 /// Correlates remote addresses with DNS names observed shortly before. One address can serve
@@ -45,6 +48,11 @@ public sealed class DnsCorrelator
     private readonly Lock _lock = new();
     private int _entryCount;
 
+    // DNS answers are attacker-influenced (any site can return many records), so every dimension is bounded.
+    public const int MaxNamesPerAddress = 32;
+    public const int MaxAddressesPerAnswer = 64;
+    public const int MaxNameLength = 255;
+
     /// <param name="window">How long an answer may be used for correlation. Applications can cache
     /// beyond the DNS TTL, so the default is generous; ambiguity is reported rather than hidden.</param>
     public DnsCorrelator(TimeSpan? window = null, int maxEntries = 200_000)
@@ -57,16 +65,22 @@ public sealed class DnsCorrelator
     {
         ArgumentNullException.ThrowIfNull(observation);
         string name = observation.QueryName.TrimEnd('.').ToLowerInvariant();
-        if (name.Length == 0) return;
+        if (name.Length is 0 or > MaxNameLength) return;
         lock (_lock)
         {
-            foreach (var raw in observation.Addresses)
+            foreach (var raw in observation.Addresses.Take(MaxAddressesPerAnswer))
             {
                 var address = AddressDecoding.Normalize(raw);
                 if (!_byAddress.TryGetValue(address, out var list)) _byAddress[address] = list = new List<Entry>(2);
-                int existing = list.FindIndex(e => e.Name == name && e.Pid == observation.ClientPid);
-                if (existing >= 0) list[existing] = list[existing] with { TimeUtc = observation.TimestampUtc };
-                else { list.Add(new Entry(name, observation.ClientPid, observation.TimestampUtc)); _entryCount++; }
+                int existing = list.FindIndex(e => e.Name == name && e.Pid == observation.ClientPid && e.Trusted == observation.FromSystemResolver);
+                if (existing >= 0) { list[existing] = list[existing] with { TimeUtc = observation.TimestampUtc }; continue; }
+                if (list.Count >= MaxNamesPerAddress)
+                {
+                    list.RemoveAt(OldestIndex(list));
+                    _entryCount--;
+                }
+                list.Add(new Entry(name, observation.ClientPid, observation.TimestampUtc, observation.FromSystemResolver));
+                _entryCount++;
             }
             if (_entryCount > _maxEntries) Prune(observation.TimestampUtc);
         }
@@ -87,7 +101,10 @@ public sealed class DnsCorrelator
             var usable = list.Where(e => e.TimeUtc <= timeUtc + TimeSpan.FromSeconds(2) && timeUtc - e.TimeUtc <= _window).ToList();
             var same = usable.Where(e => e.Pid == pid).ToList();
             if (same.Count > 0) return new HostnameResult(HostnameSource.ObservedDnsSameProcess, Names(same));
-            if (usable.Count > 0) return new HostnameResult(HostnameSource.ObservedDnsOtherProcess, Names(usable));
+            // Another process's answer is used only if the system resolver reported it: a
+            // self-reported answer must not label someone else's traffic.
+            var trusted = usable.Where(e => e.Trusted).ToList();
+            if (trusted.Count > 0) return new HostnameResult(HostnameSource.ObservedDnsOtherProcess, Names(trusted));
             return HostnameResult.None;
         }
     }
@@ -103,6 +120,28 @@ public sealed class DnsCorrelator
             _entryCount -= list.RemoveAll(e => nowUtc - e.TimeUtc > _window);
             if (list.Count == 0) _byAddress.Remove(address);
         }
+        // Still too many inside the window: evict the oldest down to 90 %, so the cap is strict
+        // and pruning does not run on every insert.
+        int target = _maxEntries * 9 / 10;
+        if (_entryCount <= target) return;
+        var oldest = _byAddress.SelectMany(kv => kv.Value.Select(e => (kv.Key, e)))
+                               .OrderBy(x => x.e.TimeUtc).Take(_entryCount - target).ToList();
+        foreach (var (address, entry) in oldest)
+        {
+            var list = _byAddress[address];
+            list.Remove(entry);
+            _entryCount--;
+            if (list.Count == 0) _byAddress.Remove(address);
+        }
+    }
+
+    public int EntryCount { get { lock (_lock) return _entryCount; } }
+
+    private static int OldestIndex(List<Entry> list)
+    {
+        int oldest = 0;
+        for (int i = 1; i < list.Count; i++) if (list[i].TimeUtc < list[oldest].TimeUtc) oldest = i;
+        return oldest;
     }
 
     /// <summary>
@@ -126,5 +165,5 @@ public sealed class DnsCorrelator
         return addresses;
     }
 
-    private sealed record Entry(string Name, int? Pid, DateTime TimeUtc);
+    private sealed record Entry(string Name, int? Pid, DateTime TimeUtc, bool Trusted);
 }

@@ -167,6 +167,43 @@ public class DnsCorrelatorTests
     }
 
     [Fact]
+    public void Entry_cap_is_strict_even_when_all_answers_are_fresh()
+    {
+        var dns = new DnsCorrelator(maxEntries: 1000);
+        for (int i = 0; i < 5000; i++)
+            dns.Record(new DnsObservation(T0, 1, $"n{i}.example", [new IPAddress(BitConverter.GetBytes(i + 1))]));
+        Assert.True(dns.EntryCount <= 1000, $"{dns.EntryCount} entries");
+        // The newest answers survive.
+        Assert.Equal("n4999.example", dns.Lookup(new IPAddress(BitConverter.GetBytes(5000)), 1, T0).Display);
+    }
+
+    [Fact]
+    public void Names_per_address_and_name_length_are_bounded()
+    {
+        var dns = new DnsCorrelator();
+        for (int i = 0; i < 100; i++) dns.Record(new DnsObservation(T0.AddSeconds(i), 1, $"n{i}.example", [Ip]));
+        dns.Record(new DnsObservation(T0, 1, new string('a', 300) + ".example", [IPAddress.Parse("10.9.9.9")]));
+        var result = dns.Lookup(Ip, 1, T0.AddMinutes(5));
+        Assert.Equal(DnsCorrelator.MaxNamesPerAddress, result.Candidates.Count);
+        Assert.Equal("n99.example", result.Candidates[0]);
+        Assert.Equal(HostnameSource.Unknown, dns.Lookup(IPAddress.Parse("10.9.9.9"), 1, T0).Source);
+    }
+
+    [Fact]
+    public void Self_reported_answer_labels_only_the_writer_never_other_processes()
+    {
+        // A process can write DNS-Client events itself; such an answer must not name other processes' traffic.
+        var dns = new DnsCorrelator();
+        dns.Record(new DnsObservation(T0, 666, "bank.example", [Ip], FromSystemResolver: false));
+        Assert.Equal(HostnameSource.ObservedDnsSameProcess, dns.Lookup(Ip, 666, T0).Source);
+        Assert.Equal(HostnameSource.Unknown, dns.Lookup(Ip, 100, T0).Source);
+
+        dns.Record(new DnsObservation(T0, 200, "real.example", [Ip]));
+        var other = dns.Lookup(Ip, 100, T0);
+        Assert.Equal((HostnameSource.ObservedDnsOtherProcess, "real.example"), (other.Source, other.Display));
+    }
+
+    [Fact]
     public void Same_process_answer_is_preferred()
     {
         var dns = new DnsCorrelator();

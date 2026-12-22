@@ -38,7 +38,8 @@ public sealed class HistoryStore : IDisposable
     public static HistoryStore Open(string path, bool secureDirectory = true)
     {
         var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
-        if (secureDirectory) EnsureSecureDirectory(dir); else Directory.CreateDirectory(dir);
+        string? movedAside = secureDirectory ? EnsureSecureDirectory(dir) : null;
+        if (!secureDirectory) Directory.CreateDirectory(dir);
 
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -46,28 +47,71 @@ public sealed class HistoryStore : IDisposable
         }.ToString());
         db.Open();
         Exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
-        var store = new HistoryStore(path, db);
+        var store = new HistoryStore(path, db) { UntrustedDirectoryMovedTo = movedAside };
         store.Migrate();
         return store;
     }
 
     /// <summary>
-    /// Creates the data directory with an explicit, non-inherited ACL: SYSTEM and Administrators
-    /// full control, nobody else. An existing directory gets the same ACL re-applied.
+    /// Makes sure the data directory exists with an explicit, non-inherited ACL: SYSTEM and
+    /// Administrators full control, nobody else.
+    /// A standard user can create folders under %ProgramData%, so an existing directory is trusted
+    /// only if it is not a link, is owned by SYSTEM or Administrators, and already carries exactly
+    /// this protected ACL (which only an administrator can set). Anything else may contain planted
+    /// files or links: it is renamed aside, never used, and a fresh directory is created.
+    /// Returns the path it was moved to, or null.
     /// </summary>
-    public static void EnsureSecureDirectory(string dir)
+    public static string? EnsureSecureDirectory(string dir)
+    {
+        var security = SecureAcl();
+        var info = new DirectoryInfo(dir);
+        string? movedTo = null;
+        if (info.Exists || File.Exists(dir))
+        {
+            if (info.Exists && IsTrusted(info)) return null;
+            movedTo = $"{dir}.untrusted-{DateTime.UtcNow:yyyyMMddHHmmss}";
+            if (info.Exists) info.MoveTo(movedTo); else File.Move(dir, movedTo);
+            info = new DirectoryInfo(dir);
+        }
+        info.Create(security);
+        // Create succeeds on an existing directory: re-check in case one appeared in between.
+        info.Refresh();
+        if (!IsTrusted(info)) throw new IOException($"The data directory {dir} was replaced while it was being created; refusing to use it.");
+        return movedTo;
+    }
+
+    private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier AdminsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+    private static DirectorySecurity SecureAcl()
     {
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        foreach (var sid in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
-            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
-
-        var info = new DirectoryInfo(dir);
-        if (!info.Exists) info.Create(security);
-        else info.SetAccessControl(security);
+        foreach (var sid in new[] { SystemSid, AdminsSid })
+            security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        security.SetOwner(AdminsSid);
+        return security;
     }
+
+    internal static bool IsTrusted(DirectoryInfo info)
+    {
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+        var acl = info.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var owner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner is null || !(owner.Equals(SystemSid) || owner.Equals(AdminsSid))) return false;
+        if (!acl.AreAccessRulesProtected) return false;
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType != AccessControlType.Allow) continue;
+            var sid = (SecurityIdentifier)rule.IdentityReference;
+            if (!sid.Equals(SystemSid) && !sid.Equals(AdminsSid)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Set when an existing data directory was not trusted and was renamed to this path.</summary>
+    public string? UntrustedDirectoryMovedTo { get; private init; }
 
     private void Migrate()
     {
@@ -83,11 +127,12 @@ public sealed class HistoryStore : IDisposable
                     id INTEGER PRIMARY KEY, pid INTEGER NOT NULL, start_ms INTEGER NOT NULL, exit_ms INTEGER,
                     path TEXT, parent_pid INTEGER, parent_start_ms INTEGER, user_sid TEXT, package TEXT,
                     services TEXT, started_before_collector INTEGER NOT NULL, first_seen_ms INTEGER NOT NULL,
+                    sha256 TEXT,
                     UNIQUE(pid, start_ms));
                 CREATE TABLE file_identity(
-                    path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, sha256 TEXT, version TEXT,
+                    path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT,
                     product TEXT, sig_status TEXT, sig_kind TEXT, publisher TEXT, sig_detail TEXT, checked_ms INTEGER NOT NULL,
-                    PRIMARY KEY(path, size, mtime_ms));
+                    PRIMARY KEY(path, sha256));
                 CREATE TABLE flow(
                     id INTEGER PRIMARY KEY, process_id INTEGER NOT NULL REFERENCES process(id),
                     protocol INTEGER NOT NULL, local_addr TEXT NOT NULL, local_port INTEGER NOT NULL,
@@ -175,9 +220,20 @@ public sealed class HistoryStore : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    public void UpsertFileIdentity(FileIdentity f, DateTime nowUtc)
+    /// <summary>
+    /// Stores the identity of one file version and links it to the process instance that ran it.
+    /// Processes are linked by content hash, so a binary replaced at the same path never inherits
+    /// the earlier result. An unhashed file (not checked, or unreadable) has the empty hash.
+    /// </summary>
+    public void UpsertFileIdentity(FileIdentity f, long processRowId, DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(f);
+        using (var link = Cmd("UPDATE process SET sha256 = $h WHERE id = $id;"))
+        {
+            link.Parameters.AddWithValue("$h", f.Sha256 ?? "");
+            link.Parameters.AddWithValue("$id", processRowId);
+            link.ExecuteNonQuery();
+        }
         using var cmd = Cmd("""
             INSERT OR REPLACE INTO file_identity(path, size, mtime_ms, sha256, version, product, sig_status, sig_kind, publisher, sig_detail, checked_ms)
             VALUES ($p, $s, $m, $h, $v, $pr, $st, $k, $pub, $d, $now);
@@ -185,7 +241,7 @@ public sealed class HistoryStore : IDisposable
         cmd.Parameters.AddWithValue("$p", f.Path);
         cmd.Parameters.AddWithValue("$s", f.Size);
         cmd.Parameters.AddWithValue("$m", Ms(f.LastWriteUtc));
-        cmd.Parameters.AddWithValue("$h", (object?)f.Sha256 ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$h", f.Sha256 ?? "");
         cmd.Parameters.AddWithValue("$v", (object?)f.FileVersion ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$pr", (object?)f.ProductName ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$st", f.Signature.ToString());

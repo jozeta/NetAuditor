@@ -26,7 +26,8 @@ public sealed class ProcessRegistry
 {
     // Event timestamps and process creation times come from different clocks (ETW QPC vs kernel
     // creation time). A small tolerance avoids attributing a process's first packet to its predecessor.
-    private static readonly TimeSpan StartTolerance = TimeSpan.FromMilliseconds(50);
+    /// <summary>Clock difference allowed between sources reporting the same process start.</summary>
+    public static readonly TimeSpan StartTimeTolerance = TimeSpan.FromMilliseconds(50);
 
     // Network events (e.g. a TCP close) can be logged shortly after the owning process has exited.
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
@@ -72,7 +73,7 @@ public sealed class ProcessRegistry
             if (!_byPid.TryGetValue(pid, out var list)) return ProcessKey.Unknown(pid);
             foreach (var record in list) // newest first
             {
-                if (record.Key.CreateTimeUtc > timeUtc + StartTolerance) continue; // started after the event
+                if (record.Key.CreateTimeUtc > timeUtc + StartTimeTolerance) continue; // started after the event
                 if (record.ExitTimeUtc is { } exit && exit + ExitGrace < timeUtc) return ProcessKey.Unknown(pid); // newest candidate already gone
                 return record.Key;
             }

@@ -96,8 +96,7 @@ public sealed class HistoryQueries(string databasePath)
             SELECT p.pid, p.start_ms, p.exit_ms, p.path, p.parent_pid, p.user_sid, p.services,
                    fi.sha256, fi.version, fi.sig_status, fi.publisher, p.first_seen_ms
             FROM process p
-            LEFT JOIN file_identity fi ON fi.path = p.path
-                 AND fi.checked_ms = (SELECT MAX(checked_ms) FROM file_identity WHERE path = p.path)
+            LEFT JOIN file_identity fi ON fi.path = p.path AND fi.sha256 = p.sha256
             ORDER BY p.first_seen_ms DESC LIMIT $limit;
             """;
         cmd.Parameters.AddWithValue("$limit", limit);

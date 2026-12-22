@@ -32,14 +32,29 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
 
     private readonly CollectorOptions _o = options.Value;
     private readonly HistoryQueries _queries = new(options.Value.DatabasePath);
-    private int _firstInstanceCreated;
-
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         string? userSid = ResolveAllowedUser();
+
+        // Claim the name before any listener starts. FILE_FLAG_FIRST_PIPE_INSTANCE fails if another
+        // process already owns the name (squatting); then the pipe stays off rather than joining it.
+        NamedPipeServerStream first;
+        try { first = CreatePipeServerInstance(userSid, firstInstance: true); }
+        catch (IOException ex)
+        {
+            log.LogCritical(ex, "Could not claim pipe \\\\.\\pipe\\{Name}. Another process may own the name; the pipe is disabled.", _o.PipeName);
+            return Task.CompletedTask;
+        }
         log.LogInformation("Pipe \\\\.\\pipe\\{Name}: access for SYSTEM, Administrators{User}.", _o.PipeName,
             userSid is null ? "" : $" and {userSid}");
-        var listeners = Enumerable.Range(0, MaxInstances).Select(_ => ListenAsync(userSid, stoppingToken));
+
+        var listeners = new List<Task> { ListenAsync(first, userSid, stoppingToken) };
+        try
+        {
+            for (int i = 1; i < MaxInstances; i++)
+                listeners.Add(ListenAsync(CreatePipeServerInstance(userSid, firstInstance: false), userSid, stoppingToken));
+        }
+        catch (IOException ex) { log.LogWarning(ex, "Fewer pipe listeners than planned ({Count}).", listeners.Count); }
         return Task.WhenAll(listeners);
     }
 
@@ -50,31 +65,41 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
         return WindowsIdentity.GetCurrent().User?.Value; // console/development mode
     }
 
-    private async Task ListenAsync(string? userSid, CancellationToken ct)
+    /// <summary>
+    /// Serves one client at a time. The next instance is created before the current one is
+    /// released, so this process always holds the pipe name and no other process can claim it
+    /// between clients.
+    /// </summary>
+    private async Task ListenAsync(NamedPipeServerStream server, string? userSid, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        while (true)
         {
-            NamedPipeServerStream server;
-            try { server = CreatePipeServerInstance(userSid); }
-            catch (IOException ex)
+            try
             {
-                log.LogCritical(ex, "Could not create the pipe instance. Another process may own the pipe name; the pipe is disabled.");
-                return;
+                await server.WaitForConnectionAsync(ct);
+                await ServeAsync(server, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { await server.DisposeAsync(); return; }
+            catch (Exception ex) when (ex is IOException or PipeProtocolException or JsonException or TimeoutException or OperationCanceledException)
+            {
+                log.LogWarning("Pipe client dropped: {Message}", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                // A request must never stop a listener or the collector. Log, drop this client, go on.
+                log.LogError(ex, "Unexpected error while serving a pipe client; the client was dropped.");
             }
 
-            await using (server)
+            NamedPipeServerStream next;
+            try { next = CreatePipeServerInstance(userSid, firstInstance: false); }
+            catch (IOException ex)
             {
-                try
-                {
-                    await server.WaitForConnectionAsync(ct);
-                    await ServeAsync(server, ct);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-                catch (Exception ex) when (ex is IOException or PipeProtocolException or JsonException or TimeoutException)
-                {
-                    log.LogWarning("Pipe client dropped: {Message}", ex.Message);
-                }
+                log.LogError(ex, "Could not create the next pipe instance; this listener stops.");
+                await server.DisposeAsync();
+                return;
             }
+            await server.DisposeAsync();
+            server = next;
         }
     }
 
@@ -93,7 +118,10 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
             var bytes = JsonSerializer.SerializeToUtf8Bytes(response, PipeJson.Options);
             if (bytes.Length > PipeFraming.MaxResponseBytes)
                 bytes = JsonSerializer.SerializeToUtf8Bytes(Error("Response too large; request fewer rows."), PipeJson.Options);
-            await PipeFraming.WriteAsync(server, bytes, PipeFraming.MaxResponseBytes, ct);
+            // A client that stops reading must not hold the listener: the write has the same deadline.
+            using var write = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            write.CancelAfter(IdleTimeout);
+            await PipeFraming.WriteAsync(server, bytes, PipeFraming.MaxResponseBytes, write.Token);
         }
     }
 
@@ -107,6 +135,8 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
         if (!PipeVerbs.All.Contains(request.Verb)) return Error("Unknown verb.");
 
         var args = request.Args ?? new Dictionary<string, string>();
+        if (args.Count > 8 || args.Any(a => a.Key is null || a.Value is null || a.Key.Length > 32))
+            return Error("Invalid arguments.");
         try
         {
             object data = request.Verb switch
@@ -175,22 +205,39 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
 
     private static PipeResponse Error(string message) => new(ProductInfo.PipeProtocolVersion, false, message, null);
 
-    private unsafe NamedPipeServerStream CreatePipeServerInstance(string? userSid)
+    private static readonly string ServerSid = WindowsIdentity.GetCurrent().User!.Value;
+
+    /// <summary>
+    /// Pipe DACL: network logons denied; SYSTEM, Administrators and the server's own account get
+    /// full control (creating further instances needs FILE_CREATE_PIPE_INSTANCE). The allowed user
+    /// gets read/write data only, so, when it is a different account from the server's (as for the
+    /// installed service), it cannot create an instance and pose as the collector.
+    /// </summary>
+    internal static string BuildSddl(string serverSid, string? allowedUserSid)
     {
-        string sddl = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)" + (userSid is null ? "" : $"(A;;{ClientAccessMask};;;{userSid})");
-        var descriptor = new RawSecurityDescriptor(sddl);
+        var sddl = new System.Text.StringBuilder("D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)");
+        sddl.Append(System.Globalization.CultureInfo.InvariantCulture, $"(A;;GA;;;{new SecurityIdentifier(serverSid).Value})");
+        if (allowedUserSid is not null && !string.Equals(allowedUserSid, serverSid, StringComparison.OrdinalIgnoreCase))
+            sddl.Append(System.Globalization.CultureInfo.InvariantCulture, $"(A;;{ClientAccessMask};;;{new SecurityIdentifier(allowedUserSid).Value})");
+        return sddl.ToString();
+    }
+
+    private unsafe NamedPipeServerStream CreatePipeServerInstance(string? userSid, bool firstInstance)
+    {
+        var descriptor = new RawSecurityDescriptor(BuildSddl(ServerSid, userSid));
         var binary = new byte[descriptor.BinaryLength];
         descriptor.GetBinaryForm(binary, 0);
 
         uint openMode = Interop.PIPE_ACCESS_DUPLEX | Interop.FILE_FLAG_OVERLAPPED;
-        if (Interlocked.Exchange(ref _firstInstanceCreated, 1) == 0) openMode |= Interop.FILE_FLAG_FIRST_PIPE_INSTANCE;
+        if (firstInstance) openMode |= Interop.FILE_FLAG_FIRST_PIPE_INSTANCE;
 
         fixed (byte* sd = binary)
         {
             var attributes = new Interop.SECURITY_ATTRIBUTES { nLength = sizeof(Interop.SECURITY_ATTRIBUTES), lpSecurityDescriptor = sd };
             nint handle = Interop.CreateNamedPipe(@"\\.\pipe\" + _o.PipeName, openMode,
                 Interop.PIPE_TYPE_BYTE | Interop.PIPE_READMODE_BYTE | Interop.PIPE_WAIT | Interop.PIPE_REJECT_REMOTE_CLIENTS,
-                MaxInstances, 64 * 1024, 64 * 1024, 0, &attributes);
+                // Each listener briefly holds two instances while it hands over to the next one.
+                MaxInstances * 2, 64 * 1024, 64 * 1024, 0, &attributes);
             if (handle == -1)
                 throw new IOException($"CreateNamedPipe failed with error {Marshal.GetLastPInvokeError()}.");
             return new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: false, new SafePipeHandle(handle, ownsHandle: true));

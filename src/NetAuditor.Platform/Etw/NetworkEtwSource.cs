@@ -16,7 +16,7 @@ public sealed record ProcessStopEvent(DateTime TimestampUtc, int Pid, DateTime C
 /// <summary>Counters for the Coverage page. Updated from the ETW thread, read from others.</summary>
 public sealed class EtwHealth
 {
-    private long _network, _dns, _process, _decodeErrors;
+    private long _missingImage, _network, _dns, _process, _decodeErrors;
     public long NetworkEvents => Interlocked.Read(ref _network);
     public long DnsEvents => Interlocked.Read(ref _dns);
     public long ProcessEvents => Interlocked.Read(ref _process);
@@ -29,6 +29,10 @@ public sealed class EtwHealth
     internal void Network() => Interlocked.Increment(ref _network);
     internal void Dns() => Interlocked.Increment(ref _dns);
     internal void Process() => Interlocked.Increment(ref _process);
+    internal void MissingImageName() => Interlocked.Increment(ref _missingImage);
+
+    /// <summary>Process-start events that carried no image name (the path then comes from the live process, if it still runs).</summary>
+    public long ProcessStartsWithoutImage => Interlocked.Read(ref _missingImage);
     internal void DecodeError() => Interlocked.Increment(ref _decodeErrors);
 }
 
@@ -56,14 +60,12 @@ public sealed class NetworkEtwSource : IDisposable
     public event Action<ProcessStartEvent>? ProcessStarted;
     public event Action<ProcessStopEvent>? ProcessStopped;
 
+    /// <summary>Identifies the DNS Client service process (Dnscache). Set by the host from the service map.</summary>
+    public Func<int, bool>? IsSystemResolverPid { get; set; }
+
     /// <summary>Raised when the session ends unexpectedly (for example stopped by another tool).</summary>
     public event Action<string>? Faulted;
 
-    /// <summary>
-    /// Kernel-Network reports ports in network byte order in some builds and host order in others,
-    /// depending on how the parser treats the manifest's win:Port type. Phase 1 validation decides.
-    /// </summary>
-    public static bool SwapPortBytes { get; set; }
 
     public void Start()
     {
@@ -170,11 +172,16 @@ public sealed class NetworkEtwSource : IDisposable
         if (statusIndex >= 0 && I64(e.PayloadValue(statusIndex)) != 0) return; // failed query
         var addresses = DnsCorrelator.ParseQueryResults(e.PayloadByName("QueryResults") as string);
         if (addresses.Count == 0) return;
+        // Any process can write events under this provider. A ClientPID naming another process is
+        // believed only from the DNS Client service; otherwise the answer belongs to the writer
+        // (the header PID, which the kernel stamps and the writer cannot choose).
+        bool fromResolver = IsSystemResolverPid?.Invoke(e.ProcessID) == true;
         int clientIndex = e.PayloadIndex("ClientPID");
-        int? pid = clientIndex >= 0 ? I32(e.PayloadValue(clientIndex)) : e.ProcessID;
+        int pid = fromResolver && clientIndex >= 0 ? I32(e.PayloadValue(clientIndex)) : e.ProcessID;
+        if (e.PayloadByName("QueryName")?.ToString() is not { Length: > 0 } name) return;
 
         Health.Dns();
-        DnsAnswer?.Invoke(new DnsObservation(e.TimeStamp.ToUniversalTime(), pid, (string)e.PayloadByName("QueryName"), addresses));
+        DnsAnswer?.Invoke(new DnsObservation(e.TimeStamp.ToUniversalTime(), pid, name, addresses, fromResolver));
     }
 
     private void HandleProcess(TraceEvent e)
@@ -182,7 +189,9 @@ public sealed class NetworkEtwSource : IDisposable
         Health.Process();
         if ((int)e.ID == 1)
         {
-            string? image = e.PayloadByName("ImageName") as string;
+            // Read type-agnostically: an empty or missing name is counted, never guessed.
+            string? image = e.PayloadByName("ImageName")?.ToString();
+            if (string.IsNullOrWhiteSpace(image)) { image = null; Health.MissingImageName(); }
             ProcessStarted?.Invoke(new ProcessStartEvent(e.TimeStamp.ToUniversalTime(),
                 I32(e.PayloadByName("ProcessID")),
                 ToUtc(e.PayloadByName("CreateTime")),
@@ -216,11 +225,12 @@ public sealed class NetworkEtwSource : IDisposable
         _ => throw new InvalidCastException($"Unexpected address value {value?.GetType().Name}"),
     };
 
-    internal static int DecodePort(object value)
-    {
-        int raw = I32(value) & 0xFFFF;
-        return SwapPortBytes ? ((raw & 0xFF) << 8) | (raw >> 8) : raw;
-    }
+    /// <summary>
+    /// Kernel-Network ports arrive in network byte order. Verified 2026-12-22 (Windows 11 26H2,
+    /// TraceEvent 4.0.2): an HTTPS download that curl reported on remote port 443 (0x01BB)
+    /// arrived as 47873 (0xBB01), and its local port likewise.
+    /// </summary>
+    internal static int DecodePort(object value) => AddressDecoding.PortFromNetworkOrder(unchecked((ushort)I32(value)));
 
     private static int I32(object value) => Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
 
