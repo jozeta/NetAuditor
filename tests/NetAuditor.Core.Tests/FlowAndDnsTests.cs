@@ -284,6 +284,6 @@ public class PipeFramingTests
 
     [Fact]
     public void Verb_set_contains_only_read_only_queries() =>
-        Assert.Equal(new[] { "assessment", "blocked", "connections", "coverage", "exposure", "new-since", "processes", "rule-changes", "rule-traffic", "rule-usage", "rules", "status", "top", "traffic" }, PipeVerbs.All.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "assessment", "blocked", "connections", "coverage", "exposure", "new-since", "processes", "rule-apps", "rule-changes", "rule-traffic", "rule-usage", "rules", "status", "top", "traffic" }, PipeVerbs.All.Order(StringComparer.Ordinal));
 }
 

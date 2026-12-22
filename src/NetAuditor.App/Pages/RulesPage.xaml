@@ -12,6 +12,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <TextBlock Text="Firewall rules" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
         <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
@@ -81,6 +82,59 @@
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
+        </Grid>
+
+        <!-- "Used by": which programs and connections this rule allowed (evaluated by the collector). -->
+        <Grid x:Name="UsagePanel" Grid.Row="5" Visibility="Collapsed" Height="340" RowSpacing="6" Padding="0,8,0,0"
+              BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="UsageTitle" Style="{StaticResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level2" />
+                <ProgressRing x:Name="UsageBusy" Grid.Column="1" Width="16" Height="16" IsActive="False" AutomationProperties.Name="Loading rule usage" />
+                <Button Grid.Column="2" Click="OnCloseUsage" AutomationProperties.Name="Close the used-by panel" ToolTipService.ToolTip="Close">
+                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                </Button>
+            </Grid>
+            <TextBlock x:Name="UsageSummary" Grid.Row="1" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+            <Grid Grid.Row="2" ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="1.4*" />
+                </Grid.ColumnDefinitions>
+                <ListView x:Name="UsageApps" SelectionMode="Single" SelectionChanged="OnUsageAppChanged" AutomationProperties.Name="Programs that used this rule">
+                    
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:RuleAppItem">
+                            <StackPanel Padding="0,4" AutomationProperties.Name="{x:Bind AccessibleName}">
+                                <TextBlock Text="{x:Bind Program}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Summary}" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <ListView x:Name="UsageTraffic" Grid.Column="1" SelectionMode="Single" SelectionChanged="OnUsageTrafficChanged" AutomationProperties.Name="Connections that used this rule">
+                    
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:RuleTrafficItem">
+                            <StackPanel Padding="0,4" AutomationProperties.Name="{x:Bind AccessibleName}">
+                                <TextBlock Text="{x:Bind Headline}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Summary}" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Grid>
         </Grid>
     </Grid>
 </Page>

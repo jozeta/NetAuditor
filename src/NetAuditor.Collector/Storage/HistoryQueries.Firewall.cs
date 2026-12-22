@@ -159,7 +159,8 @@ public sealed partial class HistoryQueries
     }
 
     /// <summary>From a rule to the connections evaluated against it (detail history, 30 days by default).</summary>
-    public List<RuleTrafficRow> RuleTraffic(string ruleId, DateTime sinceUtc, int limit)
+    /// <param name="programPath">Only this program (case-insensitive); with <paramref name="unverified"/> selecting verified or event-only paths.</param>
+    public List<RuleTrafficRow> RuleTraffic(string ruleId, DateTime sinceUtc, int limit, string? programPath = null, bool unverified = false)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
@@ -168,8 +169,12 @@ public sealed partial class HistoryQueries
                    f.hostname, fr.credit, f.profile, f.bytes_sent, f.bytes_recv, p.path_unverified
             FROM flow_rule fr JOIN flow f ON f.id = fr.flow_id JOIN process p ON p.id = f.process_id
             WHERE fr.rule_id = $rule AND f.last_seen_ms >= $since
+              AND ($all = 1 OR (lower(COALESCE(p.path, '')) = lower($path) AND (p.path IS NULL OR p.path_unverified = 1) = $unverified))
             ORDER BY f.first_seen_ms DESC LIMIT $limit;
             """;
+        cmd.Parameters.AddWithValue("$all", programPath is null ? 1 : 0);
+        cmd.Parameters.AddWithValue("$path", programPath ?? "");
+        cmd.Parameters.AddWithValue("$unverified", unverified ? 1 : 0);
         cmd.Parameters.AddWithValue("$rule", ruleId);
         cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
         cmd.Parameters.AddWithValue("$limit", limit);
@@ -180,6 +185,38 @@ public sealed partial class HistoryQueries
                 ((TransportProtocol)r.GetInt32(4)).ToString(), ((FlowDirection)r.GetInt32(5)).ToString(),
                 Ep(r.GetString(6), r.GetInt32(7))!, Ep(r.GetString(8), r.GetInt32(9))!, S(r, 10), ((RuleCredit)r.GetInt32(11)).ToString(),
                 r.IsDBNull(12) ? null : ((FirewallProfiles)r.GetInt32(12)).ToString(), r.GetInt64(13), r.GetInt64(14), r.GetInt64(15) == 1));
+        return rows;
+    }
+
+    /// <summary>Per-program totals of the connections credited to a rule, most connections first.</summary>
+    public List<RuleAppRow> RuleApplications(string ruleId, DateTime sinceUtc, int limit)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        // Verified and event-only paths are grouped apart, as everywhere else: a forged path never merges with a real one.
+        cmd.CommandText = """
+            SELECT p.path, MAX(p.path IS NULL OR p.path_unverified = 1), group_concat(DISTINCT NULLIF(f.service, '')),
+                   COUNT(*), SUM(fr.credit = 0), SUM(fr.credit = 1), SUM(fr.credit = 2),
+                   SUM(f.bytes_sent), SUM(f.bytes_recv), MIN(f.first_seen_ms), MAX(f.last_seen_ms),
+                   COUNT(DISTINCT f.remote_addr), group_concat(DISTINCT f.remote_port)
+            FROM flow_rule fr JOIN flow f ON f.id = fr.flow_id JOIN process p ON p.id = f.process_id
+            WHERE fr.rule_id = $rule AND f.last_seen_ms >= $since
+            GROUP BY lower(COALESCE(p.path, '')), (p.path IS NULL OR p.path_unverified = 1)
+            ORDER BY 4 DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$rule", ruleId);
+        cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
+        cmd.Parameters.AddWithValue("$limit", limit);
+        var rows = new List<RuleAppRow>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            // Ports in order of first appearance in the group; at most 20 are listed.
+            var ports = (S(r, 12) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => int.TryParse(x, System.Globalization.CultureInfo.InvariantCulture, out int n) ? n : -1).Where(n => n >= 0).Take(20).ToList();
+            rows.Add(new RuleAppRow(S(r, 0), r.GetInt64(1) == 1, S(r, 2), r.GetInt64(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6),
+                r.GetInt64(7), r.GetInt64(8), HistoryStore.FromMs(r.GetInt64(9)), HistoryStore.FromMs(r.GetInt64(10)), r.GetInt32(11), ports));
+        }
         return rows;
     }
 

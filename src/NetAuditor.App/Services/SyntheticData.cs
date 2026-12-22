@@ -145,11 +145,43 @@ public sealed class SyntheticData : IAuditorData
 
     public Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct) => Task.Run(() => (IReadOnlyList<RuleRow>)_rules.Value, ct);
 
-    public Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, CancellationToken ct) => Task.Run(() =>
+    /// <summary>
+    /// Made-up traffic for a synthetic rule: the synthetic connections of the rule's program (or of a few
+    /// programs, for a rule that allows any program), in its direction, thinned so counts vary per rule.
+    /// </summary>
+    private List<RuleTrafficRow> SyntheticRuleTraffic(string ruleId)
     {
-        var random = new Random(ruleId.GetHashCode(StringComparison.Ordinal));
-        IReadOnlyList<RuleTrafficRow> result = [.. Enumerable.Range(0, random.Next(0, 60)).Select(i => new RuleTrafficRow(i, _now.AddHours(-random.Next(0, 720)),
-            Apps[0].Path, null, "Tcp", "Outbound", "192.168.1.20:50000", "142.250.74.36:443", "www.google.com", "Sole", "Private", 1000, 5000))];
+        var rule = _rules.Value.FirstOrDefault(r => r.Id == ruleId);
+        if (rule is null || rule.UsageClass is "NoMatchingTraffic" or "NotMeasurable" || !rule.Enabled) return [];
+        int seed = int.Parse(ruleId.AsSpan(11, 4), CultureInfo.InvariantCulture);
+        var programs = rule.Program is { } p ? new HashSet<string>([p], StringComparer.OrdinalIgnoreCase)
+            : [.. Apps.Where((_, i) => (i + seed) % 4 == 0).Select(a => a.Path)];
+        int thin = 3 + (seed % 17);
+        var cutoff = _now.AddDays(-30);
+        return [.. _rows.Value
+            .Where(r => r.LastSeenUtc >= cutoff && r.Direction == rule.Direction && programs.Contains(r.ProcessPath ?? "") && r.FlowId % thin == 0)
+            .OrderByDescending(r => r.FirstSeenUtc)
+            .Select(r => new RuleTrafficRow(r.FlowId, r.FirstSeenUtc, r.ProcessPath, r.Service, r.Protocol, r.Direction, r.LocalEndpoint, r.RemoteEndpoint,
+                r.Hostname, rule.Program is null ? "Shared" : r.FlowId % 9 == 0 ? "Possible" : "Sole", r.Profile, r.BytesSent, r.BytesReceived))];
+    }
+
+    public Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, RuleAppRow? program, CancellationToken ct) => Task.Run(() =>
+    {
+        IReadOnlyList<RuleTrafficRow> result = [.. SyntheticRuleTraffic(ruleId)
+            .Where(t => program is null || string.Equals(t.ProcessPath, program.ProcessPath, StringComparison.OrdinalIgnoreCase)).Take(500)];
+        return result;
+    }, ct);
+
+    public Task<IReadOnlyList<RuleAppRow>> RuleAppsAsync(string ruleId, CancellationToken ct) => Task.Run(() =>
+    {
+        IReadOnlyList<RuleAppRow> result = [.. SyntheticRuleTraffic(ruleId)
+            .GroupBy(t => t.ProcessPath ?? "", StringComparer.OrdinalIgnoreCase)
+            .Select(g => new RuleAppRow(g.First().ProcessPath, false, string.Join(",", g.Select(t => t.Service).Where(s => !string.IsNullOrEmpty(s)).Distinct()) is { Length: > 0 } s ? s : null,
+                g.Count(), g.Count(t => t.Credit == "Sole"), g.Count(t => t.Credit == "Shared"), g.Count(t => t.Credit == "Possible"),
+                g.Sum(t => t.BytesSent), g.Sum(t => t.BytesReceived), g.Min(t => t.FirstSeenUtc), g.Max(t => t.FirstSeenUtc),
+                g.Select(t => t.RemoteEndpoint[..t.RemoteEndpoint.LastIndexOf(':')]).Distinct().Count(),
+                [.. g.Select(t => int.Parse(t.RemoteEndpoint[(t.RemoteEndpoint.LastIndexOf(':') + 1)..], CultureInfo.InvariantCulture)).Distinct().Take(20)]))
+            .OrderByDescending(a => a.Connections)];
         return result;
     }, ct);
 

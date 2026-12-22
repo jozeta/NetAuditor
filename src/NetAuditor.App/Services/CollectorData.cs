@@ -58,8 +58,19 @@ public sealed class CollectorData(string pipeName) : IAuditorData
 
     public async Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct) => await Query<List<RuleRow>>(PipeVerbs.Rules, [], ct);
 
-    public async Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, CancellationToken ct) =>
-        await Query<List<RuleTrafficRow>>(PipeVerbs.RuleTraffic, new() { ["rule"] = ruleId, ["since"] = "30d", ["limit"] = "500" }, ct);
+    public async Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, RuleAppRow? program, CancellationToken ct)
+    {
+        var args = new Dictionary<string, string> { ["rule"] = ruleId, ["since"] = "30d", ["limit"] = "500" };
+        if (program is not null)
+        {
+            args["app"] = program.ProcessPath ?? "";
+            args["unverified"] = program.PathUnverified ? "1" : "0";
+        }
+        return await Query<List<RuleTrafficRow>>(PipeVerbs.RuleTraffic, args, ct);
+    }
+
+    public async Task<IReadOnlyList<RuleAppRow>> RuleAppsAsync(string ruleId, CancellationToken ct) =>
+        await Query<List<RuleAppRow>>(PipeVerbs.RuleApps, new() { ["rule"] = ruleId, ["since"] = "30d", ["limit"] = "500" }, ct);
 
     public async Task<IReadOnlyList<RuleUsageRow>> RuleUsageAsync(string ruleId, CancellationToken ct) =>
         await Query<List<RuleUsageRow>>(PipeVerbs.RuleUsage, new() { ["rule"] = ruleId }, ct);

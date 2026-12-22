@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using NetAuditor.App.Services;
 using NetAuditor.App.ViewModels;
+using NetAuditor.Core.Pipe;
 
 namespace NetAuditor.App.Pages;
 
@@ -65,15 +66,93 @@ public sealed partial class RulesPage : Page, IAppPage
         if (List.SelectedItem is not RuleItem item) return;
         int version = ++_selectionVersion;
         App.Details.Show(Explainer.Rule(item.Row, null, null));
+        ShowUsagePanel(item.Row);
         try
         {
-            var traffic = await App.Data.RuleTrafficAsync(item.Row.Id, CancellationToken.None);
+            var apps = await App.Data.RuleAppsAsync(item.Row.Id, CancellationToken.None);
+            var traffic = await App.Data.RuleTrafficAsync(item.Row.Id, null, CancellationToken.None);
             var usage = await App.Data.RuleUsageAsync(item.Row.Id, CancellationToken.None) is [var first, ..] ? first : null;
-            if (version == _selectionVersion) App.Details.Show(Explainer.Rule(item.Row, traffic, usage));
+            if (version != _selectionVersion) return;
+            App.Details.Show(Explainer.Rule(item.Row, traffic, usage));
+            FillUsagePanel(item.Row, apps, traffic);
         }
         catch (DataUnavailableException ex)
         {
+            if (version != _selectionVersion) return;
+            UsageSummary.Text = $"Usage could not be read: {ex.Message}";
             MainWindow.Instance?.SetStatus($"Rule usage could not be read: {ex.Message}");
         }
+        finally
+        {
+            if (version == _selectionVersion) UsageBusy.IsActive = false;
+        }
+    }
+
+    private RuleRow? _usageRule;
+    private bool _fillingUsage;
+
+    private void ShowUsagePanel(RuleRow rule)
+    {
+        _usageRule = rule;
+        UsagePanel.Visibility = Visibility.Visible;
+        UsageTitle.Text = $"Used by: {rule.DisplayName}";
+        UsageSummary.Text = "Loading…";
+        UsageBusy.IsActive = true;
+        _fillingUsage = true;
+        UsageApps.ItemsSource = null;
+        UsageTraffic.ItemsSource = null;
+        _fillingUsage = false;
+    }
+
+    private void FillUsagePanel(RuleRow rule, IReadOnlyList<RuleAppRow> apps, IReadOnlyList<RuleTrafficRow> traffic)
+    {
+        long total = apps.Sum(a => a.Connections);
+        // Windows does not say which rule allowed a connection: the credit is the collector's evaluation.
+        string basis = " Evaluated by matching each observed connection against the rules: sole = only this rule matched, shared = other rules matched too, possible = a condition could not be decided.";
+        if (apps.Count == 0)
+        {
+            UsageSummary.Text = (rule.Enabled ? "No observed connection matched this rule in the last 30 days." : "This rule is disabled, so no connection can use it.") +
+                (rule.Action == "Block" ? " Connections a block rule stops are listed on the Blocked page, not here." : "") + basis;
+            return;
+        }
+        UsageSummary.Text = $"{Format.Count(total)} connections from {Format.Count(apps.Count)} {(apps.Count == 1 ? "program" : "programs")} in the last 30 days." +
+            (traffic.Count < total ? $" The connection list shows the newest {Format.Count(traffic.Count)}; select a program to see its connections." : "") + basis;
+        _fillingUsage = true;
+        UsageApps.ItemsSource = new List<RuleAppItem>([RuleAppItem.All(apps), .. apps.Select(a => new RuleAppItem(a))]);
+        UsageApps.SelectedIndex = 0;
+        UsageTraffic.ItemsSource = traffic.Select(t => new RuleTrafficItem(t)).ToList();
+        _fillingUsage = false;
+    }
+
+    private async void OnUsageAppChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingUsage || _usageRule is not { } rule || UsageApps.SelectedItem is not RuleAppItem app) return;
+        int version = _selectionVersion;
+        await App.Guard(async () =>
+        {
+            UsageBusy.IsActive = true;
+            try
+            {
+                var traffic = await App.Data.RuleTrafficAsync(rule.Id, app.Row, CancellationToken.None);
+                if (version == _selectionVersion) UsageTraffic.ItemsSource = traffic.Select(t => new RuleTrafficItem(t)).ToList();
+            }
+            catch (DataUnavailableException ex)
+            {
+                MainWindow.Instance?.SetStatus($"Rule traffic could not be read: {ex.Message}");
+            }
+            finally { UsageBusy.IsActive = false; }
+        });
+    }
+
+    private void OnUsageTrafficChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (UsageTraffic.SelectedItem is RuleTrafficItem t && _usageRule is { } rule)
+            App.Details.Show(Explainer.RuleConnection(t.Row, rule));
+    }
+
+    private void OnCloseUsage(object sender, RoutedEventArgs e)
+    {
+        UsagePanel.Visibility = Visibility.Collapsed;
+        _usageRule = null;
     }
 }

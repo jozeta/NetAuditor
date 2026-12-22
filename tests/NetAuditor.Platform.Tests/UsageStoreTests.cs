@@ -116,6 +116,48 @@ public sealed class UsageStoreTests : IDisposable
     }
 
     [Fact]
+    public void Rule_applications_are_totalled_over_all_matching_traffic_and_traffic_can_be_narrowed_to_one_program()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            var rows = new List<FlowRow>();
+            long id = 0;
+            void Add(string path, bool unverified, int pid, string remote, int port, RuleCredit credit, long bytes)
+            {
+                var key = new ProcessKey(pid, T0.AddHours(-1));
+                long p = store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = path, PathFromEventOnly = unverified }, "", T0);
+                var flow = new FlowSnapshot(++id, key, new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.10"), 50000 + (int)id, IPAddress.Parse(remote), port),
+                    FlowDirection.Outbound, DirectionBasis.ObservedHandshake, T0.AddMinutes(id), T0.AddMinutes(id), bytes, bytes, true, false);
+                var match = new FlowMatch(MatchOutcome.AllowedByRule, [new RuleCreditEntry("{web}", credit)], "x", null);
+                rows.Add(new FlowRow(flow, p, path, "", null, NetAuditor.Core.Dns.HostnameSource.Unknown) { Evaluation = new FlowEvaluation(FirewallProfiles.Private, match) });
+            }
+            for (int i = 0; i < 600; i++) Add(@"C:\a\browser.exe", false, 10, $"203.0.113.{i % 3}", 443, RuleCredit.Sole, 10);
+            Add(@"C:\a\browser.exe", false, 10, "203.0.113.9", 80, RuleCredit.Shared, 5);
+            Add(@"C:\a\browser.exe", true, 11, "198.51.100.1", 443, RuleCredit.Possible, 7); // same path, but only from an event
+            Add(@"C:\b\tool.exe", false, 12, "198.51.100.2", 8443, RuleCredit.Sole, 1);
+            store.WriteBatch(rows, [], []);
+        }
+        var q = new HistoryQueries(Db);
+        var apps = q.RuleApplications("{web}", T0.AddDays(-1), 50);
+        Assert.Equal(3, apps.Count);
+        var browser = apps.Single(a => a.ProcessPath == @"C:\a\browser.exe" && !a.PathUnverified);
+        Assert.Equal(601, browser.Connections); // not capped by the traffic list's page size
+        Assert.Equal((600L, 1L, 0L), (browser.Sole, browser.Shared, browser.Possible));
+        Assert.Equal(4, browser.Destinations);
+        Assert.Equal([443, 80], browser.RemotePorts);
+        Assert.Equal(601 * 10 - 5, browser.BytesSent);
+        Assert.Equal(apps[0], browser); // most connections first
+        var forged = apps.Single(a => a.PathUnverified);
+        Assert.Equal(1, forged.Connections);
+
+        var only = q.RuleTraffic("{web}", T0.AddDays(-1), 5000, @"c:\b\TOOL.exe", unverified: false);
+        Assert.Equal("198.51.100.2:8443", Assert.Single(only).RemoteEndpoint);
+        Assert.Single(q.RuleTraffic("{web}", T0.AddDays(-1), 5000, @"C:\a\browser.exe", unverified: true));
+        Assert.Equal(601, q.RuleTraffic("{web}", T0.AddDays(-1), 5000, @"C:\a\browser.exe", unverified: false).Count);
+        Assert.Empty(q.RuleApplications("{other}", T0.AddDays(-1), 50));
+    }
+
+    [Fact]
     public void Connections_page_with_offset_and_carry_evaluation_and_new_since_finds_first_appearances()
     {
         var old = new ProcessKey(10, T0.AddDays(-2));

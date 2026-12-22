@@ -19,7 +19,10 @@ public interface IAuditorData
     Task<NewSinceInfo> NewSinceAsync(DateTime afterUtc, CancellationToken ct);
     Task<AssessmentInfo> AssessmentAsync(CancellationToken ct);
     Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct);
-    Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, CancellationToken ct);
+    /// <summary>Connections credited to a rule (newest first, last 30 days), optionally of one program only.</summary>
+    Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, RuleAppRow? program, CancellationToken ct);
+    /// <summary>Per-program totals of the connections credited to a rule (last 30 days).</summary>
+    Task<IReadOnlyList<RuleAppRow>> RuleAppsAsync(string ruleId, CancellationToken ct);
     Task<IReadOnlyList<RuleUsageRow>> RuleUsageAsync(string ruleId, CancellationToken ct);
     Task<ExposureInfo> ExposureAsync(CancellationToken ct);
     Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct);

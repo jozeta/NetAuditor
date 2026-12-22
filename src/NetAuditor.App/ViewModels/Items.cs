@@ -139,3 +139,61 @@ public sealed record TextItem(string Text, string? Secondary = null)
 {
     public string AccessibleName => Secondary is null ? Text : $"{Text}, {Secondary}";
 }
+
+/// <summary>One program's use of a rule, for the "Used by" panel. A null row is the "All programs" entry.</summary>
+public sealed class RuleAppItem
+{
+    public RuleAppItem(RuleAppRow row)
+    {
+        Row = row;
+        Program = Format.FileName(row.ProcessPath) + (row.PathUnverified ? " [unverified]" : "") + (row.Services is { } s ? $" ({s})" : "");
+        Connections = Format.Count(row.Connections);
+        Traffic = Format.Bytes(row.BytesSent + row.BytesReceived);
+        LastUsed = Format.Time(row.LastSeenUtc);
+        var credit = new List<string>();
+        if (row.Sole > 0) credit.Add($"{Format.Count(row.Sole)} sole");
+        if (row.Shared > 0) credit.Add($"{Format.Count(row.Shared)} shared");
+        if (row.Possible > 0) credit.Add($"{Format.Count(row.Possible)} possible");
+        Credit = string.Join(" · ", credit);
+        Destinations = $"{Format.Count(row.Destinations)} {(row.Destinations == 1 ? "address" : "addresses")}" +
+            (row.RemotePorts.Count > 0 ? ", ports " + string.Join(", ", row.RemotePorts.Take(6)) + (row.RemotePorts.Count > 6 ? " …" : "") : "");
+        Summary = $"{Connections} connections · {Traffic} · last used {LastUsed} · {Credit} · {Destinations}";
+        AccessibleName = $"{Program}: {Connections} connections, {Traffic}, last used {LastUsed}, {Credit}, {Destinations}";
+    }
+
+    private RuleAppItem(long connections, int programs)
+    {
+        Program = $"All programs ({programs})";
+        Connections = Format.Count(connections);
+        Traffic = Credit = Destinations = LastUsed = "";
+        Summary = $"{Connections} connections in total";
+        AccessibleName = $"All programs: {programs} programs, {Connections} connections";
+    }
+
+    public static RuleAppItem All(IReadOnlyList<RuleAppRow> rows) => new(rows.Sum(r => r.Connections), rows.Count);
+
+    public RuleAppRow? Row { get; }
+    public string Program { get; }
+    public string Connections { get; }
+    public string Traffic { get; }
+    public string LastUsed { get; }
+    public string Credit { get; }
+    public string Destinations { get; }
+    public string Summary { get; }
+    public string AccessibleName { get; }
+}
+
+/// <summary>One connection credited to a rule, for the "Used by" panel.</summary>
+public sealed class RuleTrafficItem(RuleTrafficRow row)
+{
+    public RuleTrafficRow Row { get; } = row;
+    public string Time { get; } = Format.Time(row.FirstSeenUtc);
+    public string Program { get; } = Format.FileName(row.ProcessPath) + (row.PathUnverified ? " [unverified]" : "");
+    public string Direction { get; } = row.Direction == "Inbound" ? "In" : row.Direction == "Outbound" ? "Out" : "?";
+    public string Destination { get; } = row.Hostname is { Length: > 0 } h ? $"{h} ({row.RemoteEndpoint})" : row.RemoteEndpoint;
+    public string Traffic { get; } = Format.Bytes(row.BytesSent + row.BytesReceived);
+    public string Credit { get; } = row.Credit;
+    public string Headline => $"{Time}  {Direction}  {Destination}";
+    public string Summary => $"{Program} · {Row.Protocol.ToUpperInvariant()} · {Traffic} · {Credit.ToLowerInvariant()}";
+    public string AccessibleName => $"{Time}, {Program}, {Direction} {Row.Protocol} {Destination}, {Traffic}, credit {Credit}";
+}

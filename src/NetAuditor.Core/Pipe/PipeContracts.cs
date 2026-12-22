@@ -17,6 +17,8 @@ public static class PipeVerbs
     public const string RuleUsage = "rule-usage";
     public const string RuleChanges = "rule-changes";
     public const string RuleTraffic = "rule-traffic";
+    /// <summary>Per-program totals of the traffic credited to one rule.</summary>
+    public const string RuleApps = "rule-apps";
     public const string Blocked = "blocked";
     public const string Exposure = "exposure";
     public const string Assessment = "assessment";
@@ -25,7 +27,7 @@ public static class PipeVerbs
     public const string Traffic = "traffic";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
-        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, Blocked, Exposure, Assessment, Rules, NewSince, Traffic };
+        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -175,6 +177,26 @@ public sealed record RuleTrafficRow(
     long BytesReceived,
     // True: the program path came only from an ETW event and is not verified (see ProcessRow).
     bool PathUnverified = false);
+
+/// <summary>
+/// One program's use of a rule: totals over every connection credited to the rule in the period.
+/// Verified and event-only (unverified) paths are separate rows. Credit: Sole = this rule alone allowed it;
+/// Shared = other rules allowed it too; Possible = it would have, if an undecidable condition held.
+/// </summary>
+public sealed record RuleAppRow(
+    string? ProcessPath,
+    bool PathUnverified,
+    string? Services,
+    long Connections,
+    long Sole,
+    long Shared,
+    long Possible,
+    long BytesSent,
+    long BytesReceived,
+    DateTime FirstSeenUtc,
+    DateTime LastSeenUtc,
+    int Destinations,
+    IReadOnlyList<int> RemotePorts);
 
 public sealed record BlockedRow(
     DateTime TimeUtc,

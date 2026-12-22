@@ -126,6 +126,26 @@ public static class Explainer
         return new DetailsModel { Title = r.DisplayName, Subtitle = $"{r.Direction} {r.Action}", Sections = sections, Timeline = timeline, TimelineLabel = "Matching connections per day (last 30 days, up to 500)" };
     }
 
+    /// <summary>One connection credited to a rule, from the rule's "Used by" panel.</summary>
+    public static DetailsModel RuleConnection(RuleTrafficRow t, RuleRow rule) => new()
+    {
+        Title = Format.FileName(t.ProcessPath) + (t.PathUnverified ? " [unverified]" : ""),
+        Subtitle = $"{t.Direction} {t.Protocol.ToUpperInvariant()} {t.RemoteEndpoint}",
+        Sections =
+        [
+            new("Program", (t.ProcessPath ?? "Not known.") + (t.Service is { Length: > 0 } s ? $"\nService: {s}" : ""),
+                t.PathUnverified ? "Unverified: the path comes only from a process event; the running process could not be read." : "Observed (process events and the file on disk)."),
+            new("Connection", $"{t.LocalEndpoint} → {t.RemoteEndpoint}{(t.Hostname is { } h ? $"\nHostname: {h}" : "")}\nFirst seen {Format.Time(t.FirstSeenUtc)}\n" +
+                $"{Format.Bytes(t.BytesSent)} sent, {Format.Bytes(t.BytesReceived)} received\nProfile: {t.Profile ?? "not known"}", "Observed."),
+            new($"Rule credit: {t.Credit}", t.Credit switch
+            {
+                "Sole" => $"Only \"{rule.DisplayName}\" matched this connection.",
+                "Shared" => $"\"{rule.DisplayName}\" and at least one other rule matched; any of them would have allowed it.",
+                _ => $"\"{rule.DisplayName}\" matches only if a condition that could not be decided (for example an interface type) holds.",
+            }, "Evaluated against the rules in effect when the connection was seen. Windows does not report which rule it used."),
+        ],
+    };
+
     public static DetailsModel Finding(FindingRow f) => new()
     {
         Title = f.Title,

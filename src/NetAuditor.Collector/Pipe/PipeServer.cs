@@ -150,7 +150,8 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.Coverage => Coverage(),
                 PipeVerbs.RuleUsage => RuleUsage(args),
                 PipeVerbs.RuleChanges => _queries.RuleChanges(Since(args, TimeSpan.FromDays(30)), Limit(args, 200)),
-                PipeVerbs.RuleTraffic => _queries.RuleTraffic(RuleId(args), Since(args, TimeSpan.FromDays(30)), Limit(args, 200)),
+                PipeVerbs.RuleTraffic => _queries.RuleTraffic(RuleId(args), Since(args, TimeSpan.FromDays(30)), Limit(args, 200), Program(args), args.GetValueOrDefault("unverified") == "1"),
+                PipeVerbs.RuleApps => _queries.RuleApplications(RuleId(args), Since(args, TimeSpan.FromDays(30)), Limit(args, 500)),
                 PipeVerbs.Blocked => _queries.Blocked(Since(args, TimeSpan.FromHours(24)), Limit(args, 200), Filter(args)),
                 PipeVerbs.Exposure => Exposure(),
                 PipeVerbs.Assessment => Assessment(),
@@ -214,6 +215,9 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
             x.Endpoint.Protocol == 6 ? "TCP" : "UDP", x.Endpoint.Port, x.Endpoint.LocalAddress.ToString(), x.Endpoint.Pid, x.Endpoint.ProgramPath,
             x.Endpoint.ServiceName, x.Profile.ToString(), x.Decision.ToString(), x.Basis.ToString(), [.. x.DecidingRules, .. x.PossibleRules.Select(p => p + " (possible)")], [.. x.Reasons]))]);
     }
+
+    private static string? Program(Dictionary<string, string> args) =>
+        args.TryGetValue("app", out var p) ? (p.Length <= 32_767 ? p : throw new ArgumentException("app is limited to 32,767 characters.")) : null;
 
     private static string RuleId(Dictionary<string, string> args) =>
         args.TryGetValue("rule", out var id) && id.Length is > 0 and <= 512 ? id : throw new ArgumentException("rule must be a rule ID (1–512 characters).");
