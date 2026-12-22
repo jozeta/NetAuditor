@@ -1,0 +1,296 @@
+using System.Collections.Immutable;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+using NetAuditor.App.Services;
+using NetAuditor.App.ViewModels;
+using NetAuditor.Core.Changes;
+using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Planning;
+using NetAuditor.Scripting;
+
+namespace NetAuditor.App.Pages;
+
+/// <summary>
+/// The single-rule builder (prompt §7). It can start empty, from an observed connection (scope ladder),
+/// or from a rule this app created (edit). Check validates, explains and replays the draft; Apply hands
+/// a one-operation change set to RuleHelper; Export writes a standalone PowerShell script.
+/// </summary>
+public sealed partial class BuilderPage : Page, IAppPage
+{
+    private string _id = RuleDraft.NewId();
+    private bool _editing;
+    private string? _intendedProgram;
+    private ScopeSubject? _subject;
+    private RuleDraft? _checked;
+
+    public BuilderPage()
+    {
+        InitializeComponent();
+        foreach (var box in new[] { NameBox, ProgramBox, ServiceBox, RemotePortsBox, RemoteAddressesBox, LocalPortsBox, DescriptionBox })
+            box.TextChanged += (_, _) => Invalidate();
+        foreach (var combo in new[] { DirectionBox, ActionBox, ProtocolBox }) combo.SelectionChanged += (_, _) => Invalidate();
+        foreach (var check in new[] { DomainBox, PrivateBox, PublicBox }) { check.Checked += (_, _) => Invalidate(); check.Unchecked += (_, _) => Invalidate(); }
+    }
+
+    public Task RefreshAsync() => CheckAsync();
+
+    public void FocusSearch() => NameBox.Focus(FocusState.Keyboard);
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        ModeBar.Message = ChangeService.WhyNot ?? "";
+        ModeBar.IsOpen = ChangeService.WhyNot is not null;
+        if (e.Parameter is not null) Open(e.Parameter);
+    }
+
+    /// <summary>Starts the builder from a connection (<see cref="ScopeSubject"/>) or an app-created rule (<see cref="RuleDraft"/>, edited in place).</summary>
+    public void Open(object parameter)
+    {
+        Clear();
+        switch (parameter)
+        {
+            case ScopeSubject subject:
+                _subject = subject;
+                _intendedProgram = subject.Program;
+                var options = ScopeLadder.Suggest(subject);
+                Ladder.ItemsSource = options.Select(o => new ScopeItem(o)).ToList();
+                LadderPanel.Visibility = Visibility.Visible;
+                Ladder.SelectedIndex = options.ToList().FindIndex(o => o.Recommended);
+                break;
+            case RuleDraft draft:
+                _editing = true;
+                Fill(draft);
+                ResultBar.Severity = InfoBarSeverity.Informational;
+                ResultBar.Title = "Editing a rule this app created";
+                ResultBar.Message = "Applying replaces the rule with the new definition; the Changes page can undo it.";
+                ResultBar.IsOpen = true;
+                break;
+        }
+    }
+
+    private void OnScopeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (Ladder.SelectedItem is ScopeItem item) Fill(item.Option.Draft with { Id = _id });
+    }
+
+    private void Fill(RuleDraft d)
+    {
+        _id = d.Id;
+        NameBox.Text = d.DisplayName;
+        Select(DirectionBox, d.Direction.ToString());
+        Select(ActionBox, d.Action.ToString());
+        ProgramBox.Text = d.Program ?? "";
+        ServiceBox.Text = d.Service ?? "";
+        Select(ProtocolBox, IpProtocol.Parse(d.Protocol) switch { { Number: 6 } => "TCP", { Number: 17 } => "UDP", { Number: 1 } => "ICMPv4", { Number: 58 } => "ICMPv6", _ => "Any" });
+        RemotePortsBox.Text = string.Join(", ", d.RemotePorts);
+        RemoteAddressesBox.Text = string.Join(", ", d.RemoteAddresses);
+        LocalPortsBox.Text = string.Join(", ", d.LocalPorts);
+        DomainBox.IsChecked = d.Profiles.HasFlag(FirewallProfiles.Domain);
+        PrivateBox.IsChecked = d.Profiles.HasFlag(FirewallProfiles.Private);
+        PublicBox.IsChecked = d.Profiles.HasFlag(FirewallProfiles.Public);
+        DescriptionBox.Text = d.Description ?? "";
+        Invalidate();
+    }
+
+    private static void Select(ComboBox box, string tag) =>
+        box.SelectedIndex = Math.Max(0, box.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => string.Equals((string)i.Tag, tag, StringComparison.OrdinalIgnoreCase)));
+
+    private static string TagOf(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
+    private static ImmutableArray<string> List(TextBox box) =>
+        [.. box.Text.Split([',', ';', ' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+
+    private RuleDraft Current() => new()
+    {
+        Id = _id,
+        DisplayName = NameBox.Text.Trim(),
+        Description = string.IsNullOrWhiteSpace(DescriptionBox.Text) ? null : DescriptionBox.Text.Trim(),
+        Direction = Enum.Parse<RuleDirection>(TagOf(DirectionBox)),
+        Action = Enum.Parse<RuleAction>(TagOf(ActionBox)),
+        Program = string.IsNullOrWhiteSpace(ProgramBox.Text) ? null : ProgramBox.Text.Trim(),
+        Service = string.IsNullOrWhiteSpace(ServiceBox.Text) ? null : ServiceBox.Text.Trim(),
+        Protocol = TagOf(ProtocolBox),
+        RemotePorts = List(RemotePortsBox),
+        RemoteAddresses = List(RemoteAddressesBox),
+        LocalPorts = List(LocalPortsBox),
+        Profiles = (DomainBox.IsChecked == true ? FirewallProfiles.Domain : 0) | (PrivateBox.IsChecked == true ? FirewallProfiles.Private : 0)
+                 | (PublicBox.IsChecked == true ? FirewallProfiles.Public : 0),
+    };
+
+    /// <summary>Any edit makes the last check stale: Apply and Export need a fresh one.</summary>
+    private void Invalidate()
+    {
+        _checked = null;
+        ApplyButton.IsEnabled = ExportButton.IsEnabled = false;
+    }
+
+    private async void OnCheckClick(object sender, RoutedEventArgs e) => await App.Guard(CheckAsync);
+
+    private async Task CheckAsync()
+    {
+        var draft = Current();
+        var advice = new List<AdviceItem>();
+        var problems = RuleDraftValidator.Validate(draft);
+        foreach (var p in problems)
+            advice.Add(new AdviceItem(p.IsError ? $"Cannot be created: {p.Field}" : p.Field, p.Text, p.IsError ? InfoBarSeverity.Error : InfoBarSeverity.Warning));
+        ResultsPanel.Visibility = Visibility.Visible;
+        AdviceList.ItemsSource = advice;
+        PreviewList.ItemsSource = null;
+        RelationList.ItemsSource = null;
+        if (problems.Any(p => p.IsError))
+        {
+            SummaryText.Text = "Correct the errors below, then check again.";
+            PreviewText.Text = "";
+            CommandBox.Text = "";
+            return;
+        }
+
+        SummaryText.Text = ChangeDescriber.Summary(draft);
+        CommandBox.Text = PowerShellWriter.NewRuleCommand(draft);
+        Busy.IsActive = true;
+        try
+        {
+            var check = await App.Data.DraftCheckAsync(draft, _intendedProgram, CancellationToken.None);
+            var context = new AdviceContext
+            {
+                Profiles = [.. check.Profiles], RemoteSession = NativeSession.IsRemote,
+                Environment = Environment.GetEnvironmentVariable,
+                DestinationOrganisation = _subject?.Organisation, DestinationHostname = _subject?.Hostname,
+            };
+            foreach (var a in BuilderAdvice.For(draft, context))
+                advice.Add(new AdviceItem(a.Title, a.Text, a.Severity switch { AdviceSeverity.Error => InfoBarSeverity.Error, AdviceSeverity.Warning => InfoBarSeverity.Warning, _ => InfoBarSeverity.Informational }));
+            var portable = Portability.Analyze(draft);
+            foreach (var flag in portable.Flags) advice.Add(new AdviceItem("When exported to another computer", flag, InfoBarSeverity.Informational));
+            AdviceList.ItemsSource = advice.ToList();
+
+            var p = check.Preview;
+            PreviewText.Text = p.Evaluated == 0
+                ? $"No recorded connections in the last {check.Days} days were in this direction and profile."
+                : $"Of {Format.Count(p.Evaluated)} recorded connections in this direction (last {check.Days} days), this rule would have matched {Format.Count(p.Matched)}"
+                  + (p.Unknown > 0 ? $"; for {Format.Count(p.Unknown)} more it cannot be decided from what was recorded." : ".")
+                  + (p.OtherPrograms.Count > 0 ? " It would also match other programs than the one it was built for:" : "");
+            var lines = (p.OtherPrograms.Count > 0 ? p.OtherPrograms : p.Programs).Select(x => new TextItem($"{x.Label}: {Format.Count(x.Connections)} connections")).ToList();
+            PreviewList.ItemsSource = lines;
+
+            // Conflicts first (they change what the rule can do), then duplicates and coverage; the first 20 are listed.
+            var ordered = check.Relations.OrderBy(r => r.Kind is DraftRelationKind.BlockedBy or DraftRelationKind.Overrides ? 0 : r.Kind == DraftRelationKind.Duplicate ? 1 : 2).ToList();
+            var relations = ordered.Take(20).Select(r => new TextItem($"{RelationLabel(r.Kind)}: \"{r.DisplayName}\" ({r.Origin}) {r.Text}")).ToList();
+            if (ordered.Count > 20) relations.Add(new TextItem($"… and {Format.Count(ordered.Count - 20)} more related rules."));
+            if (relations.Count == 0) relations.Add(new TextItem("No existing rule duplicates, covers, or conflicts with this rule."));
+            RelationList.ItemsSource = relations;
+
+            _checked = draft;
+            bool blocked = advice.Any(a => a.Severity == InfoBarSeverity.Error);
+            ApplyButton.IsEnabled = !blocked;
+            ExportButton.IsEnabled = true;
+        }
+        catch (DataUnavailableException ex)
+        {
+            PreviewText.Text = $"The history could not be checked: {ex.Message}";
+            _checked = draft;
+            ExportButton.IsEnabled = true;
+            ApplyButton.IsEnabled = false;
+        }
+        finally { Busy.IsActive = false; }
+    }
+
+    private static string RelationLabel(DraftRelationKind kind) => kind switch
+    {
+        DraftRelationKind.Duplicate => "Duplicate",
+        DraftRelationKind.AlreadyCovered => "Already covered by",
+        DraftRelationKind.MakesRedundant => "Would make redundant",
+        DraftRelationKind.BlockedBy => "Blocked by",
+        DraftRelationKind.Overrides => "Overrides",
+        _ => kind.ToString(),
+    };
+
+    private async void OnApplyClick(object sender, RoutedEventArgs e) => await App.Guard(ApplyAsync);
+
+    private async Task ApplyAsync()
+    {
+        if (_checked is not { } draft) return;
+        var set = new ChangeSet
+        {
+            Id = RuleDraft.NewId(), Title = (_editing ? "Change rule: " : "Create rule: ") + draft.DisplayName, CreatedUtc = DateTime.UtcNow,
+            Operations = [_editing ? ChangeOperation.Update(draft) : ChangeOperation.Create(draft)],
+        };
+        ApplyButton.IsEnabled = false;
+        Busy.IsActive = true;
+        try
+        {
+            var result = await App.Changes.ApplyAsync(set);
+            ResultBar.Severity = result.Outcome switch
+            {
+                HelperOutcome.Applied => InfoBarSeverity.Success,
+                HelperOutcome.AppliedWithProblems => InfoBarSeverity.Warning,
+                HelperOutcome.Cancelled or HelperOutcome.NotApplied => InfoBarSeverity.Informational,
+                _ => InfoBarSeverity.Error,
+            };
+            ResultBar.Title = result.Outcome == HelperOutcome.Applied ? "Done" : "Result";
+            ResultBar.Message = result.Message;
+            ResultBar.IsOpen = true;
+            if (result.Outcome is HelperOutcome.Applied or HelperOutcome.AppliedWithProblems)
+            {
+                _editing = true; // the rule exists now: a further apply edits it
+                App.Connections.Invalidate();
+            }
+        }
+        finally
+        {
+            Busy.IsActive = false;
+            ApplyButton.IsEnabled = _checked is not null;
+        }
+    }
+
+    private async void OnExportClick(object sender, RoutedEventArgs e) => await App.Guard(ExportAsync);
+
+    private async Task ExportAsync()
+    {
+        if (_checked is not { } draft) return;
+        var portable = Portability.Analyze(draft).Rule;
+        string script = PowerShellWriter.StandaloneExport(new ExportRequest { ExportId = RuleDraft.NewId(), Title = draft.DisplayName, Rules = [portable] });
+        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary, SuggestedFileName = $"{NetAuditor.Core.ProductInfo.Name}-rule" };
+        picker.FileTypeChoices.Add("PowerShell script", [".ps1"]);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(MainWindow.Instance));
+        var file = await picker.PickSaveFileAsync();
+        if (file is null) return;
+        await File.WriteAllTextAsync(file.Path, script, PowerShellWriter.FileEncoding);
+        ResultBar.Severity = InfoBarSeverity.Success;
+        ResultBar.Title = "Exported";
+        ResultBar.Message = $"Saved {file.Path}. Run it as administrator on the target computer; -WhatIf shows what it would do, -Remove takes its rules away again.";
+        ResultBar.IsOpen = true;
+    }
+
+    private void OnClearClick(object sender, RoutedEventArgs e) => Clear();
+
+    private void Clear()
+    {
+        _id = RuleDraft.NewId();
+        _editing = false;
+        _intendedProgram = null;
+        _subject = null;
+        LadderPanel.Visibility = Visibility.Collapsed;
+        Ladder.ItemsSource = null;
+        foreach (var box in new[] { NameBox, ProgramBox, ServiceBox, RemotePortsBox, RemoteAddressesBox, LocalPortsBox, DescriptionBox }) box.Text = "";
+        DirectionBox.SelectedIndex = 0;
+        ActionBox.SelectedIndex = 0;
+        ProtocolBox.SelectedIndex = 1;
+        DomainBox.IsChecked = PrivateBox.IsChecked = PublicBox.IsChecked = true;
+        ResultsPanel.Visibility = Visibility.Collapsed;
+        ResultBar.IsOpen = false;
+        Invalidate();
+    }
+}
+
+/// <summary>Whether this window is shown in a Remote Desktop session (a block rule could end it).</summary>
+internal static partial class NativeSession
+{
+    private const int SmRemoteSession = 0x1000;
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    private static partial int GetSystemMetrics(int index);
+
+    public static bool IsRemote => GetSystemMetrics(SmRemoteSession) != 0;
+}

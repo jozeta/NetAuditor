@@ -27,6 +27,8 @@
             <KeyboardAccelerator Key="Number6" Modifiers="Control" Invoked="OnNavigateKey" />
             <KeyboardAccelerator Key="Number7" Modifiers="Control" Invoked="OnNavigateKey" />
             <KeyboardAccelerator Key="Number8" Modifiers="Control" Invoked="OnNavigateKey" />
+            <KeyboardAccelerator Key="Number9" Modifiers="Control" Invoked="OnNavigateKey" />
+            <KeyboardAccelerator Key="Number0" Modifiers="Control" Invoked="OnNavigateKey" />
         </Grid.KeyboardAccelerators>
 
         <!-- Title bar (content extends into it) -->
@@ -66,6 +68,13 @@
                 <NavigationViewItem Content="Coverage" Tag="coverage" ToolTipService.ToolTip="Coverage (Ctrl+8)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D2;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItemSeparator />
+                <NavigationViewItem Content="Rule builder" Tag="builder" ToolTipService.ToolTip="Rule builder (Ctrl+9)">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Changes" Tag="changes" ToolTipService.ToolTip="Changes and undo (Ctrl+0)">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE81C;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
 
             <Grid>
@@ -93,6 +102,7 @@
                             <TextBlock x:Name="DetailsTitle" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                        AutomationProperties.HeadingLevel="Level2" />
                             <TextBlock x:Name="DetailsSubtitle" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel x:Name="ActionsPanel" Orientation="Vertical" Spacing="6" Visibility="Collapsed" />
                             <StackPanel x:Name="TimelinePanel" Visibility="Collapsed" Spacing="4">
                                 <TextBlock x:Name="TimelineLabel" Style="{StaticResource CaptionTextBlockStyle}" />
                                 <controls:BarChart x:Name="Timeline" Height="70" />

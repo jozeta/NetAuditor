@@ -97,6 +97,46 @@ public sealed class SyntheticData : IAuditorData
         return rules;
     }
 
+    /// <summary>The same replay and comparison as the collector, over the synthetic connections and rules.</summary>
+    public Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct) => Task.Run(() =>
+    {
+        var cutoff = _now.AddDays(-30);
+        var flows = _rows.Value.Where(r => r.LastSeenUtc >= cutoff && r.Direction is "Inbound" or "Outbound")
+            .Select(r =>
+            {
+                var (address, port) = ViewModels.Format.Endpoint(r.RemoteEndpoint);
+                var (_, local) = ViewModels.Format.Endpoint(r.LocalEndpoint);
+                return new NetAuditor.Core.Planning.HistoryFlow(r.ProcessPath, string.IsNullOrEmpty(r.Service) ? null : r.Service,
+                    r.Direction == "Inbound" ? NetAuditor.Core.Firewall.RuleDirection.Inbound : NetAuditor.Core.Firewall.RuleDirection.Outbound,
+                    r.Protocol == "Udp" ? 17 : 6, address, port, local,
+                    NetAuditor.Core.Firewall.FirewallProfiles.Private);
+            });
+        var preview = NetAuditor.Core.Planning.DraftChecker.Preview(draft, flows, Environment.GetEnvironmentVariable, intendedProgram);
+        var rules = _rules.Value.Select(SyntheticFirewallRule).OfType<NetAuditor.Core.Firewall.FirewallRule>();
+        var relations = NetAuditor.Core.Planning.DraftChecker.Relations(draft, rules, Environment.GetEnvironmentVariable);
+        var profiles = new[] { NetAuditor.Core.Firewall.FirewallProfiles.Domain, NetAuditor.Core.Firewall.FirewallProfiles.Private, NetAuditor.Core.Firewall.FirewallProfiles.Public }
+            .Select(p => new NetAuditor.Core.Firewall.FirewallProfileSettings { Profile = p }).ToList();
+        return new DraftCheckResult(30, preview with { Programs = [.. preview.Programs.Take(50)], OtherPrograms = [.. preview.OtherPrograms.Take(50)] },
+            [.. relations.Take(100)], profiles, _now);
+    }, ct);
+
+    private static NetAuditor.Core.Firewall.FirewallRule? SyntheticFirewallRule(RuleRow r)
+    {
+        try
+        {
+            return new NetAuditor.Core.Firewall.FirewallRule
+            {
+                Id = r.Id, DisplayName = r.DisplayName, Enabled = r.Enabled, Origin = Enum.Parse<NetAuditor.Core.Firewall.RuleOrigin>(r.Origin),
+                Direction = Enum.Parse<NetAuditor.Core.Firewall.RuleDirection>(r.Direction), Action = Enum.Parse<NetAuditor.Core.Firewall.RuleAction>(r.Action),
+                Program = r.Program, Service = r.Service, Protocol = NetAuditor.Core.Firewall.IpProtocol.Parse(r.Protocol),
+                LocalPorts = NetAuditor.Core.Firewall.PortSet.Parse(r.LocalPorts.Split(',')), RemotePorts = NetAuditor.Core.Firewall.PortSet.Parse(r.RemotePorts.Split(',')),
+                RemoteAddresses = NetAuditor.Core.Firewall.AddressSet.Parse(r.RemoteAddresses.Split(',')),
+                Profiles = NetAuditor.Core.Firewall.FirewallProfiles.Domain | NetAuditor.Core.Firewall.FirewallProfiles.Private,
+            };
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException) { return null; }
+    }
+
     public Task<StatusInfo> StatusAsync(CancellationToken ct) => Task.FromResult(new StatusInfo(ProductInfo.Name, ProductInfo.PipeProtocolVersion,
         _now.AddDays(-30), _now.AddDays(-30), _count, 120, 300, "(synthetic)", "synthetic"));
 

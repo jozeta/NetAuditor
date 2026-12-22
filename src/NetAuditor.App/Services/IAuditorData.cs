@@ -27,6 +27,8 @@ public interface IAuditorData
     Task<ExposureInfo> ExposureAsync(CancellationToken ct);
     Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct);
     Task<CoverageInfo> CoverageAsync(CancellationToken ct);
+    /// <summary>Replays a rule draft over 30 days of history and compares it with the current rules. Changes nothing.</summary>
+    Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct);
 }
 
 /// <summary>The collector could not be reached or refused the request. The message is shown to the user as is.</summary>

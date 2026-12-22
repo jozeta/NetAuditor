@@ -204,3 +204,46 @@ public sealed class RuleTrafficItem(RuleTrafficRow row)
     public string Summary => $"{Program} · {Row.Protocol.ToUpperInvariant()} · {Traffic} · {Credit.ToLowerInvariant()}";
     public string AccessibleName => $"{Time}, {Program}, {Direction} {Row.Protocol} {Destination}, {Traffic}, credit {Credit}";
 }
+
+/// <summary>One step of the scope ladder in the rule builder.</summary>
+public sealed class ScopeItem(NetAuditor.Core.Planning.ScopeOption option)
+{
+    public NetAuditor.Core.Planning.ScopeOption Option { get; } = option;
+    public string Heading { get; } = option.Recommended ? $"{option.Name} (recommended)" : option.Name;
+    public string Explanation { get; } = option.Explanation;
+    public string Reason { get; } = option.Reason;
+    public Microsoft.UI.Xaml.Visibility HasReason { get; } = option.Reason.Length > 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public string AccessibleName => $"{Heading}. {Explanation} {Reason}";
+}
+
+/// <summary>One piece of builder advice, shown as an info bar.</summary>
+public sealed class AdviceItem(string title, string text, Microsoft.UI.Xaml.Controls.InfoBarSeverity severity)
+{
+    public string Title { get; } = title;
+    public string Text { get; } = text;
+    public Microsoft.UI.Xaml.Controls.InfoBarSeverity Severity { get; } = severity;
+}
+
+/// <summary>One change RuleHelper made, for the Changes page.</summary>
+public sealed class ChangeItem(NetAuditor.Core.Changes.ChangeRecord record)
+{
+    public NetAuditor.Core.Changes.ChangeRecord Record { get; } = record;
+    public string Time { get; } = Format.Time(record.AppliedUtc);
+    public string Title { get; } = record.Applied.Title;
+    public string Summary { get; } = record.Applied.Operations.Length == 1
+        ? NetAuditor.Core.Changes.ChangeDescriber.Describe(record.Applied.Operations[0])
+        : $"{record.Applied.Operations.Length} changes";
+    public string Status { get; } = (record.Status switch
+    {
+        NetAuditor.Core.Changes.ChangeStatus.Verified => "Applied and verified",
+        NetAuditor.Core.Changes.ChangeStatus.VerificationFailed => "Applied, differences found",
+        NetAuditor.Core.Changes.ChangeStatus.Failed => "Failed",
+        NetAuditor.Core.Changes.ChangeStatus.RolledBack => "Rolled back",
+        _ => record.Status.ToString(),
+    }) + (record.UndoneBy is not null ? " · undone" : "") + (record.Applied.UndoOf is not null ? " · an undo" : "");
+
+    /// <summary>Undo is offered once, for a change that was applied and not rolled back.</summary>
+    public bool CanUndo => Record.Undo is not null && Record.UndoneBy is null && Record.Status != NetAuditor.Core.Changes.ChangeStatus.RolledBack;
+
+    public string AccessibleName => $"{Time}, {Title}, {Status}";
+}

@@ -38,6 +38,24 @@ public sealed partial class ConnectionsPage : Page, IAppPage
         Loaded += async (_, _) => { if (!_loaded) { _loaded = true; await App.Guard(() => LoadAsync(force: false)); } };
     }
 
+    /// <summary>
+    /// What the rule builder starts from. Only a verified program path is offered: a path known only from an
+    /// event could be forged, and a rule for it might allow a different program.
+    /// </summary>
+    private static NetAuditor.Core.Planning.ScopeSubject? RuleSubject(ConnectionItem item)
+    {
+        var r = item.Row;
+        if (r.PathUnverified || r.Direction is not ("Inbound" or "Outbound")) return null;
+        var f = item.Facts;
+        return new NetAuditor.Core.Planning.ScopeSubject
+        {
+            Direction = r.Direction == "Inbound" ? NetAuditor.Core.Firewall.RuleDirection.Inbound : NetAuditor.Core.Firewall.RuleDirection.Outbound,
+            Program = r.ProcessPath, Service = string.IsNullOrEmpty(r.Service) ? null : r.Service.Split(',')[0].Trim(),
+            Protocol = r.Protocol.Equals("Udp", StringComparison.OrdinalIgnoreCase) ? "UDP" : "TCP",
+            RemoteAddress = f.RemoteAddress, RemotePort = f.RemotePort, LocalPort = f.LocalPort, Hostname = r.Hostname, Organisation = f.Organisation,
+        };
+    }
+
     /// <summary>Last filter timing, for validation: "filtered N of M in X ms".</summary>
     public string LastTiming { get; private set; } = "";
 
@@ -192,7 +210,11 @@ public sealed partial class ConnectionsPage : Page, IAppPage
     {
         if (List.SelectedItem is not ConnectionItem item) return;
         var same = _byProgram.GetValueOrDefault(ProgramKey(item)) ?? [item];
-        App.Details.Show(Explainer.Connection(item, App.Knowledge.Knowledge, same, _newAddresses, _newTruncated));
+        var model = Explainer.Connection(item, App.Knowledge.Knowledge, same, _newAddresses, _newTruncated);
+        if (RuleSubject(item) is { } subject)
+            model = model.WithActions(new DetailAction("Create a rule from this connection…", () => MainWindow.Instance?.Navigate("builder", subject),
+                "Opens the rule builder with scopes from narrow to broad. Nothing changes until you apply it in RuleHelper."));
+        App.Details.Show(model);
     }
 
     private void OnGroupClick(object sender, ItemClickEventArgs e)

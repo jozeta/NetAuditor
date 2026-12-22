@@ -60,6 +60,8 @@ public partial class App : Application
     public static AppSettings Settings { get; private set; } = new();
     public static KnowledgeService Knowledge { get; } = new();
     public static DetailsService Details { get; } = new();
+    /// <summary>Hands reviewed change sets to RuleHelper and reads the change history.</summary>
+    public static Services.ChangeService Changes { get; } = new();
     public static LocationService Locations { get; } = new();
     public static ConnectionCache Connections { get; } = new();
     /// <summary>The previous visit, read once at start so "new since your last visit" stays stable during this one.</summary>

@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\NetAuditor.Core\NetAuditor.Core.csproj" />
     <ProjectReference Include="..\NetAuditor.Platform\NetAuditor.Platform.csproj" />
+    <ProjectReference Include="..\NetAuditor.Scripting\NetAuditor.Scripting.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />

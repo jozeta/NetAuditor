@@ -213,3 +213,26 @@ public class EnvironmentTests
         Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.Windows), psi.Environment["SystemRoot"]);
     }
 }
+
+public class TripwireTests
+{
+    [Fact]
+    public void Any_runtime_configuration_variable_trips_the_wire()
+    {
+        // Process-level variables only; restored afterwards. DOTNET_GCName loads a GC DLL by name.
+        string[] names = ["DOTNET_GCName", "COMPlus_EnableDiagnostics", "CORECLR_PROFILER_PATH"];
+        try
+        {
+            foreach (var n in names) Environment.SetEnvironmentVariable(n, "x");
+            Environment.SetEnvironmentVariable("DOTNET_NOLOGO", "1");
+            var found = ChangeApplier.SuspiciousEnvironment();
+            Assert.All(names, n => Assert.Contains(n, found, StringComparer.OrdinalIgnoreCase));
+            Assert.DoesNotContain("DOTNET_NOLOGO", found, StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            foreach (var n in names) Environment.SetEnvironmentVariable(n, null);
+            Environment.SetEnvironmentVariable("DOTNET_NOLOGO", null);
+        }
+    }
+}

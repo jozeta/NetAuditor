@@ -21,7 +21,8 @@ public class ScriptParseTests
 
     private static readonly HashSet<string> Allowed = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Set-StrictMode", "Import-Module", "Join-Path", "Test-Path", "Get-Item", "Get-Acl", "Set-Acl", "New-Item", "New-Object", "Get-Date", "Out-Null",
+        "Set-StrictMode", "Import-Module", "Join-Path", "Get-Command", "Get-Location", "New-CIPolicyRule", "New-CIPolicy", "Set-RuleOption",
+        "Set-CIPolicyIdInfo", "ConvertFrom-CIPolicy", "Test-Path", "Get-Item", "Get-Acl", "Set-Acl", "New-Item", "New-Object", "Get-Date", "Out-Null",
         "Get-NetFirewallRule", "New-NetFirewallRule", "Remove-NetFirewallRule", "Enable-NetFirewallRule", "Disable-NetFirewallRule",
         "Get-NetFirewallProfile", "Set-NetFirewallProfile", "Where-Object", "ForEach-Object", "Write-Host", "Write-Warning", "Write-Output",
         "Get-Content", "Set-Content", "ConvertFrom-Json", "ConvertTo-Json", "Remove-Item", "Get-Service",
@@ -42,7 +43,7 @@ public class ScriptParseTests
 
     public static TheoryData<string> Scripts()
     {
-        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback" };
+        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules" };
     }
 
     private static string Build(string kind)
@@ -69,6 +70,9 @@ public class ScriptParseTests
             }, new Dictionary<string, string>()),
             "rollback" => PowerShellWriter.RegisterRollbackScript("Rollback-" + Evil[..5], @"C:\ProgramData\x\" + Evil.Replace("\"", "", StringComparison.Ordinal), 10)
                           + PowerShellWriter.UnregisterRollbackScript(Evil),
+            "appid-author" => AppIdTaggingWriter.AuthoringScript(EvilLine, [new AppIdTagTarget(@"C:\" + EvilLine.Replace("\"", "", StringComparison.Ordinal), "NetAuditor", "Browser")]),
+            "appid-deploy" => AppIdTaggingWriter.DeploymentScript("{BF61FE40-8929-4FDF-9EC2-F7A767717F0B}.cip"),
+            "appid-rules" => AppIdTaggingWriter.RulesScript([rule with { PolicyAppId = "NetAuditor" }], "abcdef0123456789abcdef0123456789"),
             _ => throw new ArgumentException(kind),
         };
     }

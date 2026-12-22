@@ -186,7 +186,7 @@ public static partial class RuleDraftValidator
         if (!string.IsNullOrEmpty(d.PolicyAppId) && !string.IsNullOrEmpty(d.Service))
             Error("PolicyAppId", "Windows does not allow an App Control tag and a service in the same rule (Firewall CSP).");
         if (d.PolicyAppId is { Length: > 0 } tag && !TagPattern().IsMatch(tag))
-            Error("PolicyAppId", "An App Control tag is letters, digits and _ . : - only, at most 256 characters.");
+            Error("PolicyAppId", "An App Control tag is letters, digits and _ . : / only, at most 256 characters (Firewall CSP).");
         if (d.PackageSid is { Length: > 0 } sid && !PackagePattern().IsMatch(sid))
             Error("PackageSid", "A package is identified by its AppContainer SID (S-1-15-2-…).");
         return p;
@@ -238,8 +238,9 @@ public static partial class RuleDraftValidator
     [GeneratedRegex(@"^[A-Za-z0-9_.$-]{1,256}$")]
     private static partial Regex ServicePattern();
 
-    [GeneratedRegex(@"^[A-Za-z0-9_.:-]{1,256}$")]
-    private static partial Regex TagPattern();
+    // Firewall CSP, PolicyAppId: "any alphanumeric character and any of the characters ':', '/', '.', and '_'".
+    [GeneratedRegex(@"^[A-Za-z0-9_.:/]{1,256}$")]
+    public static partial Regex TagPattern();
 
     [GeneratedRegex(@"^S-1-15-2(-\d{1,10}){1,15}$")]
     private static partial Regex PackagePattern();

@@ -77,6 +77,13 @@ public sealed class CollectorData(string pipeName) : IAuditorData
 
     public Task<ExposureInfo> ExposureAsync(CancellationToken ct) => Query<ExposureInfo>(PipeVerbs.Exposure, [], ct);
 
+    public Task<DraftCheckResult> DraftCheckAsync(NetAuditor.Core.Planning.RuleDraft draft, string? intendedProgram, CancellationToken ct)
+    {
+        var args = new Dictionary<string, string> { ["draft"] = JsonSerializer.Serialize(draft, PipeJson.Options) };
+        if (intendedProgram is not null) args["app"] = intendedProgram;
+        return Query<DraftCheckResult>(PipeVerbs.DraftCheck, args, ct);
+    }
+
     public async Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct) =>
         await Query<List<BlockedRow>>(PipeVerbs.Blocked, new() { ["since"] = Since(since), ["limit"] = "5000" }, ct);
 

@@ -1,0 +1,70 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+using NetAuditor.App.Services;
+using NetAuditor.App.ViewModels;
+using NetAuditor.Core.Changes;
+
+namespace NetAuditor.App.Pages;
+
+/// <summary>History of the changes RuleHelper made, with undo. Reads the records; changes nothing itself.</summary>
+public sealed partial class ChangesPage : Page, IAppPage
+{
+    public ChangesPage() => InitializeComponent();
+
+    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        await App.Guard(RefreshAsync);
+    }
+
+    public void FocusSearch() => List.Focus(FocusState.Keyboard);
+
+    public Task RefreshAsync()
+    {
+        var records = App.Changes.Records(out int unreadable);
+        List.ItemsSource = records.Select(r => new ChangeItem(r)).ToList();
+        CountText.Text = records.Count == 0 ? "No changes yet." : $"{Format.Count(records.Count)} change(s)" + (unreadable > 0 ? $"; {unreadable} record(s) could not be read" : "");
+        if (ChangeService.WhyNot is { } why)
+        {
+            MessageBar.Severity = InfoBarSeverity.Informational;
+            MessageBar.Message = why;
+            MessageBar.IsOpen = true;
+        }
+        UndoButton.IsEnabled = false;
+        return Task.CompletedTask;
+    }
+
+    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await App.Guard(RefreshAsync);
+
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (List.SelectedItem is not ChangeItem item) { UndoButton.IsEnabled = false; return; }
+        UndoButton.IsEnabled = item.CanUndo;
+        var model = Explainer.Change(item.Record);
+        // A rule this app created can be opened in the builder again while it still exists.
+        if (item.Record.UndoneBy is null && item.Record.Status != ChangeStatus.RolledBack
+            && item.Record.Applied.Operations is [{ Kind: ChangeKind.CreateRule or ChangeKind.UpdateCreatedRule, Rule: { } rule }])
+            model = model.WithActions(new DetailAction("Edit this rule in the rule builder…", () => MainWindow.Instance?.Navigate("builder", rule)));
+        App.Details.Show(model);
+    }
+
+    private async void OnUndoClick(object sender, RoutedEventArgs e) => await App.Guard(UndoAsync);
+
+    private async Task UndoAsync()
+    {
+        if (List.SelectedItem is not ChangeItem { CanUndo: true } item) return;
+        UndoButton.IsEnabled = false;
+        var result = await App.Changes.ApplyAsync(item.Record.Undo! with { Id = NetAuditor.Core.Planning.RuleDraft.NewId(), CreatedUtc = DateTime.UtcNow });
+        MessageBar.Severity = result.Outcome switch
+        {
+            HelperOutcome.Applied => InfoBarSeverity.Success,
+            HelperOutcome.AppliedWithProblems => InfoBarSeverity.Warning,
+            HelperOutcome.Cancelled or HelperOutcome.NotApplied => InfoBarSeverity.Informational,
+            _ => InfoBarSeverity.Error,
+        };
+        MessageBar.Message = result.Message;
+        MessageBar.IsOpen = true;
+        await RefreshAsync();
+    }
+}

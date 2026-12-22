@@ -210,14 +210,15 @@ internal static class ChangeApplier
     /// </summary>
     public static IReadOnlyList<string> SuspiciousEnvironment()
     {
-        string[] exact = ["COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "CORECLR_ENABLE_PROFILING", "CORECLR_PROFILER",
-            "CORECLR_PROFILER_PATH", "CORECLR_PROFILER_PATH_64", "CORECLR_PROFILER_PATH_ARM64", "DOTNET_STARTUP_HOOKS", "DOTNET_ROOT",
-            "DOTNET_ROOT(x86)", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_ADDITIONAL_DEPS", "DOTNET_SHARED_STORE"];
+        // Every runtime-configuration prefix counts (DOTNET_GCPath, DOTNET_GCName and others also load code),
+        // except a few names known only to affect the .NET command-line tools' output.
+        string[] prefixes = ["COR_", "CORECLR_", "COMPLUS_", "DOTNET_"];
+        string[] harmless = ["DOTNET_CLI_TELEMETRY_OPTOUT", "DOTNET_NOLOGO", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "DOTNET_CLI_UI_LANGUAGE", "DOTNET_GENERATE_ASPNET_CERTIFICATE"];
         var found = new List<string>();
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
         {
             string key = (string)e.Key;
-            if (exact.Contains(key, StringComparer.OrdinalIgnoreCase) || key.StartsWith("COMPlus_", StringComparison.OrdinalIgnoreCase))
+            if (prefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase)) && !harmless.Contains(key, StringComparer.OrdinalIgnoreCase))
                 found.Add(key);
         }
         return found;

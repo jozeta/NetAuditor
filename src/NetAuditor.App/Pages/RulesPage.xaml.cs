@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using NetAuditor.App.Services;
 using NetAuditor.App.ViewModels;
+using NetAuditor.Core.Changes;
 using NetAuditor.Core.Pipe;
 
 namespace NetAuditor.App.Pages;
@@ -55,6 +56,38 @@ public sealed partial class RulesPage : Page, IAppPage
         CountText.Text = $"Showing {Format.Count(shown.Count)} of {Format.Count(_all.Count)} rules";
     }
 
+    /// <summary>
+    /// Changes the product may offer for a rule: disable or enable a local rule, remove a rule this app created.
+    /// Each goes to RuleHelper, which re-checks it and shows it before anything changes.
+    /// </summary>
+    private static DetailsModel WithRuleActions(DetailsModel model, RuleRow rule)
+    {
+        if (rule.Origin != "Local") return model;
+        var actions = new List<DetailAction>
+        {
+            rule.Enabled
+                ? new DetailAction("Disable this rule…", () => _ = App.Guard(() => ApplyAsync(ChangeOperation.Disable(rule.Id), $"Disable rule: {rule.DisplayName}")),
+                    "RuleHelper shows the change and asks for administrator permission. Undo is on the Changes page.")
+                : new DetailAction("Enable this rule…", () => _ = App.Guard(() => ApplyAsync(ChangeOperation.Enable(rule.Id), $"Enable rule: {rule.DisplayName}")),
+                    "RuleHelper shows the change and asks for administrator permission. Undo is on the Changes page."),
+        };
+        if (IsCreatedByThisApp(rule))
+            actions.Add(new DetailAction("Remove this rule…", () => _ = App.Guard(() => ApplyAsync(ChangeOperation.Remove(rule.Id), $"Remove rule: {rule.DisplayName}")),
+                "Only rules this app created can be removed. RuleHelper checks that again before removing it."));
+        return model.WithActions([.. actions]);
+    }
+
+    private static bool IsCreatedByThisApp(RuleRow rule) =>
+        rule.Group == NetAuditor.Core.ProductInfo.FirewallRuleGroup && rule.Id.StartsWith(NetAuditor.Core.ProductInfo.Name + "-", StringComparison.Ordinal)
+        && NetAuditor.Core.Planning.RuleDraft.IsValidId(rule.Id[(NetAuditor.Core.ProductInfo.Name.Length + 1)..]);
+
+    private static async Task ApplyAsync(ChangeOperation operation, string title)
+    {
+        var set = new ChangeSet { Id = NetAuditor.Core.Planning.RuleDraft.NewId(), Title = title, CreatedUtc = DateTime.UtcNow, Operations = [operation] };
+        var result = await App.Changes.ApplyAsync(set);
+        MainWindow.Instance?.SetStatus(result.Message);
+    }
+
     private static bool Contains(string? value, string text) => value?.Contains(text, StringComparison.OrdinalIgnoreCase) == true;
 
     private void OnFilterChanged(object sender, RoutedEventArgs e) { if (_loaded) ApplyFilter(); }
@@ -65,7 +98,7 @@ public sealed partial class RulesPage : Page, IAppPage
     {
         if (List.SelectedItem is not RuleItem item) return;
         int version = ++_selectionVersion;
-        App.Details.Show(Explainer.Rule(item.Row, null, null));
+        App.Details.Show(WithRuleActions(Explainer.Rule(item.Row, null, null), item.Row));
         ShowUsagePanel(item.Row);
         try
         {
@@ -73,7 +106,7 @@ public sealed partial class RulesPage : Page, IAppPage
             var traffic = await App.Data.RuleTrafficAsync(item.Row.Id, null, CancellationToken.None);
             var usage = await App.Data.RuleUsageAsync(item.Row.Id, CancellationToken.None) is [var first, ..] ? first : null;
             if (version != _selectionVersion) return;
-            App.Details.Show(Explainer.Rule(item.Row, traffic, usage));
+            App.Details.Show(WithRuleActions(Explainer.Rule(item.Row, traffic, usage), item.Row));
             FillUsagePanel(item.Row, apps, traffic);
         }
         catch (DataUnavailableException ex)

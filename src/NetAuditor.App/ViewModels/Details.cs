@@ -8,6 +8,9 @@ public sealed record DetailSection(string Heading, string Body, string? Basis = 
     public bool HasBasis => !string.IsNullOrEmpty(Basis);
 }
 
+/// <summary>A button in the details panel, e.g. "Create a rule from this connection…". It never changes anything by itself.</summary>
+public sealed record DetailAction(string Label, Action Invoke, string? Help = null);
+
 /// <summary>What the shared details panel shows for the selected item of any view.</summary>
 public sealed class DetailsModel
 {
@@ -17,6 +20,13 @@ public sealed class DetailsModel
     /// <summary>Optional per-day values (e.g. a rule's matching connections), drawn as a small chart.</summary>
     public IReadOnlyList<(DateTime Day, double Value)>? Timeline { get; init; }
     public string? TimelineLabel { get; init; }
+    public IReadOnlyList<DetailAction> Actions { get; init; } = [];
+
+    /// <summary>The same content with actions added.</summary>
+    public DetailsModel WithActions(params DetailAction[] actions) => new()
+    {
+        Title = Title, Subtitle = Subtitle, Sections = Sections, Timeline = Timeline, TimelineLabel = TimelineLabel, Actions = [.. Actions, .. actions],
+    };
 }
 
 /// <summary>Holds the panel's current content; every page writes to it, the main window shows it.</summary>

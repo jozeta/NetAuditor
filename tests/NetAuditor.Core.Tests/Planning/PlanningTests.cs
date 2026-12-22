@@ -614,3 +614,40 @@ public class VerificationTests
         Assert.Null(RuleDraft.FromCreatedRule(rule with { SecurityConditions = ["Authentication=Required"] }));
     }
 }
+
+public class AppIdTaggingTests
+{
+    [Fact]
+    public void Authoring_uses_microsofts_cmdlets_and_never_deploys()
+    {
+        string script = AppIdTaggingWriter.AuthoringScript("Browsers", [new AppIdTagTarget(@"C:\Program Files\App\app.exe", "NetAuditor", "Browser")]);
+        Assert.Contains("New-CIPolicy -Rules $rules -FilePath $xml -AppIdTaggingPolicy", script, StringComparison.Ordinal);
+        Assert.Contains("ConvertFrom-CIPolicy", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("--update-policy", script, StringComparison.Ordinal); // authoring never deploys
+        Assert.Contains("Unverified", script, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("bad key")]
+    [InlineData("a;b")]
+    [InlineData("x'y")]
+    public void Tags_outside_the_CSP_character_set_are_refused(string key) =>
+        Assert.Throws<ArgumentException>(() => AppIdTaggingWriter.AuthoringScript("p", [new AppIdTagTarget(@"C:\a.exe", key, "v")]));
+
+    [Fact]
+    public void Deployment_runs_citool_by_absolute_path_and_then_the_rules_script()
+    {
+        string script = AppIdTaggingWriter.DeploymentScript("{BF61FE40-8929-4FDF-9EC2-F7A767717F0B}.cip");
+        Assert.Contains("Join-Path ([Environment]::SystemDirectory) 'CiTool.exe'", script, StringComparison.Ordinal);
+        Assert.Contains(AppIdTaggingWriter.RulesScriptName, script, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => AppIdTaggingWriter.DeploymentScript("..\\evil.cip"));
+    }
+
+    [Fact]
+    public void A_tag_cannot_be_combined_with_a_service()
+    {
+        var d = new RuleDraft { Id = RuleDraft.NewId(), DisplayName = "x", Program = @"%SystemRoot%\System32\svchost.exe", Service = "BITS", PolicyAppId = "NetAuditor" };
+        Assert.Contains(RuleDraftValidator.Validate(d), p => p.IsError && p.Field == "PolicyAppId");
+    }
+}
+

@@ -257,6 +257,27 @@ public static class Explainer
         ],
     };
 
+    /// <summary>A change RuleHelper made: each operation in words, the verification result and the backup.</summary>
+    public static DetailsModel Change(NetAuditor.Core.Changes.ChangeRecord record)
+    {
+        var sections = new List<DetailSection>
+        {
+            new("What was changed", string.Join("\n", record.Applied.Operations.Select((o, i) => $"{i + 1}. {NetAuditor.Core.Changes.ChangeDescriber.Describe(o)}"))),
+            new("Result", record.Status + (record.Problems.IsDefaultOrEmpty ? "" : "\n" + string.Join("\n", record.Problems.Select(p => "• " + p))),
+                "RuleHelper read the firewall back after applying and compared every change with what was reviewed."),
+            new("Backup", $"{record.BackupId}\nTaken just before this change, in {NetAuditor.Core.ProductInfo.BackupsDirectory} (administrators only)."),
+        };
+        if (record.Undo is { } undo)
+            sections.Add(new("Undo would", string.Join("\n", undo.Operations.Select((o, i) => $"{i + 1}. {NetAuditor.Core.Changes.ChangeDescriber.Describe(o)}"))));
+        if (record.UndoneBy is not null) sections.Add(new("Undone", $"This change was undone (change {record.UndoneBy})."));
+        return new DetailsModel
+        {
+            Title = record.Applied.Title,
+            Subtitle = $"{Format.Time(record.AppliedUtc)}{(record.AppliedBy is { } by ? " by " + by : "")}",
+            Sections = sections,
+        };
+    }
+
     internal static ImmutableHashSet<string> AddressSet(NewSinceInfo? news) =>
         news is null ? [] : [.. news.Destinations.Select(d => d.Name.Split(' ')[0])];
 }

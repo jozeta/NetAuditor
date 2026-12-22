@@ -30,6 +30,8 @@ public sealed partial class MainWindow : Window
         ["exposure"] = typeof(ExposurePage),
         ["blocked"] = typeof(BlockedPage),
         ["coverage"] = typeof(CoveragePage),
+        ["builder"] = typeof(BuilderPage),
+        ["changes"] = typeof(ChangesPage),
         ["settings"] = typeof(SettingsPage),
     };
 
@@ -91,6 +93,10 @@ public sealed partial class MainWindow : Window
             _pendingParameter = parameter;
             Nav.SelectedItem = item;
         }
+        else if (ContentFrame.Content is BuilderPage builder && parameter is not null)
+        {
+            builder.Open(parameter);
+        }
         else if (ContentFrame.Content is ConnectionsPage page && parameter is string query)
         {
             page.SetQuery(query);
@@ -138,6 +144,16 @@ public sealed partial class MainWindow : Window
             TimelineLabel.Text = model!.TimelineLabel ?? "";
             Timeline.SetData(model.Timeline!, model.TimelineLabel ?? "Timeline", v => v.ToString("0", System.Globalization.CultureInfo.CurrentCulture), d => d.ToString("d", System.Globalization.CultureInfo.CurrentCulture));
         }
+        ActionsPanel.Children.Clear();
+        foreach (var action in model?.Actions ?? [])
+        {
+            var button = new Button { Content = action.Label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, action.Label);
+            if (action.Help is { } help) { ToolTipService.SetToolTip(button, help); Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, help); }
+            button.Click += (_, _) => action.Invoke();
+            ActionsPanel.Children.Add(button);
+        }
+        ActionsPanel.Visibility = ActionsPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (has && DetailsPane.Visibility == Visibility.Collapsed) ShowDetailsButton.Content = "Show details (updated)";
     }
 
@@ -167,8 +183,10 @@ public sealed partial class MainWindow : Window
 
     private void OnNavigateKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        int index = sender.Key - Windows.System.VirtualKey.Number1;
-        if (index >= 0 && index < Nav.MenuItems.Count) Nav.SelectedItem = Nav.MenuItems[index];
+        // Ctrl+1…9 then Ctrl+0 select the page items in order (separators are skipped).
+        var pages = Nav.MenuItems.OfType<NavigationViewItem>().ToList();
+        int index = sender.Key == Windows.System.VirtualKey.Number0 ? 9 : sender.Key - Windows.System.VirtualKey.Number1;
+        if (index >= 0 && index < pages.Count) Nav.SelectedItem = pages[index];
         args.Handled = true;
     }
 
