@@ -97,7 +97,7 @@ public static class RulesetComposer
         foreach (var g in generated.Where(g => approved.Contains(g.AppKey)))
         {
             string id = g.Choices[0].Draft.Id;
-            bool include = g.Direction == RuleDirection.Inbound ? inbound.Contains(id) : !excluded.Contains(id);
+            bool include = g.Direction == RuleDirection.Inbound ? inbound.Contains(id) : g.IncludedByDefault && !excluded.Contains(id);
             if (!include) continue;
             var level = selection.Levels.TryGetValue(id, out var chosen) ? chosen : g.Recommended;
             var choice = g.Choice(level);

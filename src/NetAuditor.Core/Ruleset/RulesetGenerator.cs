@@ -122,14 +122,23 @@ public static class RulesetGenerator
                     : (ScopeLevel.Broad, portList.Count > MaxBalancedPorts
                         ? $"The program used {portList.Count} different ports. Consider whether it needs to be allowed at all."
                         : "Neither narrower choice is possible for this traffic.");
+        // Never recommend a choice that cannot be used. With none usable, the rule starts excluded.
+        bool usable = choices.Any(c => c.Level == level && c.Available);
+        if (!usable && choices.FirstOrDefault(c => c.Available) is { } fallback)
+        {
+            level = fallback.Level;
+            usable = true;
+            reason = $"{addresses.Count} address(es) were seen; only the {fallback.Level} choice can be used for this program, so it is recommended.";
+        }
         // A script host is never recommended wider than its observed destinations.
-        if (RuleDraftValidator.IsScriptHost(app.Program) && level != ScopeLevel.Strict)
+        if (RuleDraftValidator.IsScriptHost(app.Program))
             reason = "A script host can run anything: only Strict is safe. " + reason;
+        if (!usable) reason += " No choice can be used for this traffic, so the rule is left out: this program stays blocked under default-deny unless you write a rule for it yourself.";
 
         return new GeneratedRule
         {
             AppKey = app.Key, Title = $"{who}: {proto} out", Direction = RuleDirection.Outbound, Protocol = proto,
-            Connections = flows.Sum(f => f.Count), Choices = choices, Recommended = level,
+            Connections = flows.Sum(f => f.Count), Choices = choices, Recommended = level, IncludedByDefault = usable,
             Reason = reason + $" Only for the {ProfileText(baseDraft.Profiles)} profile(s), where it was seen.",
         };
     }

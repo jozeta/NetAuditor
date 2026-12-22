@@ -6,8 +6,8 @@ namespace NetAuditor.App;
 
 /// <summary>
 /// The notification-area icon (Shell_NotifyIcon). Left click or "Open" shows the window; "Exit"
-/// closes the app. The icon is re-added when Explorer restarts (TaskbarCreated). It shows nothing
-/// on its own: no balloons, no prompts.
+/// closes the app. The icon is re-added when Explorer restarts (TaskbarCreated). Its only message is
+/// a quiet, informational notification (no sound, no buttons); it never asks anything.
 /// </summary>
 public sealed unsafe partial class NotificationAreaIcon : IDisposable
 {
@@ -50,6 +50,22 @@ public sealed unsafe partial class NotificationAreaIcon : IDisposable
         if (!Native.Shell_NotifyIconW(0 /* NIM_ADD */, ref data)) return false;
         data.uVersion = 4; // NOTIFYICON_VERSION_4
         return Native.Shell_NotifyIconW(4 /* NIM_SETVERSION */, ref data);
+    }
+
+    /// <summary>Shows a quiet informational notification. Text is cut to the shell's limits.</summary>
+    public void Notify(string title, string text)
+    {
+        if (_disposed) return;
+        var data = NewData();
+        data.uFlags = 0x10; // NIF_INFO
+        data.dwInfoFlags = 0x1 | 0x10; // NIIF_INFO | NIIF_NOSOUND
+        var titleSpan = new Span<char>(Unsafe.AsPointer(ref data.szInfoTitle[0]), 64);
+        titleSpan.Clear();
+        title.AsSpan(0, Math.Min(title.Length, 63)).CopyTo(titleSpan);
+        var textSpan = new Span<char>(Unsafe.AsPointer(ref data.szInfo[0]), 256);
+        textSpan.Clear();
+        text.AsSpan(0, Math.Min(text.Length, 255)).CopyTo(textSpan);
+        Native.Shell_NotifyIconW(1 /* NIM_MODIFY */, ref data);
     }
 
     private NOTIFYICONDATAW NewData() => new() { cbSize = (uint)sizeof(NOTIFYICONDATAW), hWnd = _hwnd, uID = IconId };

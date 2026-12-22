@@ -385,3 +385,20 @@ public class MarkerTrustTests
         Assert.Contains(ChangeSetValidator.Validate(set, new FirewallState([], Flows.AllowOut)), v => v.Contains("removed earlier", StringComparison.Ordinal));
     }
 }
+
+public class UnusableChoiceTests
+{
+    [Fact]
+    public void A_script_host_with_many_destinations_is_never_recommended_an_unavailable_choice()
+    {
+        const string ps = @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        var flows = Enumerable.Range(1, 60).Select(i => new HistoryFlow(ps, null, RuleDirection.Outbound, 6,
+            System.Net.IPAddress.Parse($"52.1.{i}.1"), 1000 + i, 50000, FirewallProfiles.Private)).ToList();
+        var app = ApplicationReview.Build(flows, _ => null).Single();
+        var rule = RulesetGenerator.Generate(app, flows).Rules.Single();
+        var recommended = rule.Choice(rule.Recommended);
+        Assert.True(recommended is { Available: true } || !rule.IncludedByDefault);
+        var composed = RulesetComposer.Compose(new RulesetSelection { ApprovedApps = [app.Key] }, [rule], [], []);
+        if (!rule.IncludedByDefault) Assert.Empty(composed.Plan.NewRules);
+    }
+}

@@ -34,6 +34,8 @@
         </ListView>
         <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="8">
             <Button x:Name="UndoButton" Content="Undo this change…" IsEnabled="False" Click="OnUndoClick" />
+            <Button x:Name="ConfirmButton" Content="Confirm it works…" IsEnabled="False" Click="OnConfirmClick"
+                    ToolTipService.ToolTip="Keeps the change and cancels its automatic rollback. RuleHelper asks for permission." />
             <TextBlock x:Name="CountText" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </StackPanel>
     </Grid>

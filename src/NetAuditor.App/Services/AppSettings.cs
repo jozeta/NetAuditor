@@ -11,6 +11,8 @@ public sealed class AppSettings
 {
     public string Theme { get; set; } = "System";
     public bool KeepRunningInNotificationArea { get; set; } = true;
+    /// <summary>One quiet notification the first time a program is seen blocked (never a prompt).</summary>
+    public bool NotifyNewlyBlockedPrograms { get; set; } = true;
     public int MaxConnections { get; set; } = 50_000;
     public DateTime? LastVisitUtc { get; set; }
     /// <summary>ISO country code where map lines start; null = the Windows region setting.</summary>

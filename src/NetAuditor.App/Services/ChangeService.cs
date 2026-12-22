@@ -43,6 +43,8 @@ public sealed class ChangeService
             {
                 Applied = set, Undo = UndoPlanner.Plan(set, new FirewallState([], []), $"{DateTime.Now:yyyyMMdd-HHmmss}-{set.Id[..8]}"),
                 BackupId = $"{DateTime.Now:yyyyMMdd-HHmmss}-{set.Id[..8]}", AppliedUtc = DateTime.UtcNow, Status = ChangeStatus.Verified,
+                RollbackTask = set.RollbackMinutes > 0 ? "(simulated)" : null,
+                RollbackDueUtc = set.RollbackMinutes > 0 ? DateTime.UtcNow.AddMinutes(set.RollbackMinutes) : null,
                 Problems = ["Synthetic data: nothing was changed on this computer."],
             });
             if (set.UndoOf is { } undone && _synthetic.FindIndex(r => r.Applied.Id == undone) is >= 0 and var i)
@@ -84,6 +86,43 @@ public sealed class ChangeService
         {
             try { File.Delete(file); }
             catch (IOException) { } // a leftover pending file is harmless; it is overwritten by ID next time
+        }
+    }
+
+    /// <summary>
+    /// Asks RuleHelper to cancel the automatic rollback of a change the user says works. RuleHelper asks for
+    /// administrator rights and confirms again in its own window.
+    /// </summary>
+    public async Task<HelperResult> ConfirmAsync(string changeId)
+    {
+        if (!NetAuditor.Core.Planning.RuleDraft.IsValidId(changeId)) throw new ArgumentException("Not a change ID.", nameof(changeId));
+        if (App.IsSynthetic)
+        {
+            if (_synthetic.FindIndex(r => r.Applied.Id == changeId) is >= 0 and var i)
+                _synthetic[i] = _synthetic[i] with { RollbackConfirmedUtc = DateTime.UtcNow };
+            return new HelperResult(HelperOutcome.Applied, "Simulated (synthetic data): nothing was changed.");
+        }
+        if (!File.Exists(HelperPath)) return new HelperResult(HelperOutcome.Unavailable, WhyNot!);
+        try
+        {
+            var psi = new ProcessStartInfo(HelperPath)
+            {
+                UseShellExecute = true, Verb = "runas", Arguments = "--confirm " + changeId,
+                WorkingDirectory = Path.GetDirectoryName(HelperPath)!,
+            };
+            using var process = Process.Start(psi) ?? throw new Win32Exception("RuleHelper did not start.");
+            await process.WaitForExitAsync();
+            return process.ExitCode == 0
+                ? new HelperResult(HelperOutcome.Applied, "The change is kept; its automatic rollback was cancelled.")
+                : new HelperResult(HelperOutcome.NotApplied, "The rollback was not cancelled. See the Changes page.");
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            return new HelperResult(HelperOutcome.Cancelled, "Administrator permission was not given. The rollback is still scheduled.");
+        }
+        catch (Win32Exception e)
+        {
+            return new HelperResult(HelperOutcome.Unavailable, $"RuleHelper could not be started: {e.Message}");
         }
     }
 

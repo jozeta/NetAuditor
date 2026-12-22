@@ -75,6 +75,9 @@
                 <NavigationViewItem Content="Changes" Tag="changes" ToolTipService.ToolTip="Changes and undo (Ctrl+0)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE81C;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="Ruleset" Tag="ruleset" ToolTipService.ToolTip="Ruleset builder: move to default-deny">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE8FD;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
 
             <Grid>

@@ -32,15 +32,31 @@ public sealed partial class ChangesPage : Page, IAppPage
             MessageBar.IsOpen = true;
         }
         UndoButton.IsEnabled = false;
+        ConfirmButton.IsEnabled = false;
+        if (records.FirstOrDefault(r => r.RollbackPending(DateTime.UtcNow)) is { } pending)
+        {
+            MessageBar.Severity = InfoBarSeverity.Warning;
+            MessageBar.Message = $"\"{pending.Applied.Title}\" returns to the previous configuration at {Format.Time(pending.RollbackDueUtc!.Value)} unless you confirm that it works. Select it and choose \"Confirm it works…\".";
+            MessageBar.IsOpen = true;
+        }
         return Task.CompletedTask;
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await App.Guard(RefreshAsync);
 
+    private async void OnConfirmClick(object sender, RoutedEventArgs e) => await App.Guard(async () =>
+    {
+        if (List.SelectedItem is not ChangeItem item) return;
+        var result = await App.Changes.ConfirmAsync(item.Record.Applied.Id);
+        MainWindow.Instance?.SetStatus(result.Message);
+        await RefreshAsync();
+    });
+
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (List.SelectedItem is not ChangeItem item) { UndoButton.IsEnabled = false; return; }
+        if (List.SelectedItem is not ChangeItem item) { UndoButton.IsEnabled = ConfirmButton.IsEnabled = false; return; }
         UndoButton.IsEnabled = item.CanUndo;
+        ConfirmButton.IsEnabled = item.Record.RollbackPending(DateTime.UtcNow);
         var model = Explainer.Change(item.Record);
         // A rule this app created can be opened in the builder again while it still exists.
         if (item.Record.UndoneBy is null && item.Record.Status != ChangeStatus.RolledBack

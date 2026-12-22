@@ -118,15 +118,19 @@ public sealed class ExposureViewItem(ExposureItem row)
     public string AccessibleName => $"{Port} on {Address}, {Program}, {Profile} profile: {Decision} ({Basis})";
 }
 
-public sealed class BlockedItem(BlockedRow row)
+public sealed class BlockedItem(BlockedRow row, int repeats = 1, bool intended = false)
 {
     public BlockedRow Row { get; } = row;
+    /// <summary>How many entries with the same program, direction, protocol and remote end this row stands for.</summary>
+    public int Repeats { get; } = repeats;
+    public bool Intended { get; } = intended;
+    public string Key => NetAuditor.Core.Ruleset.RulesetProject.BlockedKey(Row.AppPath, Row.Direction, Row.Protocol, Row.RemoteEndpoint);
     public string Time => Format.Time(Row.TimeUtc);
     public string Direction => Row.Direction ?? "?";
     public string Remote => Row.RemoteEndpoint ?? "";
     public string Local => Row.LocalEndpoint ?? "";
-    public string App => Row.AppPath is null ? "" : Format.FileName(Row.AppPath);
-    public string Basis => Row.Basis;
+    public string App => (Row.AppPath is null ? "" : Format.FileName(Row.AppPath)) + (Repeats > 1 ? $" (×{Repeats})" : "");
+    public string Basis => Intended ? "Intentionally blocked · " + Row.Basis : Row.Basis;
     public string Filter => Row.FilterName ?? "";
     public string AccessibleName => $"{Time}, {Direction} {Remote} to {Local}, {App}, {Basis}";
 }
@@ -241,7 +245,8 @@ public sealed class ChangeItem(NetAuditor.Core.Changes.ChangeRecord record)
         NetAuditor.Core.Changes.ChangeStatus.RolledBack => "Rolled back",
         NetAuditor.Core.Changes.ChangeStatus.Applying => "Interrupted while applying: restore the backup",
         _ => record.Status.ToString(),
-    }) + (record.UndoneBy is not null ? " · undone" : "") + (record.Applied.UndoOf is not null ? " · an undo" : "");
+    }) + (record.UndoneBy is not null ? " · undone" : "") + (record.Applied.UndoOf is not null ? " · an undo" : "")
+        + (record.RollbackPending(DateTime.UtcNow) ? " · waiting for confirmation" : record.RollbackProbablyRan(DateTime.UtcNow) ? " · rollback probably ran" : "");
 
     /// <summary>Undo is offered once, for a change that was applied and not rolled back.</summary>
     public bool CanUndo => Record.Undo is not null && Record.UndoneBy is null && Record.Status != NetAuditor.Core.Changes.ChangeStatus.RolledBack;

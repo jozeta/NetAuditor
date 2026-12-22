@@ -31,11 +31,13 @@ public sealed partial class MainWindow : Window
         ["blocked"] = typeof(BlockedPage),
         ["coverage"] = typeof(CoveragePage),
         ["builder"] = typeof(BuilderPage),
+        ["ruleset"] = typeof(RulesetPage),
         ["changes"] = typeof(ChangesPage),
         ["settings"] = typeof(SettingsPage),
     };
 
     private readonly NotificationAreaIcon? _trayIcon;
+    private DispatcherTimer? _blockedTimer;
     private bool _exiting;
 
     public MainWindow()
@@ -59,10 +61,17 @@ public sealed partial class MainWindow : Window
             _trayIcon = new NotificationAreaIcon(this, ProductInfo.Name, Path.Combine(AppContext.BaseDirectory, "Assets", "NetAuditor.ico"));
             _trayIcon.OpenRequested += (_, _) => ShowFromTray();
             _trayIcon.ExitRequested += (_, _) => ExitApp();
+            if (!App.IsSynthetic)
+            {
+                _blockedTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
+                _blockedTimer.Tick += async (_, _) => await NotifyNewlyBlockedAsync();
+                _blockedTimer.Start();
+            }
         }
         catch (InvalidOperationException e)
         {
             // Without the icon, closing the window simply exits.
+            _blockedTimer = null;
             _trayIcon = null;
             SetStatus($"The notification area icon could not be created: {e.Message}");
         }
@@ -104,6 +113,33 @@ public sealed partial class MainWindow : Window
     }
 
     private object? _pendingParameter;
+
+    /// <summary>
+    /// Once per program: a quiet notification that it was blocked, unless the user marked it as intended.
+    /// Only after default-deny is in place does this matter; it reads the Blocked list and changes nothing.
+    /// </summary>
+    private async Task NotifyNewlyBlockedAsync()
+    {
+        if (_trayIcon is null || !App.Settings.NotifyNewlyBlockedPrograms) return;
+        try
+        {
+            var rows = await App.Data.BlockedAsync(TimeSpan.FromMinutes(30), CancellationToken.None);
+            var project = Services.RulesetStore.Load(out _);
+            var intended = new HashSet<string>(project.IntentionallyBlocked, StringComparer.Ordinal);
+            var known = new HashSet<string>(project.NotifiedBlockedApps, StringComparer.OrdinalIgnoreCase);
+            var fresh = rows.Where(r => !string.IsNullOrEmpty(r.AppPath) && !known.Contains(r.AppPath!)
+                    && !intended.Contains(NetAuditor.Core.Ruleset.RulesetProject.BlockedKey(r.AppPath, r.Direction, r.Protocol, r.RemoteEndpoint)))
+                .Select(r => r.AppPath!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (fresh.Count == 0) return;
+            Services.RulesetStore.Update(p => p with { NotifiedBlockedApps = [.. p.NotifiedBlockedApps.Concat(fresh).Distinct(StringComparer.OrdinalIgnoreCase)] });
+            string names = string.Join(", ", fresh.Take(3).Select(ViewModels.Format.FileName)) + (fresh.Count > 3 ? $" and {fresh.Count - 3} more" : "");
+            _trayIcon.Notify("Blocked by the firewall", $"{names} tried to connect and was blocked. See the Blocked page.");
+        }
+        catch (Exception e) when (e is Services.DataUnavailableException or IOException or UnauthorizedAccessException)
+        {
+            // The collector may be stopped; the Coverage page reports that. Try again at the next tick.
+        }
+    }
 
     private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
@@ -213,6 +249,7 @@ public sealed partial class MainWindow : Window
         if (_exiting) return;
         _exiting = true;
         App.SaveVisit();
+        _blockedTimer?.Stop();
         _trayIcon?.Dispose();
         Application.Current.Exit();
     }

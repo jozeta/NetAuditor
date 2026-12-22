@@ -108,17 +108,37 @@ public sealed partial class PipeServer
         RuleUsage([]).ToDictionary(u => u.RuleId, u => new RuleUseFacts(u.RuleId, u.Class, u.SoleFlows + u.SharedFlows + u.PossibleFlows, u.LastUseUtc,
             u.DisableSuggested, u.RareEventWarning, [.. u.Ports], u.DetailTruncated), StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>RuleHelper's records (administrators write, users read). An unreadable record is reported, not skipped silently.</summary>
-    private static List<ChangeRecord> ReadChangeRecords(List<string> problems)
+    private const long MaxRecordBytes = 8 * 1024 * 1024;
+
+    /// <summary>
+    /// RuleHelper's records (administrators write, users read). They decide which rules count as the app's own,
+    /// so they are read only from a folder that is not a link and that only SYSTEM or administrators can write to.
+    /// Otherwise no record is trusted: every rule is then treated like any other rule.
+    /// </summary>
+    private List<ChangeRecord> ReadChangeRecords(List<string> problems)
     {
         var records = new List<ChangeRecord>();
-        if (!Directory.Exists(ProductInfo.ChangesDirectory)) return records;
-        foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
+        string dir = ProductInfo.ChangesDirectory;
+        if (!Directory.Exists(dir)) return records;
+        if (_o.DataDirectoryWarning is not null || !TrustedFolder.IsAdminOnly(dir) || !TrustedFolder.IsAdminOnly(Path.GetDirectoryName(dir)!))
         {
-            try { records.Add(ChangeRecord.Parse(File.ReadAllText(file))); }
+            problems.Add("The change records folder is not protected as expected, so no rule is recognised as created by this app.");
+            return records;
+        }
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
+        {
+            try
+            {
+                var info = new FileInfo(file);
+                if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.Length > MaxRecordBytes) throw new InvalidDataException("not a plain record file");
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length > MaxRecordBytes) throw new InvalidDataException("too large");
+                using var reader = new StreamReader(stream);
+                records.Add(ChangeRecord.Parse(reader.ReadToEnd()));
+            }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                problems.Add($"The change record {Path.GetFileName(file)} could not be read ({e.Message}); rules it created are treated like any other rule.");
+                problems.Add($"A change record ({Path.GetFileName(file)}) could not be read; rules it created are treated like any other rule.");
             }
         }
         return records;
