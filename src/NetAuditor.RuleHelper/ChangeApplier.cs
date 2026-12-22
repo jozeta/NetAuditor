@@ -73,6 +73,18 @@ internal static class ChangeApplier
     /// before it, silently undoing anything applied meanwhile. So only the undo of that change is accepted until
     /// it is confirmed or has rolled back.
     /// </summary>
+    private static List<ChangeRecord> PendingRollbacks(DateTime nowUtc)
+    {
+        var list = new List<ChangeRecord>();
+        if (!Directory.Exists(ProductInfo.ChangesDirectory)) return list;
+        foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
+        {
+            try { if (ChangeRecord.Parse(File.ReadAllText(file)) is { } r && r.RollbackPending(nowUtc)) list.Add(r); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        }
+        return list;
+    }
+
     internal static List<string> PendingRollbackConflicts(ChangeSet set, DateTime nowUtc)
     {
         var problems = new List<string>();
@@ -131,14 +143,25 @@ internal static class ChangeApplier
         WriteGate.EnsureAllowed();
         if (!prepared.CanApply) throw new InvalidOperationException("The change set did not pass validation.");
 
-        // One change at a time on this computer, even with two RuleHelper windows open.
-        using var mutex = new Mutex(false, $@"Global\{ProductInfo.Name}.RuleHelper.Apply");
-        bool owned;
-        try { owned = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
-        catch (AbandonedMutexException) { owned = true; }
-        if (!owned) throw new InvalidOperationException("Another change is being applied right now. Wait for it to finish, then review this change again.");
-        try { return ApplyLocked(prepared, progress); }
-        finally { mutex.ReleaseMutex(); }
+        using var _ = AcquireChangeLock();
+        return ApplyLocked(prepared, progress);
+    }
+
+    /// <summary>
+    /// One change, confirmation or restore at a time on this computer. The lock is a file in the admin-only
+    /// scripts folder, opened without sharing: a standard user can neither create it nor hold it.
+    /// </summary>
+    private static FileStream AcquireChangeLock()
+    {
+        AdminFolders.Ensure(ProductInfo.ScriptsDirectory);
+        string file = Path.Combine(ProductInfo.ScriptsDirectory, "change.lock");
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            try { return new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None); }
+            catch (IOException) when (DateTime.UtcNow < deadline) { Thread.Sleep(200); }
+            catch (IOException e) { throw new InvalidOperationException("Another change is being applied right now. Wait for it to finish, then try again.", e); }
+        }
     }
 
     private static ApplyResult ApplyLocked(PreparedChange prepared, Action<string> progress)
@@ -286,16 +309,20 @@ internal static class ChangeApplier
             RollbackTask = rollbackTask, RollbackDueUtc = rollbackDue,
         };
         SaveRecord(record);
-        if (set.UndoOf is { } undone && VerifiedUndoTarget(set) is not null) MarkUndone(undone, set.Id);
+        if (status == ChangeStatus.Verified && set.UndoOf is { } undone && VerifiedUndoTarget(set) is not null) MarkUndone(undone, set.Id);
         return new ApplyResult(record, output);
     }
 
     /// <summary>The user confirmed that everything works: remove the rollback task if it has not run yet.</summary>
-    public static ChangeRecord ConfirmWorking(ChangeRecord record)
+    public static ChangeRecord ConfirmWorking(ChangeRecord snapshot)
     {
-        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(snapshot);
         WriteGate.EnsureAllowed();
-        if (record.RollbackTask is null) return record;
+        using var _ = AcquireChangeLock();
+        // The record on disk is the truth: the caller's copy may be older.
+        var record = LoadRecord(snapshot.Applied.Id);
+        if (record.Status == ChangeStatus.Applying) throw new InvalidOperationException("This change is still being applied (or was interrupted); it cannot be confirmed.");
+        if (record.RollbackTask is null || record.RollbackConfirmedUtc is not null) return record;
         string expected = PowerShellWriter.RollbackTaskName(record.Applied.Id);
         if (!string.Equals(record.RollbackTask, expected, StringComparison.Ordinal)) throw new InvalidDataException("The rollback task name is not valid.");
         var (exit, output) = RunScript(record.Applied.Id + "-confirm", PowerShellWriter.ConfirmRollbackScript(expected), TimeSpan.FromMinutes(2));
@@ -324,10 +351,17 @@ internal static class ChangeApplier
     }
 
     /// <summary>Imports the backup taken before a failed change, and marks the record as rolled back.</summary>
-    public static (int ExitCode, string Output) RestoreBackup(ChangeRecord record)
+    public static (int ExitCode, string Output) RestoreBackup(ChangeRecord snapshot)
     {
-        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(snapshot);
         WriteGate.EnsureAllowed();
+        using var _ = AcquireChangeLock();
+        var record = LoadRecord(snapshot.Applied.Id);
+        // A later change still waiting for confirmation would be silently overwritten by this import, and its own
+        // rollback would then import an older state again: refuse until it is confirmed or has rolled back.
+        var later = PendingRollbacks(DateTime.UtcNow).Where(r => r.Applied.Id != record.Applied.Id && r.AppliedUtc > record.AppliedUtc).ToList();
+        if (later.Count > 0)
+            throw new InvalidOperationException($"\"{later[0].Applied.Title}\" is waiting for confirmation. Confirm it or let it roll back before restoring an older backup.");
         if (!ChangeSetValidator.BackupIdPattern().IsMatch(record.BackupId)) throw new InvalidDataException("The backup ID is not valid.");
         string file = Path.Combine(ProductInfo.BackupsDirectory, record.BackupId + ".wfw");
         if (!File.Exists(file)) throw new FileNotFoundException("The backup file is missing.", file);
