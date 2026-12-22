@@ -96,7 +96,7 @@ public class CentralPackageTests
 
         // A local copy is not the package.
         var local = PackageVerifier.Verify(p.Rules, channel, [.. live.Select((r, i) => i == 0 ? r with { Origin = RuleOrigin.Local } : r)], _ => null);
-        Assert.Contains(local.Rules, r => r.State == PackageRuleState.Missing && r.Detail.Contains("local", StringComparison.Ordinal));
+        Assert.Contains(local.Rules, r => r.State == PackageRuleState.Missing && r.Detail.Contains("not delivered", StringComparison.Ordinal));
 
         // A block rule naming the expanded path still conflicts with a %SystemRoot% channel rule.
         var intune = Package(1);
@@ -106,6 +106,13 @@ public class CentralPackageTests
         var env = (string v) => v.Equals("SystemRoot", StringComparison.OrdinalIgnoreCase) ? @"C:\Windows" : null;
         var c2 = PackageVerifier.Verify(intune.Rules, new HashSet<string>(intune.ChannelRuleIds), [expandedBlock], env);
         Assert.Contains(c2.Conflicts, c => c.Contains("lsass", StringComparison.OrdinalIgnoreCase));
+
+        // An 8.3 name cannot be compared exactly, so it counts as a possible conflict.
+        var shortBlock = expandedBlock with { Id = "b3", Program = @"C:\PROGRA~1\x.exe" };
+        Assert.NotEmpty(PackageVerifier.Verify(intune.Rules, new HashSet<string>(intune.ChannelRuleIds), [shortBlock], env).Conflicts);
+        // A Dynamic-origin rule with the right name is not "delivered".
+        var dyn = PackageVerifier.Verify(p.Rules, channel, [.. live.Select((r, i) => i == 0 ? r with { Origin = RuleOrigin.Dynamic } : r)], _ => null);
+        Assert.Contains(dyn.Rules, r => r.State == PackageRuleState.Missing);
 
         var block = new FirewallRule { Id = "blk", DisplayName = "Block all out", Direction = RuleDirection.Outbound, Action = RuleAction.Block, Origin = RuleOrigin.GroupPolicy };
         var conflict = PackageVerifier.Verify(p.Rules, channel, [.. live, block], _ => null);

@@ -356,11 +356,11 @@ public static class PackageVerifier
             // Group Policy keeps the rule name; MDM may not, so a rule with the same display name and definition also counts.
             var named = live.Where(r => string.Equals(r.Id, d.RuleName, StringComparison.OrdinalIgnoreCase)
                                         || string.Equals(r.DisplayName, d.DisplayName, StringComparison.Ordinal)).ToList();
-            var candidates = named.Where(r => !r.Origin.IsLocal()).ToList();
+            var candidates = named.Where(r => r.Origin is RuleOrigin.GroupPolicy or RuleOrigin.Mdm).ToList();
             if (candidates.Count == 0)
             {
                 checks.Add(new(d.Id, d.DisplayName, PackageRuleState.Missing,
-                    named.Count > 0 ? "Present only as a local rule, not delivered by central policy." : "Not found on this device.", channel));
+                    named.Count > 0 ? "Present only as a rule that was not delivered by Group Policy or MDM." : "Not found on this device.", channel));
                 continue;
             }
             var exact = candidates.FirstOrDefault(r => ChangeVerifier.Differences(d with { Enabled = r.Enabled }, r, environment).Count == 0);
@@ -380,8 +380,8 @@ public static class PackageVerifier
         foreach (var d in planned.Where(p => channelIds.Contains(p.Id)))
             foreach (var b in live.Where(r => r.Enabled && !r.IsAllow && r.Direction == d.Direction
                                              && (r.Unreadable != UnreadableParts.None
-                                                 || ((r.Program is null || ProgramPaths.Normalize(r.Program, environment) == ProgramPaths.Normalize(d.Program, environment))
-                                                     && (r.Service is null || string.Equals(r.Service, d.Service, StringComparison.OrdinalIgnoreCase))))))
+                                                 || (ProgramsOverlap(r.Program, d.Program, environment)
+                                                     && (r.Service is null || d.Service is null || string.Equals(r.Service, d.Service, StringComparison.OrdinalIgnoreCase))))))
                 conflicts.Add($"Block rule \"{b.DisplayName}\" ({b.Origin}) may cancel the management-channel rule \"{d.DisplayName}\"."
                               + (b.Unreadable != UnreadableParts.None ? " Its conditions could not be read." : ""));
 
@@ -391,5 +391,19 @@ public static class PackageVerifier
             ? $"All {checks.Count} package-A rule(s) are present and enabled. This device is ready for package B."
             : $"{present} of {checks.Count} package-A rule(s) are present and enabled; {conflicts.Count} conflict(s). Do not deploy package B to this device yet.";
         return new PackageVerification(checks, conflicts, ready, summary);
+    }
+
+    /// <summary>
+    /// Whether a block rule's program can cover the planned rule's program. "Any" on either side overlaps;
+    /// paths that cannot be compared exactly (unresolved variables, short 8.3 names) count as overlapping so
+    /// the check fails safe.
+    /// </summary>
+    private static bool ProgramsOverlap(string? block, string? planned, Func<string, string?> environment)
+    {
+        if (block is null || planned is null) return true;
+        string? a = ProgramPaths.Normalize(block, environment), b = ProgramPaths.Normalize(planned, environment);
+        if (a is null || b is null || a.Contains('%', StringComparison.Ordinal) || b.Contains('%', StringComparison.Ordinal)
+            || a.Contains('~', StringComparison.Ordinal) || b.Contains('~', StringComparison.Ordinal)) return true;
+        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     }
 }
