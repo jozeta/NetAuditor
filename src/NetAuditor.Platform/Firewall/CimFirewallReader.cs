@@ -1,0 +1,336 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Management;
+using System.Security.Principal;
+using Microsoft.Win32;
+using NetAuditor.Core.Firewall;
+
+namespace NetAuditor.Platform.Firewall;
+
+/// <summary>
+/// Reads the firewall configuration through CIM (WMI), READ-ONLY. Each class is read once in bulk
+/// and joined in memory on InstanceID, which is far faster than per-rule association queries.
+/// Every source that fails is reported in <see cref="FirewallSnapshot.Problems"/>; the rule parts it
+/// would have supplied become Unreadable, so they evaluate as Unknown rather than as "Any".
+/// </summary>
+/// <remarks>
+/// Only queries are issued: no method calls and no instance writes (the architecture tests enforce
+/// this). Without elevation Windows denies MSFT_NetProtocolPortFilter and MSFT_NetAddressFilter.
+/// </remarks>
+public static class CimFirewallReader
+{
+    private const string FirewallNamespace = @"root\StandardCimv2";
+
+    /// <summary>Reads the effective policy (ActiveStore) and everything needed to judge it.</summary>
+    public static FirewallSnapshot Read()
+    {
+        var problems = ImmutableArray.CreateBuilder<SourceProblem>();
+        var scope = new ManagementScope(FirewallNamespace);
+        scope.Connect();
+
+        var rules = ReadRules(scope, problems);
+        return new FirewallSnapshot
+        {
+            ReadAt = DateTimeOffset.UtcNow,
+            Elevated = IsElevated(),
+            Rules = rules,
+            Profiles = ReadProfiles(scope, "ActiveStore", problems),
+            LocalProfiles = ReadProfiles(scope, "PersistentStore", problems),
+            GroupPolicyProfiles = ReadProfiles(scope, "RSOP", problems),
+            Connections = ReadConnections(scope, problems),
+            FirewallService = ReadService("mpssvc", problems),
+            FilteringEngineService = ReadService("BFE", problems),
+            ThirdPartyFirewalls = ReadSecurityCenter(problems),
+            HyperV = ReadHyperV(scope, problems),
+            Evidence = ReadEvidence(problems),
+            Problems = problems.ToImmutable(),
+        };
+    }
+
+    private static ImmutableArray<FirewallRule> ReadRules(ManagementScope scope, ImmutableArray<SourceProblem>.Builder problems)
+    {
+        var ruleRows = Query(scope, "MSFT_NetFirewallRule", "ActiveStore", problems, required: true)!;
+
+        // Each filter class: rows by InstanceID, or null if the class could not be read at all.
+        var ports = Index(Query(scope, "MSFT_NetProtocolPortFilter", "ActiveStore", problems));
+        var addresses = Index(Query(scope, "MSFT_NetAddressFilter", "ActiveStore", problems));
+        var apps = Index(Query(scope, "MSFT_NetApplicationFilter", "ActiveStore", problems));
+        var services = Index(Query(scope, "MSFT_NetServiceFilter", "ActiveStore", problems));
+        var ifTypes = Index(Query(scope, "MSFT_NetInterfaceTypeFilter", "ActiveStore", problems));
+        var ifs = Index(Query(scope, "MSFT_NetInterfaceFilter", "ActiveStore", problems));
+        var security = Index(Query(scope, "MSFT_NetNetworkLayerSecurityFilter", "ActiveStore", problems));
+
+        var result = ImmutableArray.CreateBuilder<FirewallRule>(ruleRows.Count);
+        int withProblems = 0;
+        foreach (var row in ruleRows)
+        {
+            string id = Str(row, "InstanceID") ?? "";
+            var unreadable = UnreadableParts.None;
+            var negated = UnreadableParts.None;
+
+            // A missing filter row for a readable class means "no condition"; an unreadable class means unknown.
+            Dictionary<string, object?>? Filter(Dictionary<string, Dictionary<string, object?>>? index, UnreadableParts part)
+            {
+                if (index is null) { unreadable |= part; return null; }
+                if (!index.TryGetValue(id, out var f)) return null;
+                if (f.TryGetValue("IsNegated", out var n) && n is true) negated |= part;
+                return f;
+            }
+
+            var pf = Filter(ports, UnreadableParts.PortsAndProtocol);
+            var af = Filter(addresses, UnreadableParts.Addresses);
+            var apf = Filter(apps, UnreadableParts.Application);
+            var sf = Filter(services, UnreadableParts.Service);
+            var itf = Filter(ifTypes, UnreadableParts.InterfaceTypes);
+            var inf = Filter(ifs, UnreadableParts.Interfaces);
+            var sec = Filter(security, UnreadableParts.Security);
+
+            var raw = new RawRule
+            {
+                InstanceId = id,
+                DisplayName = Str(row, "DisplayName"),
+                Description = Str(row, "Description"),
+                DisplayGroup = Str(row, "DisplayGroup"),
+                Enabled = Int(row, "Enabled"),
+                Direction = Int(row, "Direction"),
+                Action = Int(row, "Action"),
+                Profiles = Int(row, "Profiles"),
+                EdgeTraversalPolicy = Int(row, "EdgeTraversalPolicy"),
+                PolicyStoreSourceType = Int(row, "PolicyStoreSourceType"),
+                PolicyStoreSource = Str(row, "PolicyStoreSource"),
+                Owner = Str(row, "Owner"),
+                PolicyAppId = Str(row, "PolicyAppId"),
+                EnforcementStatus = Ints(row, "EnforcementStatus"),
+                RemoteDynamicKeywordAddresses = Strs(row, "RemoteDynamicKeywordAddresses"),
+                Protocol = Str(pf, "Protocol"),
+                LocalPort = Strs(pf, "LocalPort"),
+                RemotePort = Strs(pf, "RemotePort"),
+                IcmpType = Strs(pf, "IcmpType"),
+                LocalAddress = Strs(af, "LocalAddress"),
+                RemoteAddress = Strs(af, "RemoteAddress"),
+                AppPath = Str(apf, "AppPath"),
+                Package = Str(apf, "Package"),
+                ServiceName = Str(sf, "ServiceName"),
+                InterfaceType = Int(itf, "InterfaceType"),
+                InterfaceAlias = Strs(inf, "InterfaceAlias"),
+                Authentication = Int(sec, "Authentication"),
+                Encryption = Int(sec, "Encryption"),
+                OverrideBlockRules = sec is not null && sec.TryGetValue("OverrideBlockRules", out var o) ? o as bool? : null,
+                LocalUsers = Str(sec, "LocalUsers"),
+                RemoteUsers = Str(sec, "RemoteUsers"),
+                RemoteMachines = Str(sec, "RemoteMachines"),
+                Unreadable = unreadable,
+                Negated = negated,
+            };
+            var (rule, ruleProblems) = FirewallRuleMapper.Map(raw);
+            // Problems from the class-level failures are reported once, above; per-rule ones are counted.
+            if (ruleProblems.Any(p => !p.StartsWith("Negated", StringComparison.Ordinal))) withProblems++;
+            result.Add(rule);
+        }
+        if (withProblems > 0)
+            problems.Add(new SourceProblem("Firewall rules", $"{withProblems} rule(s) had values that could not be interpreted; those conditions are treated as unknown."));
+        return result.ToImmutable();
+    }
+
+    private static ImmutableArray<FirewallProfileSettings> ReadProfiles(ManagementScope scope, string store, ImmutableArray<SourceProblem>.Builder problems)
+    {
+        var rows = Query(scope, "MSFT_NetFirewallProfile", store, problems);
+        if (rows is null) return [];
+        var result = ImmutableArray.CreateBuilder<FirewallProfileSettings>();
+        foreach (var row in rows)
+        {
+            if (!Enum.TryParse<FirewallProfiles>(Str(row, "Name") ?? Str(row, "InstanceID")?.Split('\\').Last(), ignoreCase: true, out var profile)
+                || profile is not (FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public))
+            {
+                problems.Add(new SourceProblem($"Firewall profiles ({store})", $"Unrecognised profile '{Str(row, "Name")}' ignored."));
+                continue;
+            }
+            result.Add(FirewallRuleMapper.MapProfile(profile, row));
+        }
+        return result.ToImmutable();
+    }
+
+    private static ImmutableArray<ConnectionProfile> ReadConnections(ManagementScope scope, ImmutableArray<SourceProblem>.Builder problems)
+    {
+        var rows = Query(scope, "MSFT_NetConnectionProfile", store: null, problems);
+        if (rows is null) return [];
+        return [.. rows.Select(r => new ConnectionProfile(
+            Str(r, "InterfaceAlias") ?? "",
+            Int(r, "InterfaceIndex") ?? -1,
+            Str(r, "Name"),
+            Int(r, "NetworkCategory") switch // 0 Public, 1 Private, 2 DomainAuthenticated
+            {
+                1 => FirewallProfiles.Private,
+                2 => FirewallProfiles.Domain,
+                _ => FirewallProfiles.Public,
+            }))];
+    }
+
+    private static ServiceState? ReadService(string name, ImmutableArray<SourceProblem>.Builder problems)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\cimv2", $"SELECT Name, State, StartMode FROM Win32_Service WHERE Name = '{name}'");
+            foreach (ManagementBaseObject o in searcher.Get())
+                using (o) return new ServiceState(name, o["State"] as string, o["StartMode"] as string);
+            problems.Add(new SourceProblem($"Service {name}", "Service not found."));
+        }
+        catch (Exception e) when (e is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            problems.Add(new SourceProblem($"Service {name}", e.Message));
+        }
+        return null;
+    }
+
+    private static ImmutableArray<SecurityProduct>? ReadSecurityCenter(ImmutableArray<SourceProblem>.Builder problems)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\SecurityCenter2", "SELECT displayName, productState FROM FirewallProduct");
+            var list = ImmutableArray.CreateBuilder<SecurityProduct>();
+            foreach (ManagementBaseObject o in searcher.Get())
+            {
+                using (o)
+                {
+                    uint state = o["productState"] is { } s ? Convert.ToUInt32(s, CultureInfo.InvariantCulture) : 0;
+                    list.Add(new SecurityProduct(o["displayName"] as string ?? "(unnamed)", state, DecodeEnabled(state)));
+                }
+            }
+            return list.ToImmutable();
+        }
+        catch (Exception e) when (e is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            problems.Add(new SourceProblem("Security Center", $"Third-party firewalls could not be listed: {e.Message}"));
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// productState is undocumented. The widely used reading takes bits 12–15 of the middle byte:
+    /// 0x1 means on, 0x0 off. Anything else is reported as unknown.
+    /// </summary>
+    internal static bool? DecodeEnabled(uint productState) => ((productState >> 12) & 0xF) switch
+    {
+        0x1 => true,
+        0x0 => false,
+        _ => null,
+    };
+
+    private static HyperVFirewallSummary? ReadHyperV(ManagementScope scope, ImmutableArray<SourceProblem>.Builder problems)
+    {
+        // The Hyper-V firewall classes exist only on builds with WSL/container support; absence is normal.
+        var notes = ImmutableArray.CreateBuilder<string>();
+        var silent = ImmutableArray.CreateBuilder<SourceProblem>();
+        var rules = Query(scope, "MSFT_NetFirewallHyperVRule", store: null, silent);
+        var vms = Query(scope, "MSFT_NetFirewallHyperVVMSetting", store: null, silent);
+        if (rules is null && vms is null)
+        {
+            notes.Add("Hyper-V firewall classes are not available or not readable.");
+            return new HyperVFirewallSummary(0, 0, notes.ToImmutable());
+        }
+        foreach (var p in silent) notes.Add($"{p.Source}: {p.Message}");
+        return new HyperVFirewallSummary(rules?.Count ?? 0, vms?.Count ?? 0, notes.ToImmutable());
+    }
+
+    private static PolicyEvidence ReadEvidence(ImmutableArray<SourceProblem>.Builder problems)
+    {
+        bool? gpo = null;
+        var providers = ImmutableArray.CreateBuilder<string>();
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\WindowsFirewall");
+            gpo = key is not null && (key.ValueCount > 0 || key.SubKeyCount > 0);
+
+            using var enrollments = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Enrollments");
+            foreach (var name in enrollments?.GetSubKeyNames() ?? [])
+            {
+                using var e = enrollments!.OpenSubKey(name);
+                if (e?.GetValue("ProviderID") is string provider && provider.Length > 0) providers.Add(provider);
+            }
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            problems.Add(new SourceProblem("Policy evidence (registry)", e.Message));
+        }
+
+        bool? domainJoined = null;
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\cimv2", "SELECT PartOfDomain FROM Win32_ComputerSystem");
+            foreach (ManagementBaseObject o in searcher.Get())
+                using (o) domainJoined = o["PartOfDomain"] as bool?;
+        }
+        catch (Exception e) when (e is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            problems.Add(new SourceProblem("Domain membership", e.Message));
+        }
+        return new PolicyEvidence { GroupPolicyFirewallKeyHasValues = gpo, MdmEnrollmentProviders = providers.ToImmutable(), DomainJoined = domainJoined };
+    }
+
+    /// <summary>
+    /// Reads all instances of a class into plain dictionaries. Returns null (and records why) when the
+    /// class cannot be read. <paramref name="store"/> selects the policy store through the WMI context.
+    /// </summary>
+    private static List<Dictionary<string, object?>>? Query(ManagementScope scope, string className, string? store,
+        ImmutableArray<SourceProblem>.Builder problems, bool required = false)
+    {
+        var options = new System.Management.EnumerationOptions { ReturnImmediately = true, Rewindable = false };
+        if (store is not null)
+        {
+            var context = new ManagementNamedValueCollection();
+            context.Add("PolicyStore", store);
+            options.Context = context;
+        }
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery($"SELECT * FROM {className}"), options);
+            var rows = new List<Dictionary<string, object?>>();
+            foreach (ManagementBaseObject o in searcher.Get())
+            {
+                using (o)
+                {
+                    var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                    foreach (PropertyData p in o.Properties) row[p.Name] = p.Value;
+                    rows.Add(row);
+                }
+            }
+            return rows;
+        }
+        catch (Exception e) when (!required && e is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            string source = store is null ? className : $"{className} ({store})";
+            string message = e is ManagementException { ErrorCode: ManagementStatus.AccessDenied } or UnauthorizedAccessException
+                ? "Access denied: run elevated to read it. Conditions from this source are treated as unknown."
+                : e.Message;
+            problems.Add(new SourceProblem(source, message));
+            return null;
+        }
+    }
+
+    private static Dictionary<string, Dictionary<string, object?>>? Index(List<Dictionary<string, object?>>? rows)
+    {
+        if (rows is null) return null;
+        var index = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+            if (row.TryGetValue("InstanceID", out var id) && id is string s) index[s] = row;
+        return index;
+    }
+
+    private static string? Str(Dictionary<string, object?>? row, string name) =>
+        row is not null && row.TryGetValue(name, out var v) ? v as string : null;
+
+    private static int? Int(Dictionary<string, object?>? row, string name) =>
+        row is not null && row.TryGetValue(name, out var v) && v is not null && v is not Array ? Convert.ToInt32(v, CultureInfo.InvariantCulture) : null;
+
+    private static ImmutableArray<string> Strs(Dictionary<string, object?>? row, string name) =>
+        row is not null && row.TryGetValue(name, out var v) && v is string[] a ? [.. a] : [];
+
+    private static ImmutableArray<int> Ints(Dictionary<string, object?>? row, string name) =>
+        row is not null && row.TryGetValue(name, out var v) && v is Array a ? [.. a.Cast<object>().Select(x => Convert.ToInt32(x, CultureInfo.InvariantCulture))] : [];
+
+    private static bool IsElevated()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+}

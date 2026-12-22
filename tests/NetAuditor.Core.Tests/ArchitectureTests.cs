@@ -18,6 +18,8 @@ public partial class ArchitectureTests
         "advfirewall set", "advfirewall import", "advfirewall reset", "advfirewall firewall add", "advfirewall firewall delete", "advfirewall firewall set",
         "auditpol /set", "AuditSetSystemPolicy",
         "ModifyInstance", "CreateInstance", "DeleteInstance",
+        // System.Management write paths: methods (e.g. MSFT_NetFirewallRule.Enable) and Put() of changed instances.
+        "InvokeMethod", ".Put(",
         "CiTool", "--update-policy",
     ];
 
