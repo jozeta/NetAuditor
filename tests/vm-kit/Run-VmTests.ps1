@@ -39,6 +39,8 @@ function Write-Result([string]$Name, [bool]$Ok, [string]$Detail = '') {
 
 # Runs an export in its own process, like a user would, and keeps its output. $Prelude is code run first (a test double).
 function Invoke-Export([string]$Script, [string]$Arguments, [string]$Log, [string]$Prelude = '') {
+    # A child's stderr arrives as error records; under 'Stop' in Windows PowerShell 5.1 the first one would throw here.
+    $ErrorActionPreference = 'Continue'
     $cmd = "$Prelude & '$Script' $Arguments; exit `$LASTEXITCODE"
     $out = & $PowerShell -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | Out-String
     $code = $LASTEXITCODE

@@ -51,6 +51,8 @@ function Write-Info([string]$Text) { $Results.Add("INFO  $Text"); Write-Host "IN
 
 # Runs an installer script in its own elevated process, as an administrator would.
 function Invoke-Script([string]$Script, [string]$Arguments, [string]$Log) {
+    # A child's stderr arrives as error records; under 'Stop' in Windows PowerShell 5.1 the first one would throw here.
+    $ErrorActionPreference = 'Continue'
     $out = & $PowerShell -NoProfile -ExecutionPolicy Bypass -Command "& '$Script' $Arguments; exit `$LASTEXITCODE" 2>&1 | Out-String
     $code = $LASTEXITCODE
     Set-Content -LiteralPath (Join-Path $Logs $Log) -Value ("exit code $code`r`n" + $out) -Encoding UTF8
@@ -58,6 +60,8 @@ function Invoke-Script([string]$Script, [string]$Arguments, [string]$Log) {
 }
 
 function Invoke-Cli([string]$Arguments, [string]$Log) {
+    # A child's stderr arrives as error records; under 'Stop' in Windows PowerShell 5.1 the first one would throw here.
+    $ErrorActionPreference = 'Continue'
     $out = & $PowerShell -NoProfile -Command "& '$Cli' $Arguments; exit `$LASTEXITCODE" 2>&1 | Out-String
     $code = $LASTEXITCODE
     Set-Content -LiteralPath (Join-Path $Logs $Log) -Value ("exit code $code`r`n" + $out) -Encoding UTF8
@@ -134,7 +138,7 @@ try {
     Write-Result '2  collector answers on the pipe' (Wait-Collector 90)
     Write-Result "2  $DataDir writable by administrators only" ((Test-AdminOnly $DataDir) -eq 'ok') (Test-AdminOnly $DataDir)
     $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
-    for ($i = 0; $i -lt 3; $i++) { & $curl -s -o NUL --max-time 10 https://example.com 2>$null; Resolve-DnsName example.org -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Seconds 2 }
+    for ($i = 0; $i -lt 3; $i++) { try { & $curl -s -o NUL --max-time 10 https://example.com 2>$null } catch { }; Resolve-DnsName example.org -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Seconds 2 }
     Write-Host "Collecting for $CollectSeconds seconds..."
     Start-Sleep -Seconds $CollectSeconds
     $cov = Get-Json (Invoke-Cli 'coverage --json' '2-coverage.json').Output
@@ -200,7 +204,7 @@ try {
     Write-Result '7  Install.ps1 -RestrictPrivileges exit code 0' ($r.Code -eq 0) "exit $($r.Code)"
     Write-Info ('privileges: ' + ((& $Sc qprivs $Service | Out-String) -split "`r?`n" | Where-Object { $_ -match 'Se[A-Za-z]+Privilege' } | ForEach-Object { $_.Trim() }) -join ', ')
     Write-Result '7  collector answers with restricted privileges' (Wait-Collector 90)
-    for ($i = 0; $i -lt 3; $i++) { & $curl -s -o NUL --max-time 10 https://example.net 2>$null; Start-Sleep -Seconds 2 }
+    for ($i = 0; $i -lt 3; $i++) { try { & $curl -s -o NUL --max-time 10 https://example.net 2>$null } catch { }; Start-Sleep -Seconds 2 }
     Start-Sleep -Seconds $CollectSeconds
     $cov = Get-Json (Invoke-Cli 'coverage --json' '7-coverage.json').Output
     if ($cov) {
@@ -233,6 +237,11 @@ finally {
         Remove-LocalUser -Name $tempUser -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) "$Product-VmTest") -Recurse -Force -ErrorAction SilentlyContinue
+    # If the run stopped half-way, leave the VM uninstalled (rules kept, nothing asked).
+    if ((Get-Service $Service -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath (Join-Path $Target 'Uninstall.ps1'))) {
+        Write-Info 'cleanup: uninstalling after an early stop'
+        Invoke-Script (Join-Path $Target 'Uninstall.ps1') '-RemoveHistory -KeepRules' 'cleanup-uninstall.txt' | Out-Null
+    }
     Write-Result 'end state: not installed' (-not (Get-Service $Service -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $Target))
 }
 
