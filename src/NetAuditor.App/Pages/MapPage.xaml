@@ -75,12 +75,20 @@
                 </Grid.RowDefinitions>
                 <TextBlock Text="Countries" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
                 <ListView x:Name="CountryList" Grid.Row="1" SelectionMode="Single" SelectionChanged="OnCountrySelected" AutomationProperties.Name="Countries with connections">
+                    <!-- The selected country gets a solid accent background with contrasting text, matching its outline on the map. -->
+                    <ListView.Resources>
+                        <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="AccentFillColorDefaultBrush" />
+                        <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+                        <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+                        <StaticResource x:Key="ListViewItemForegroundSelected" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                        <StaticResource x:Key="ListViewItemSelectionIndicatorBrush" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    </ListView.Resources>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:CountryRow">
                             <StackPanel Padding="0,4" AutomationProperties.Name="{x:Bind AccessibleName}">
-                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{x:Bind Summary}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <!-- No fixed colour: the text follows the item's foreground, so it stays readable on the selected background. -->
+                                <TextBlock Text="{x:Bind Summary}" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                         </DataTemplate>
                     </ListView.ItemTemplate>

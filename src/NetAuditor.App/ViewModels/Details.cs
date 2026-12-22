@@ -22,10 +22,19 @@ public sealed class DetailsModel
     public string? TimelineLabel { get; init; }
     public IReadOnlyList<DetailAction> Actions { get; init; } = [];
 
+    /// <summary>Optional ranked list shown as bars near the top (e.g. the apps connecting to a country).</summary>
+    public IReadOnlyList<Controls.RankItem>? Ranked { get; init; }
+    public string? RankedTitle { get; init; }
+    /// <summary>Where the ranked values come from (Observed, Evaluated…).</summary>
+    public string? RankedBasis { get; init; }
+    /// <summary>What a click on a ranked row does; null makes the rows plain text.</summary>
+    public Action<Controls.RankItem>? RankedClicked { get; init; }
+
     /// <summary>The same content with actions added.</summary>
     public DetailsModel WithActions(params DetailAction[] actions) => new()
     {
         Title = Title, Subtitle = Subtitle, Sections = Sections, Timeline = Timeline, TimelineLabel = TimelineLabel, Actions = [.. Actions, .. actions],
+        Ranked = Ranked, RankedTitle = RankedTitle, RankedBasis = RankedBasis, RankedClicked = RankedClicked,
     };
 }
 

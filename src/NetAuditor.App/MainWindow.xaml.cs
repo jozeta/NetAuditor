@@ -53,6 +53,7 @@ public sealed partial class MainWindow : Window
         ApplyTheme(App.Settings.Theme);
 
         Details.PropertyChanged += OnDetailsChanged;
+        RankedList.ItemClicked += (_, item) => App.Details.Current?.RankedClicked?.Invoke(item);
         ShowDetails(null);
         SetStatus(App.Settings.LoadProblem ?? (App.Knowledge.Problem is { } p ? $"Knowledge file problem: {p}" : $"Reading from the {App.Data.SourceName}."));
 
@@ -179,6 +180,15 @@ public sealed partial class MainWindow : Window
         {
             TimelineLabel.Text = model!.TimelineLabel ?? "";
             Timeline.SetData(model.Timeline!, model.TimelineLabel ?? "Timeline", v => v.ToString("0", System.Globalization.CultureInfo.CurrentCulture), d => d.ToString("d", System.Globalization.CultureInfo.CurrentCulture));
+        }
+        bool ranked = model?.Ranked is { Count: > 0 };
+        RankedPanel.Visibility = ranked ? Visibility.Visible : Visibility.Collapsed;
+        if (ranked)
+        {
+            RankedTitle.Text = model!.RankedTitle ?? "";
+            RankedBasis.Text = model.RankedBasis ?? "";
+            RankedBasis.Visibility = string.IsNullOrEmpty(model.RankedBasis) ? Visibility.Collapsed : Visibility.Visible;
+            RankedList.SetData(model.Ranked!, model.RankedTitle ?? "Ranked list");
         }
         ActionsPanel.Children.Clear();
         foreach (var action in model?.Actions ?? [])

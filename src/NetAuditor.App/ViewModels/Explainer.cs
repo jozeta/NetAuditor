@@ -144,7 +144,8 @@ public static class Explainer
     }
 
     /// <summary>The connections to one country or one cluster of places on the map.</summary>
-    public static DetailsModel MapPlace(string title, IReadOnlyList<ConnectionItem> items, Services.LocationService locations)
+    /// <param name="openApp">Called with an app's file name when its row is clicked; null makes the rows plain text.</param>
+    public static DetailsModel MapPlace(string title, IReadOnlyList<ConnectionItem> items, Services.LocationService locations, Action<string>? openApp = null)
     {
         string basis = locations.IsSynthetic ? "Made-up locations (synthetic data)."
             : (items.FirstOrDefault(i => i.Location is not null)?.Location?.Basis ?? "Estimated from the location database, not observed.") +
@@ -158,13 +159,27 @@ public static class Explainer
         var destinations = items.GroupBy(i => i.Row.Hostname ?? i.Remote, StringComparer.OrdinalIgnoreCase);
         var places = items.GroupBy(i => i.Location?.Place ?? "not known", StringComparer.Ordinal);
         var networks = items.GroupBy(i => i.Location?.Network ?? "not known", StringComparer.Ordinal);
+        // Every app connecting here, most connections first: name, how many destinations, how much data.
+        const int MaxApps = 30;
+        var apps = programs.OrderByDescending(g => g.Count()).ToList();
+        var ranked = apps.Take(MaxApps).Select(g =>
+        {
+            string name = Format.FileName(g.Key.Item1.Length == 0 ? null : g.Key.Item1);
+            int hosts = g.Select(i => i.Row.Hostname ?? i.Remote).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            string detail = (g.Key.Item2 ? "unverified path · " : "") + $"{Format.Count(hosts)} destination{(hosts == 1 ? "" : "s")} · {Format.Bytes(g.Sum(i => i.TotalBytes))}";
+            return new Controls.RankItem(name + (g.Key.Item2 ? " [unverified]" : ""), detail, g.Count(), Format.Count(g.Count()), g.Key.Item1.Length == 0 ? null : name);
+        }).ToList();
         return new DetailsModel
         {
             Title = title,
-            Subtitle = $"{Format.Count(items.Count)} connections · {Format.Bytes(items.Sum(i => i.TotalBytes))}",
+            Subtitle = $"{Format.Count(items.Count)} connections · {Format.Bytes(items.Sum(i => i.TotalBytes))} · {Format.Count(apps.Count)} app{(apps.Count == 1 ? "" : "s")}",
+            Ranked = ranked,
+            RankedTitle = $"Apps connecting here ({Format.Count(apps.Count)})",
+            RankedBasis = "Connections per app. Observed (process events)." + (apps.Count > MaxApps ? $" The {MaxApps} busiest are shown." : "")
+                + (openApp is not null ? " Select an app to see its connections." : ""),
+            RankedClicked = openApp is null ? null : item => { if (item.Tag is string app) openApp(app); },
             Sections =
             [
-                new("Programs", Top(programs, k => Format.FileName(k.Item1.Length == 0 ? null : k.Item1) + (k.Item2 ? " [unverified]" : ""), 15), "Observed (process events)."),
                 new("Destinations", Top(destinations, k => k, 15), "Hostnames from DNS answers where known, otherwise the address."),
                 new("Places", Top(places, k => k, 10), basis),
                 new("Networks", Top(networks, k => k, 10), basis),

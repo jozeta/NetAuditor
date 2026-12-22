@@ -214,21 +214,37 @@ public sealed partial class MapPage : Page, IAppPage
         _detailed = ReferenceEquals(map, MapData.Detail);
     }
 
-    /// <summary>Countries with connections are filled with the accent colour, stronger for more connections (log scale).</summary>
+    /// <summary>
+    /// Countries with connections are filled with the accent colour, stronger for more connections (log scale).
+    /// While a country is selected it is drawn at full strength with a thick outline in the text colour, on top of
+    /// its neighbours, and the other countries fade back, so the selection is clear at a glance.
+    /// </summary>
     private void UpdateCountryFill()
     {
         var land = ThemeBrush("ControlFillColorDefaultBrush");
         var used = ThemeBrush("AccentFillColorDefaultBrush");
+        var selectedOutline = ThemeBrush("TextFillColorPrimaryBrush");
+        var border = ThemeBrush("ControlStrongStrokeColorDefaultBrush");
+        bool anySelected = _selectedCountry is not null;
         int max = _byCountry.Count == 0 ? 1 : _byCountry.Values.Max(v => v.Count);
         foreach (var path in _allPaths)
         {
             var country = (MapCountry)path.Tag;
             int count = _byCountry.TryGetValue(country.Code, out var items) ? items.Count : 0;
-            path.Fill = count > 0 ? used : land;
-            path.Opacity = count > 0 ? 0.35 + (0.6 * Math.Log(1 + count) / Math.Log(1 + max)) : 1;
-            if (country.Code == _selectedCountry) path.Opacity = 1;
+            bool selected = country.Code == _selectedCountry;
+            double strength = count > 0 ? 0.35 + (0.6 * Math.Log(1 + count) / Math.Log(1 + max)) : 1;
+            path.Fill = count > 0 || selected ? used : land;
+            path.Opacity = selected ? 1 : anySelected ? strength * 0.3 : strength;
+            path.Stroke = selected ? selectedOutline : border;
             ToolTipService.SetToolTip(path, count > 0 ? $"{country.Name}: {Format.Count(count)} connections" : country.Name);
         }
+        // Draw the selected country last, so its outline is not covered by the borders of its neighbours.
+        if (_selectedCountry is not null && _countryPaths.TryGetValue(_selectedCountry, out var chosen))
+            foreach (var path in chosen)
+            {
+                CountryLayer.Children.Remove(path);
+                CountryLayer.Children.Add(path);
+            }
     }
 
     /// <summary>Markers and lines keep their size on screen: they are redrawn for each zoom level, and nearby places are clustered.</summary>
@@ -239,17 +255,23 @@ public sealed partial class MapPage : Page, IAppPage
         _renderedZoom = zoom;
         LineLayer.Children.Clear();
         MarkerLayer.Children.Clear();
-        foreach (var path in _allPaths) path.StrokeThickness = (((MapCountry)path.Tag).Code == _selectedCountry ? 2 : 0.6) / zoom;
+        foreach (var path in _allPaths) path.StrokeThickness = (((MapCountry)path.Tag).Code == _selectedCountry ? 2.5 : 0.6) / zoom;
 
         var clusters = MapClusterer.Cluster(_points, 40 / zoom).OrderByDescending(c => c.Weight).Take(MaxMarkers).ToList();
         var accent = ThemeBrush("AccentFillColorDefaultBrush");
         var onAccent = ThemeBrush("TextOnAccentFillColorPrimaryBrush");
         var outline = ThemeBrush("ControlStrongStrokeColorDefaultBrush");
+        var selectedOutline = ThemeBrush("TextFillColorPrimaryBrush");
+        // While a country is selected, its markers and lines are emphasised and drawn on top; the rest fade back.
+        var onTop = new List<UIElement>();
         var home = MapData.Home().Country is { } h ? MapProjection.Project(h.Label, CanvasWidth, CanvasHeight) : (ScreenPoint?)null;
 
         foreach (var cluster in clusters)
         {
             var c = cluster.Centre;
+            var items = cluster.Members.SelectMany(m => m.Value).ToList();
+            bool chosen = _selectedCountry is not null && items.Any(i => string.Equals(i.Location?.CountryCode, _selectedCountry, StringComparison.OrdinalIgnoreCase));
+            bool faded = _selectedCountry is not null && !chosen;
             if (home is { } start && Distance(start, c) > 4 / zoom)
             {
                 // A gentle arc from home to the place, so lines to the same direction stay apart.
@@ -262,28 +284,32 @@ public sealed partial class MapPage : Page, IAppPage
                 figure.Segments.Add(new QuadraticBezierSegment { Point1 = control, Point2 = new Windows.Foundation.Point(c.X, c.Y) });
                 var geometry = new PathGeometry();
                 geometry.Figures.Add(figure);
-                LineLayer.Children.Add(new Path { Data = geometry, Stroke = accent, StrokeThickness = 1.2 / zoom, Opacity = 0.5 });
+                LineLayer.Children.Add(new Path { Data = geometry, Stroke = accent, StrokeThickness = (chosen ? 2.4 : 1.2) / zoom, Opacity = chosen ? 1 : faded ? 0.12 : 0.5 });
             }
 
             int connections = cluster.Members.Sum(m => m.Value.Count);
             double radius = (6 + (1.6 * Math.Log2(1 + connections))) / zoom; // 1 → 8 px, 1,000 → 22 px on screen
-            var dot = new Ellipse { Width = radius * 2, Height = radius * 2, Fill = accent, Stroke = outline, StrokeThickness = 1 / zoom };
+            var dot = new Ellipse
+            {
+                Width = radius * 2, Height = radius * 2, Fill = accent, Stroke = chosen ? selectedOutline : outline,
+                StrokeThickness = (chosen ? 3 : 1) / zoom, Opacity = faded ? 0.3 : 1,
+            };
             var label = new TextBlock
             {
                 Text = Format.Count(connections), Foreground = onAccent, FontSize = 10 / zoom, Width = radius * 2,
-                TextAlignment = TextAlignment.Center, IsHitTestVisible = false,
+                TextAlignment = TextAlignment.Center, IsHitTestVisible = false, Opacity = faded ? 0.5 : 1,
             };
             Canvas.SetLeft(dot, c.X - radius);
             Canvas.SetTop(dot, c.Y - radius);
             Canvas.SetLeft(label, c.X - radius);
             Canvas.SetTop(label, c.Y - (7 / zoom));
-            var items = cluster.Members.SelectMany(m => m.Value).ToList();
             string places = string.Join(", ", items.Select(i => i.Location?.City ?? i.Location?.CountryName).Where(n => n is not null).Distinct().Take(4));
             ToolTipService.SetToolTip(dot, $"{places}: {Format.Count(connections)} connections");
-            dot.Tapped += (_, _) => App.Details.Show(Explainer.MapPlace(places.Length > 0 ? places : "Places", items, App.Locations));
-            MarkerLayer.Children.Add(dot);
-            MarkerLayer.Children.Add(label);
+            dot.Tapped += (_, _) => App.Details.Show(Explainer.MapPlace(places.Length > 0 ? places : "Places", items, App.Locations, app => OpenApp(app, null)));
+            if (chosen) { onTop.Add(dot); onTop.Add(label); }
+            else { MarkerLayer.Children.Add(dot); MarkerLayer.Children.Add(label); }
         }
+        foreach (var element in onTop) MarkerLayer.Children.Add(element);
     }
 
     private static double Distance(ScreenPoint a, ScreenPoint b) => Math.Sqrt(((a.X - b.X) * (a.X - b.X)) + ((a.Y - b.Y) * (a.Y - b.Y)));
@@ -348,9 +374,18 @@ public sealed partial class MapPage : Page, IAppPage
         OpenInList.IsEnabled = CountryList.SelectedItem is CountryRow;
         if (_syncing || CountryList.SelectedItem is not CountryRow row) return;
         _selectedCountry = row.Code;
-        App.Details.Show(Explainer.MapPlace(row.Name, _byCountry.GetValueOrDefault(row.Code) ?? [], App.Locations));
+        App.Details.Show(Explainer.MapPlace(row.Name, _byCountry.GetValueOrDefault(row.Code) ?? [], App.Locations, app => OpenApp(app, row.Code)));
         UpdateCountryFill();
         RenderMarkers(force: true);
+    }
+
+    /// <summary>Opens Connections with the map's search, narrowed to one app and, when given, one country.</summary>
+    private void OpenApp(string app, string? country)
+    {
+        string appTerm = app.Contains(' ', StringComparison.Ordinal) ? $"app:\"{app.Replace("\"", "", StringComparison.Ordinal)}\"" : $"app:{app}";
+        string query = string.Join(' ', new[] { QueryBox.Text.Trim(), country is null ? "" : "country:" + country, appTerm }.Where(t => t.Length > 0));
+        App.Connections.Query = query;
+        MainWindow.Instance?.Navigate("connections", query);
     }
 
     private void OnOpenInList(object sender, RoutedEventArgs e)

@@ -106,6 +106,11 @@
                                        AutomationProperties.HeadingLevel="Level2" />
                             <TextBlock x:Name="DetailsSubtitle" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <StackPanel x:Name="ActionsPanel" Orientation="Vertical" Spacing="6" Visibility="Collapsed" />
+                            <StackPanel x:Name="RankedPanel" Visibility="Collapsed" Spacing="8" Margin="0,4,0,0">
+                                <TextBlock x:Name="RankedTitle" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
+                                <controls:RankBars x:Name="RankedList" />
+                                <TextBlock x:Name="RankedBasis" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
                             <StackPanel x:Name="TimelinePanel" Visibility="Collapsed" Spacing="4">
                                 <TextBlock x:Name="TimelineLabel" Style="{StaticResource CaptionTextBlockStyle}" />
                                 <controls:BarChart x:Name="Timeline" Height="70" />
