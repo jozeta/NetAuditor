@@ -116,6 +116,38 @@ public sealed class UsageStoreTests : IDisposable
     }
 
     [Fact]
+    public void Connections_page_with_offset_and_carry_evaluation_and_new_since_finds_first_appearances()
+    {
+        var old = new ProcessKey(10, T0.AddDays(-2));
+        var fresh = new ProcessKey(11, T0.AddHours(-1));
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            long oldId = store.UpsertProcess(new ProcessRecord { Key = old, ImagePath = @"C:\old\a.exe" }, "", T0.AddDays(-2));
+            long newId = store.UpsertProcess(new ProcessRecord { Key = fresh, ImagePath = @"C:\new\b.exe" }, "", T0);
+            FlowRow Row(long id, ProcessKey p, long rowId, string path, string remote, DateTime at) =>
+                new(new FlowSnapshot(id, p, new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.10"), 50000 + (int)id, IPAddress.Parse(remote), 443),
+                    FlowDirection.Outbound, DirectionBasis.ObservedHandshake, at, at, 1, 2, false, false), rowId, path, "", null, NetAuditor.Core.Dns.HostnameSource.Unknown)
+                { Evaluation = new FlowEvaluation(FirewallProfiles.Private, new FlowMatch(MatchOutcome.AllowedByRule, [new RuleCreditEntry("{web}", RuleCredit.Shared)], "x", null)) };
+            store.WriteBatch([
+                Row(1, old, oldId, @"C:\old\a.exe", "198.51.100.1", T0.AddDays(-2)),
+                Row(2, old, oldId, @"C:\old\a.exe", "198.51.100.1", T0.AddMinutes(-5)),
+                Row(3, fresh, newId, @"C:\new\b.exe", "203.0.113.50", T0.AddMinutes(-1)),
+            ], [], []);
+        }
+        var q = new HistoryQueries(Db);
+        var first = q.Connections(T0.AddDays(-3), 2, null);
+        var second = q.Connections(T0.AddDays(-3), 2, null, offset: 2);
+        Assert.Equal([3L, 2L, 1L], [.. first.Concat(second).Select(r => r.FlowId)]);
+        var c = first[0];
+        Assert.Equal(("Private", "AllowedByRule"), (c.Profile, c.RuleOutcome));
+        Assert.Equal("{web}\u001fShared", Assert.Single(c.Rules!));
+
+        var news = q.NewSince(T0.AddDays(-1), 10);
+        Assert.Equal(@"C:\new\b.exe", Assert.Single(news.Applications).Name);
+        Assert.Equal("203.0.113.50", Assert.Single(news.Destinations).Name);
+    }
+
+    [Fact]
     public void A_version_1_database_is_upgraded_in_place()
     {
         using (var store = HistoryStore.Open(Db, secureDirectory: false)) { }

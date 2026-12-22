@@ -19,9 +19,13 @@ public static class PipeVerbs
     public const string RuleTraffic = "rule-traffic";
     public const string Blocked = "blocked";
     public const string Exposure = "exposure";
+    public const string Assessment = "assessment";
+    public const string Rules = "rules";
+    public const string NewSince = "new-since";
+    public const string Traffic = "traffic";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
-        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, Blocked, Exposure };
+        { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, Blocked, Exposure, Assessment, Rules, NewSince, Traffic };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);
@@ -59,7 +63,16 @@ public sealed record ConnectionRow(
     long BytesReceived,
     bool Closed,
     // True: the program path came only from an ETW event and is not verified (see ProcessRow).
-    bool PathUnverified = false);
+    bool PathUnverified = false,
+    // Network profile the flow was evaluated under (null = not known) and the outcome of that evaluation.
+    string? Profile = null,
+    string? RuleOutcome = null,
+    // Display names of the rules credited for the flow, with the credit kind, e.g. "Chrome (Sole)".
+    IReadOnlyList<string>? Rules = null,
+    // Signature of the program file at its path (see ProcessRow for what that does and does not prove).
+    string? SignatureStatus = null,
+    string? Publisher = null,
+    string? UserSid = null);
 
 public sealed record TopRow(string Key, long Flows, long BytesSent, long BytesReceived);
 
@@ -194,3 +207,68 @@ public sealed record ExposureItem(
     IReadOnlyList<string> Reasons);
 
 public sealed record ExposureInfo(DateTime? RulesReadUtc, DateTime? ListenersReadUtc, string ActiveProfiles, IReadOnlyList<ExposureItem> Rows);
+
+/// <summary>A finding as the Assessment page shows it.</summary>
+public sealed record FindingRow(
+    string CheckId,
+    string Title,
+    string Severity,
+    IReadOnlyList<string> Groups,
+    string Confidence,
+    IReadOnlyList<string> Evidence,
+    string Impact,
+    string RootCause,
+    string Remediation,
+    IReadOnlyList<string> RuleIds,
+    IReadOnlyList<string> Frameworks);
+
+public sealed record ProfileStateRow(string Profile, string Enabled, string DefaultInbound, string DefaultOutbound, bool Active);
+
+/// <summary>The assessment the collector computed from its own (elevated) firewall read.</summary>
+public sealed record AssessmentInfo(
+    DateTime GeneratedUtc,
+    DateTime RulesReadUtc,
+    int Score,
+    IReadOnlyList<string> ScoreCalculation,
+    string Management,
+    IReadOnlyList<string> ManagementEvidence,
+    IReadOnlyList<ProfileStateRow> Profiles,
+    IReadOnlyList<FindingRow> Findings,
+    IReadOnlyList<string> CheckErrors,
+    IReadOnlyList<string> SourceProblems,
+    bool Incomplete);
+
+/// <summary>One effective rule for the Firewall rules page: what it allows, how narrowly, and how it was used.</summary>
+public sealed record RuleRow(
+    string Id,
+    string DisplayName,
+    string? Group,
+    string Direction,
+    string Action,
+    bool Enabled,
+    string Origin,
+    string Profiles,
+    string? Program,
+    string? Service,
+    string? Package,
+    string Protocol,
+    string LocalPorts,
+    string RemotePorts,
+    string RemoteAddresses,
+    string Binding,
+    string BindingSummary,
+    IReadOnlyList<string> BindingReasons,
+    string UsageClass,
+    DateTime? LastUseUtc,
+    long Flows,
+    IReadOnlyList<string> Applications,
+    IReadOnlyList<string> Tags,
+    IReadOnlyList<string> FindingIds);
+
+public sealed record NewItem(string Name, DateTime FirstSeenUtc, long Flows);
+
+/// <summary>Applications and destinations first seen after a time (Overview: "new since your last visit").</summary>
+public sealed record NewSinceInfo(DateTime SinceUtc, IReadOnlyList<NewItem> Applications, IReadOnlyList<NewItem> Destinations);
+
+/// <summary>Traffic per hour, from the hourly summary (bytes are attributed to the hour they were counted in).</summary>
+public sealed record TrafficPoint(DateTime HourUtc, long Flows, long BytesSent, long BytesReceived);

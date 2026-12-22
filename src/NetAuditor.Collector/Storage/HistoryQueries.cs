@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using NetAuditor.Core.Dns;
 using NetAuditor.Core.Model;
+using NetAuditor.Core.Firewall;
 using NetAuditor.Core.Pipe;
 
 namespace NetAuditor.Collector.Storage;
@@ -32,19 +33,24 @@ public sealed partial class HistoryQueries(string databasePath)
     }
 
     /// <param name="filter">Case-insensitive substring matched against path, service, hostname and remote address.</param>
-    public List<ConnectionRow> Connections(DateTime sinceUtc, int limit, string? filter)
+    public List<ConnectionRow> Connections(DateTime sinceUtc, int limit, string? filter, int offset = 0)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT f.id, f.first_seen_ms, f.last_seen_ms, p.pid, p.start_ms, p.path, f.service, f.protocol, f.direction,
                    f.direction_basis, f.local_addr, f.local_port, f.remote_addr, f.remote_port, f.hostname, f.hostname_source,
-                   f.bytes_sent, f.bytes_recv, f.closed, p.path_unverified
+                   f.bytes_sent, f.bytes_recv, f.closed, p.path_unverified,
+                   f.profile, f.rule_outcome,
+                   (SELECT group_concat(fr.rule_id || char(31) || fr.credit, char(30)) FROM flow_rule fr WHERE fr.flow_id = f.id),
+                   fi.sig_status, fi.publisher, p.user_sid
             FROM flow f JOIN process p ON p.id = f.process_id
+            LEFT JOIN file_identity fi ON fi.path = p.path AND fi.sha256 = p.sha256
             WHERE f.last_seen_ms >= $since
               AND ($filter IS NULL OR instr(lower(COALESCE(p.path,'') || ' ' || f.service || ' ' || COALESCE(f.hostname,'') || ' ' || f.remote_addr), lower($filter)) > 0)
-            ORDER BY f.last_seen_ms DESC LIMIT $limit;
+            ORDER BY f.last_seen_ms DESC, f.id DESC LIMIT $limit OFFSET $offset;
             """;
+        cmd.Parameters.AddWithValue("$offset", offset);
         cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
         cmd.Parameters.AddWithValue("$filter", (object?)filter ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$limit", limit);
@@ -58,7 +64,12 @@ public sealed partial class HistoryQueries(string databasePath)
                 r.GetString(6), ((TransportProtocol)r.GetInt32(7)).ToString(), ((FlowDirection)r.GetInt32(8)).ToString(),
                 ((DirectionBasis)r.GetInt32(9)).ToString(), Endpoint(r.GetString(10), r.GetInt32(11)), Endpoint(r.GetString(12), r.GetInt32(13)),
                 r.IsDBNull(14) ? null : r.GetString(14), ((HostnameSource)r.GetInt32(15)).ToString(),
-                r.GetInt64(16), r.GetInt64(17), r.GetInt64(18) != 0, r.GetInt64(19) == 1));
+                r.GetInt64(16), r.GetInt64(17), r.GetInt64(18) != 0, r.GetInt64(19) == 1,
+                r.IsDBNull(20) ? null : ((FirewallProfiles)r.GetInt32(20)).ToString(), r.IsDBNull(21) ? null : r.GetString(21),
+                r.IsDBNull(22) ? [] : CreditedRules(r.GetString(22)),
+                // A signature of an unverified (event-only) path is not this process's identity: not passed on.
+                r.IsDBNull(23) || r.GetInt64(19) == 1 ? null : r.GetString(23), r.IsDBNull(24) || r.GetInt64(19) == 1 ? null : r.GetString(24),
+                r.IsDBNull(25) ? null : r.GetString(25)));
         }
         return rows;
     }
@@ -137,6 +148,11 @@ public sealed partial class HistoryQueries(string databasePath)
     }
 
     private static string? Str(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
+
+    /// <summary>Rule IDs with their credit, "id (Sole)". The pipe server replaces IDs with display names.</summary>
+    private static List<string> CreditedRules(string packed) =>
+        [.. packed.Split('\u001e').Select(x => x.Split('\u001f')).Where(p => p.Length == 2)
+            .Select(p => $"{p[0]}\u001f{(int.TryParse(p[1], System.Globalization.CultureInfo.InvariantCulture, out int c) ? ((NetAuditor.Core.Usage.RuleCredit)c).ToString() : "?")}")];
 
     private static string Endpoint(string address, int port) => address.Contains(':', StringComparison.Ordinal) ? $"[{address}]:{port}" : $"{address}:{port}";
 }

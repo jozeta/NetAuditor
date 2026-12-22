@@ -22,27 +22,27 @@ public class KnowledgeTests
     public void Program_entries_match_on_file_and_where_given_publisher_and_service()
     {
         var kb = KnowledgeBase.Load(Json);
-        var chrome = kb.ExplainProgram(@"C:\Program Files\Google\Chrome\Application\chrome.exe", publisher: "Google LLC", signatureStatus: "Valid", service: null);
+        var chrome = kb.ExplainProgram(@"C:\Program Files\Google\Chrome\Application\chrome.exe", publisher: "Google LLC", signatureStatus: "Valid", service: null, pathVerified: true);
         Assert.Equal("Google Chrome web browser.", chrome.What);
         Assert.Contains("knowledge file", chrome.Basis, StringComparison.Ordinal);
         Assert.Contains("publisher", chrome.Basis, StringComparison.Ordinal);
 
         // Same file name, other publisher: not this program.
-        var fake = kb.ExplainProgram(@"C:\Users\a\Downloads\chrome.exe", publisher: "Someone Else", signatureStatus: "Valid", service: null);
+        var fake = kb.ExplainProgram(@"C:\Users\a\Downloads\chrome.exe", publisher: "Someone Else", signatureStatus: "Valid", service: null, pathVerified: true);
         Assert.Equal(KnowledgeBase.NotKnown, fake.What);
 
-        Assert.Equal("Windows Update service.", kb.ExplainProgram(@"C:\Windows\System32\svchost.exe", "Microsoft Windows", "Valid", "wuauserv").What);
-        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\Windows\System32\svchost.exe", "Microsoft Windows", "Valid", "Dnscache").What);
+        Assert.Equal("Windows Update service.", kb.ExplainProgram(@"C:\Windows\System32\svchost.exe", "Microsoft Windows", "Valid", "wuauserv", pathVerified: true).What);
+        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\Windows\System32\svchost.exe", "Microsoft Windows", "Valid", "Dnscache", pathVerified: true).What);
     }
 
     [Fact]
     public void Publisher_counts_only_with_a_valid_signature_on_a_verified_path()
     {
         var kb = KnowledgeBase.Load(Json);
-        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", publisher: null, signatureStatus: "NotSigned", service: null).What);
+        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", publisher: null, signatureStatus: "NotSigned", service: null, pathVerified: true).What);
         // A forged or broken signature can carry any publisher name.
-        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", "Google LLC", "HashMismatch", null).What);
-        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", "Google LLC", null, null).What);
+        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", "Google LLC", "HashMismatch", null, pathVerified: true).What);
+        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", "Google LLC", null, null, pathVerified: true).What);
         Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\x\chrome.exe", "Google LLC", "Valid", null, pathVerified: false).What);
     }
 
@@ -50,8 +50,10 @@ public class KnowledgeTests
     public void Pseudo_process_entries_never_match_a_file_with_that_name()
     {
         var kb = KnowledgeBase.Load("""{ "version": 1, "programs": [ { "file": "System", "exactPath": true, "what": "Kernel." } ] }""");
-        Assert.Equal("Kernel.", kb.ExplainProgram("System", null, null, null).What);
-        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\Users\a\Downloads\System", null, null, null).What);
+        Assert.Equal("Kernel.", kb.ExplainProgram("System", null, null, null, pathVerified: true).What);
+        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram(@"C:\Users\a\Downloads\System", null, null, null, pathVerified: true).What);
+        // An unverified (event-only) path proves nothing, not even "System".
+        Assert.Equal(KnowledgeBase.NotKnown, kb.ExplainProgram("System", null, null, null, pathVerified: false).What);
     }
 
     [Fact]

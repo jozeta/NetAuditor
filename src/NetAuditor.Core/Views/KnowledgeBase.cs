@@ -45,13 +45,17 @@ public sealed class KnowledgeBase
     /// <param name="path">Full image path, or a pseudo-name such as "System" for the kernel.</param>
     /// <param name="publisher">Authenticode signer; used only when <paramref name="signatureStatus"/> is "Valid".</param>
     /// <param name="signatureStatus">As the collector recorded it; anything but "Valid" means the publisher is not trusted.</param>
-    /// <param name="pathVerified">False when the path came only from an event and was not checked on disk.</param>
-    public Explanation ExplainProgram(string? path, string? publisher, string? signatureStatus, string? service, bool pathVerified = true)
+    /// <param name="pathVerified">
+    /// False when the path came only from an event (any running program can write those) and was not
+    /// read from the live process. Such a path is not explained at all: its name proves nothing.
+    /// </param>
+    public Explanation ExplainProgram(string? path, string? publisher, string? signatureStatus, string? service, bool pathVerified)
     {
         string file = Path.GetFileName(path ?? "");
         if (file.Length == 0) return new(NotKnown, null, "No program path is known.");
+        if (!pathVerified) return new(NotKnown, null, "The program path is not verified, so it is not matched against the knowledge file.");
         // A publisher name read from an invalid or unchecked signature proves nothing.
-        if (signatureStatus != "Valid" || !pathVerified) publisher = null;
+        if (signatureStatus != "Valid") publisher = null;
         // Most specific first: entries that also check publisher and service win.
         foreach (var e in _programs.OrderByDescending(e => (e.Publisher is null ? 0 : 1) + (e.Service is null ? 0 : 1)))
         {

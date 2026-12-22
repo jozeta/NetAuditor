@@ -144,7 +144,7 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
             object data = request.Verb switch
             {
                 PipeVerbs.Status => Status(),
-                PipeVerbs.Connections => _queries.Connections(Since(args, TimeSpan.FromHours(1)), Limit(args, 100), Filter(args)),
+                PipeVerbs.Connections => Connections(args),
                 PipeVerbs.Top => _queries.Top(Since(args, TimeSpan.FromHours(24)), args.GetValueOrDefault("by", "app"), Limit(args, 20)),
                 PipeVerbs.Processes => _queries.Processes(Limit(args, 100)),
                 PipeVerbs.Coverage => Coverage(),
@@ -153,6 +153,10 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.RuleTraffic => _queries.RuleTraffic(RuleId(args), Since(args, TimeSpan.FromDays(30)), Limit(args, 200)),
                 PipeVerbs.Blocked => _queries.Blocked(Since(args, TimeSpan.FromHours(24)), Limit(args, 200), Filter(args)),
                 PipeVerbs.Exposure => Exposure(),
+                PipeVerbs.Assessment => Assessment(),
+                PipeVerbs.Rules => Rules(),
+                PipeVerbs.NewSince => NewSince(args),
+                PipeVerbs.Traffic => _queries.Traffic(Since(args, TimeSpan.FromHours(24))),
                 _ => throw new InvalidOperationException("unreachable"),
             };
             return new PipeResponse(ProductInfo.PipeProtocolVersion, true, null, JsonSerializer.SerializeToElement(data, PipeJson.Options));
@@ -249,7 +253,7 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
     }
 
     private static int Limit(Dictionary<string, string> args, int fallback) =>
-        args.TryGetValue("limit", out var t) && int.TryParse(t, System.Globalization.CultureInfo.InvariantCulture, out int n) ? Math.Clamp(n, 1, 5000) : fallback;
+        args.TryGetValue("limit", out var t) && int.TryParse(t, System.Globalization.CultureInfo.InvariantCulture, out int n) ? Math.Clamp(n, 1, 5000) : fallback; // a page: callers page with "offset"
 
     private static string? Filter(Dictionary<string, string> args) =>
         args.TryGetValue("filter", out var f) && !string.IsNullOrWhiteSpace(f) ? (f.Length <= 200 ? f : throw new ArgumentException("filter is limited to 200 characters.")) : null;
