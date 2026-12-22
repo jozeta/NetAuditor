@@ -3,6 +3,7 @@ using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Session;
 using NetAuditor.Core;
 using NetAuditor.Core.Dns;
+using NetAuditor.Core.Processes;
 using NetAuditor.Core.Model;
 using NetAuditor.Core.Network;
 using NetAuditor.Platform.Processes;
@@ -26,10 +27,13 @@ public sealed class EtwHealth
     public string State { get; internal set; } = "NotStarted";
     public string? Detail { get; internal set; }
 
+    /// <summary>Shape of the first process-start event that had no image name, for diagnosis.</summary>
+    public string? ProcessDetail { get; internal set; }
+
     internal void Network() => Interlocked.Increment(ref _network);
     internal void Dns() => Interlocked.Increment(ref _dns);
     internal void Process() => Interlocked.Increment(ref _process);
-    internal void MissingImageName() => Interlocked.Increment(ref _missingImage);
+    internal long MissingImageName() => Interlocked.Increment(ref _missingImage);
 
     /// <summary>Process-start events that carried no image name (the path then comes from the live process, if it still runs).</summary>
     public long ProcessStartsWithoutImage => Interlocked.Read(ref _missingImage);
@@ -190,10 +194,20 @@ public sealed class NetworkEtwSource : IDisposable
         if ((int)e.ID == 1)
         {
             // Read type-agnostically: an empty or missing name is counted, never guessed.
+            int startPid = I32(e.PayloadByName("ProcessID"));
             string? image = e.PayloadByName("ImageName")?.ToString();
-            if (string.IsNullOrWhiteSpace(image)) { image = null; Health.MissingImageName(); }
+            // TraceEvent stops decoding version 4 at the MandatoryLabel SID: read the name from the raw payload.
+            if (string.IsNullOrWhiteSpace(image)) image = KernelProcessLayout.TryReadStartImageName(e.EventData(), e.Version, startPid);
+            if (string.IsNullOrWhiteSpace(image))
+            {
+                image = null;
+                // Record the event's shape once, so the decoding can be fixed from evidence.
+                if (Health.MissingImageName() == 1)
+                    Health.ProcessDetail = $"Process start without image name: v{e.Version}, fields " +
+                        string.Join(", ", e.PayloadNames.Select((n, i) => $"{n}:{e.PayloadValue(i)?.GetType().Name ?? "null"}"));
+            }
             ProcessStarted?.Invoke(new ProcessStartEvent(e.TimeStamp.ToUniversalTime(),
-                I32(e.PayloadByName("ProcessID")),
+                startPid,
                 ToUtc(e.PayloadByName("CreateTime")),
                 I32(e.PayloadByName("ParentProcessID")),
                 image is null ? null : _paths.Convert(image)));

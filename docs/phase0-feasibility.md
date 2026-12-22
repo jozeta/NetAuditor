@@ -46,6 +46,7 @@ Facts the implementation must respect:
 - IPv4 addresses arrive as `uint32` in little-endian byte order. Decode with `new IPAddress(BitConverter.GetBytes(value))`.
 - Volume: about 21,000 events in 45 s during one 10 MB download. Events are per segment batch, not per connection. The collector must aggregate in memory by (PID + start time, 5-tuple) and write to SQLite in batches. CPU and memory will be measured in Phase 1.
 - Kernel-Process start events carry `ProcessID`, `CreateTime`, `ParentProcessID` and `ImageName`, which is enough for the (PID, start time) identity key and the parent chain.
+  - **Correction (Phase 1):** the name the probe captured came from the *stop* event, which has only the file name (`cmd.exe`). TraceEvent 4.0.2 stops decoding the version 4 *start* event at the variable-length `MandatoryLabel` SID, so `ImageName` is missing there. `KernelProcessLayout` now reads it from the raw payload; see `docs/phase1-report.md`.
 
 DNS: DNS-Client events 3006 (query start), 3008 (query complete, `QueryResults`), 3018/3020 (cache or network result with `ClientPID`). `QueryResults` is a `;`-separated list and can contain IPv4-mapped IPv6 (`::ffff:104.20.23.154`), which must be normalised. Event IDs are not documented by Microsoft; their shapes were read from the local manifest (`wevtutil gp Microsoft-Windows-DNS-Client`).
 

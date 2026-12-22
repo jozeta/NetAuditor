@@ -360,7 +360,7 @@ public sealed class CollectorWorker(
             new("ETW Kernel-Network", h.State, h.LastEventUtc, h.NetworkEvents, h.EventsLost, h.DecodeErrors, h.Detail),
             new("ETW DNS-Client", h.State, h.LastEventUtc, h.DnsEvents, 0, 0, "Hostnames from the Windows resolver only. Apps with their own DNS-over-HTTPS are not seen."),
             new("ETW Kernel-Process", h.State, h.LastEventUtc, h.ProcessEvents, 0, h.ProcessStartsWithoutImage,
-                "Errors = process starts that carried no image name."),
+                h.ProcessDetail ?? "Errors = process starts that carried no image name."),
             new("Event queue", Interlocked.Read(ref _queueDrops) == 0 ? "OK" : "Dropping", null, 0, Interlocked.Read(ref _queueDrops), 0,
                 $"Capacity {_o.EventQueueCapacity}; dropped events are counted as lost."),
             new("Socket tables", _socketErrors == 0 ? "OK" : "Degraded", _lastSocketReadUtc, _socketReads, 0, _socketErrors, _lastSocketError),
