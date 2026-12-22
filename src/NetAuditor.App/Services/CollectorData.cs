@@ -15,6 +15,9 @@ public sealed class CollectorData(string pipeName) : IAuditorData
 {
     private const int PageSize = 2000;
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
+    /// <summary>After a connect timeout, further requests fail at once for this long instead of each waiting 3 s.</summary>
+    private static readonly TimeSpan UnreachableMemory = TimeSpan.FromSeconds(5);
+    private long _unreachableUntilTicks;
 
     public string SourceName => "collector";
 
@@ -67,6 +70,9 @@ public sealed class CollectorData(string pipeName) : IAuditorData
 
     public Task<CoverageInfo> CoverageAsync(CancellationToken ct) => Query<CoverageInfo>(PipeVerbs.Coverage, [], ct);
 
+    private DataUnavailableException Unreachable(Exception? inner) =>
+        new($"The {ProductInfo.Name} collector is not running or not reachable (pipe {pipeName}).", inner);
+
     /// <summary>"90m", "24h", "30d": the form the server accepts.</summary>
     private static string Since(TimeSpan span) =>
         span.TotalDays >= 1 && span.TotalDays == Math.Floor(span.TotalDays) ? $"{(int)span.TotalDays}d"
@@ -75,6 +81,7 @@ public sealed class CollectorData(string pipeName) : IAuditorData
 
     private async Task<T> Query<T>(string verb, Dictionary<string, string> args, CancellationToken ct)
     {
+        if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _unreachableUntilTicks)) throw Unreachable(null);
         try
         {
             return await Task.Run(async () =>
@@ -86,7 +93,8 @@ public sealed class CollectorData(string pipeName) : IAuditorData
         }
         catch (TimeoutException ex)
         {
-            throw new DataUnavailableException($"The {ProductInfo.Name} collector is not running or not reachable (pipe {pipeName}).", ex);
+            Interlocked.Exchange(ref _unreachableUntilTicks, (DateTime.UtcNow + UnreachableMemory).Ticks);
+            throw Unreachable(ex);
         }
         catch (IOException ex)
         {

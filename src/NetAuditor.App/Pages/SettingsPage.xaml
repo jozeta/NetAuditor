@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="NetAuditor.App.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel Spacing="16" MaxWidth="760" HorizontalAlignment="Left" Padding="0,0,0,24">
+            <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+
+            <TextBlock Text="Appearance" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <RadioButtons x:Name="ThemeButtons" Header="Theme" SelectionChanged="OnThemeChanged">
+                <x:String>System</x:String>
+                <x:String>Light</x:String>
+                <x:String>Dark</x:String>
+            </RadioButtons>
+            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Text="High-contrast themes are taken from Windows (Settings › Accessibility › Contrast themes)." />
+
+            <TextBlock Text="Behaviour" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <ToggleSwitch x:Name="TrayToggle" Header="Keep running in the notification area when the window is closed" Toggled="OnTrayToggled" />
+            <NumberBox x:Name="MaxConnectionsBox" Header="Most connections to load in the Connections list" Minimum="1000" Maximum="200000" SmallChange="1000"
+                       LargeChange="10000" SpinButtonPlacementMode="Inline" ValueChanged="OnMaxChanged" HorizontalAlignment="Left" Width="280" />
+
+            <TextBlock Text="Knowledge file" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <TextBlock TextWrapping="Wrap" Text="The details panel explains programs and destinations from a small file you can edit. Entries match on the file name and, where given, the signature's publisher and the service." />
+            <TextBlock x:Name="KnowledgeText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Edit knowledge file" Click="OnEditKnowledge" />
+                <Button Content="Reload" Click="OnReloadKnowledge" />
+            </StackPanel>
+
+            <TextBlock Text="Privacy" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <TextBlock TextWrapping="Wrap" IsTextSelectionEnabled="True" x:Name="PrivacyText" />
+
+            <TextBlock Text="About" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <TextBlock x:Name="AboutText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <TextBlock x:Name="SaveProblem" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.LiveSetting="Assertive" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

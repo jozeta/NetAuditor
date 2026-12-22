@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/NetAuditor.App/NetAuditor.App.csproj">
+      <Platform Solution="*|Any CPU" Project="x64" />
+    </Project>
     <Project Path="src/NetAuditor.Cli/NetAuditor.Cli.csproj" />
     <Project Path="src/NetAuditor.Collector/NetAuditor.Collector.csproj" />
     <Project Path="src/NetAuditor.Core/NetAuditor.Core.csproj" />

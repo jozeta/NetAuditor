@@ -1,0 +1,187 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Globalization;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+using NetAuditor.App.Services;
+using NetAuditor.App.ViewModels;
+using NetAuditor.Core.Views;
+
+namespace NetAuditor.App.Pages;
+
+/// <summary>
+/// The connection history: search language, grouping, sorting and a traffic chart. Filtering runs off
+/// the UI thread on precomputed facts, so the list stays responsive at 50,000 rows.
+/// </summary>
+public sealed partial class ConnectionsPage : Page, IAppPage
+{
+    private readonly DispatcherQueueTimer _debounce;
+    private List<ConnectionItem> _all = [];
+    private Dictionary<string, List<ConnectionItem>> _byProgram = new(StringComparer.OrdinalIgnoreCase);
+    private ImmutableHashSet<string> _newAddresses = [];
+    private bool _loaded;
+    private int _filterVersion;
+
+    public ConnectionsPage()
+    {
+        InitializeComponent();
+        _debounce = DispatcherQueue.CreateTimer();
+        _debounce.Interval = TimeSpan.FromMilliseconds(250);
+        _debounce.IsRepeating = false;
+        _debounce.Tick += (_, _) => _ = App.Guard(ApplyFilterAsync);
+        Loaded += async (_, _) => { if (!_loaded) { _loaded = true; await App.Guard(RefreshAsync); } };
+    }
+
+    /// <summary>Last filter timing, for validation: "filtered N of M in X ms".</summary>
+    public string LastTiming { get; private set; } = "";
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e.Parameter is string query) SetQuery(query);
+    }
+
+    public void SetQuery(string query)
+    {
+        QueryBox.Text = query;
+        _ = App.Guard(ApplyFilterAsync);
+    }
+
+    public void FocusSearch() => QueryBox.Focus(FocusState.Keyboard);
+
+    private TimeSpan Range => TimeSpan.FromHours(int.Parse((string)((ComboBoxItem)RangeBox.SelectedItem).Tag, CultureInfo.InvariantCulture));
+
+    public async Task RefreshAsync()
+    {
+        Busy.IsActive = true;
+        ErrorBar.IsOpen = false;
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            var progress = new Progress<int>(n => CountText.Text = $"Loading… {Format.Count(n)} connections");
+            var rows = await App.Data.ConnectionsAsync(Range, App.Settings.MaxConnections, progress, CancellationToken.None);
+            var traffic = await App.Data.TrafficAsync(Range, CancellationToken.None);
+            var news = await App.Data.NewSinceAsync(App.PreviousVisitUtc, CancellationToken.None);
+            (_all, _byProgram) = await Task.Run(() =>
+            {
+                var items = rows.Select(r => new ConnectionItem(r)).ToList();
+                var byProgram = items.GroupBy(i => i.Row.ProcessPath ?? "").ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+                return (items, byProgram);
+            });
+            _newAddresses = Explainer.AddressSet(news);
+            Chart.SetData([.. traffic.Select(t => (t.HourUtc.ToLocalTime(), (double)(t.BytesSent + t.BytesReceived)))], "Traffic per hour",
+                v => Format.Bytes((long)v), d => d.ToString("g", CultureInfo.CurrentCulture));
+            ChartLabel.Text = "Traffic per hour (bytes counted in the hour they were seen)";
+            MainWindow.Instance?.SetStatus($"Loaded {Format.Count(_all.Count)} connections from the {App.Data.SourceName} in {watch.ElapsedMilliseconds} ms" +
+                (rows.Count >= App.Settings.MaxConnections ? $" (limit {Format.Count(App.Settings.MaxConnections)}; change it in Settings)" : "") + ".");
+            await ApplyFilterAsync();
+        }
+        catch (DataUnavailableException ex)
+        {
+            ErrorBar.Message = ex.Message;
+            ErrorBar.IsOpen = true;
+            CountText.Text = "";
+        }
+        finally { Busy.IsActive = false; }
+    }
+
+    private async Task ApplyFilterAsync()
+    {
+        // A newer search supersedes this one: its result is dropped (see the version check).
+        int version = ++_filterVersion;
+        var query = ConnectionQuery.Parse(QueryBox.Text);
+        QueryErrors.Text = string.Join("  ", query.Errors);
+        QueryErrors.Visibility = query.Errors.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        string sort = (string)((ComboBoxItem)SortBox.SelectedItem).Tag;
+        string group = (string)((ComboBoxItem)GroupBox.SelectedItem).Tag;
+        var all = _all;
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            var (shown, groups) = await Task.Run(() =>
+            {
+                var filtered = query.IsEmpty ? [.. all] : all.Where(i => query.Matches(i.Facts)).ToList();
+                if (version != _filterVersion) return (filtered, null);
+                Comparison<ConnectionItem> order = sort switch
+                {
+                    "bytes" => (a, b) => b.TotalBytes.CompareTo(a.TotalBytes),
+                    "app" => (a, b) => string.Compare(a.App, b.App, StringComparison.OrdinalIgnoreCase),
+                    "host" => (a, b) => string.Compare(a.Host.Length > 0 ? a.Host : a.Remote, b.Host.Length > 0 ? b.Host : b.Remote, StringComparison.OrdinalIgnoreCase),
+                    _ => (a, b) => b.Row.LastSeenUtc.CompareTo(a.Row.LastSeenUtc),
+                };
+                filtered.Sort(order);
+                return (filtered, group == "none" ? null : Group(filtered, group));
+            });
+            if (version != _filterVersion) return;
+            long filterMs = watch.ElapsedMilliseconds;
+            if (groups is null)
+            {
+                List.ItemsSource = shown;
+                Groups.Visibility = Visibility.Collapsed;
+                ListArea.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                Groups.ItemsSource = groups;
+                Groups.Visibility = Visibility.Visible;
+                ListArea.Visibility = Visibility.Collapsed;
+            }
+            LastTiming = $"filtered {shown.Count} of {all.Count} in {filterMs} ms";
+            CountText.Text = $"Showing {Format.Count(shown.Count)} of {Format.Count(all.Count)} connections" +
+                (groups is null ? "" : $" in {Format.Count(groups.Count)} groups") + $" · {LastTiming}";
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer search replaced this one.
+        }
+    }
+
+    private static List<ConnectionGroup> Group(List<ConnectionItem> items, string by)
+    {
+        static string Quote(string v) => v.Contains(' ', StringComparison.Ordinal) ? $"\"{v}\"" : v;
+        return [.. items.GroupBy(i => by switch
+            {
+                "app" => i.Row.ProcessPath ?? "",
+                "service" => i.Facts.Service ?? "",
+                "host" => i.Row.Hostname ?? "",
+                "country" => i.Facts.Country ?? "",
+                "org" => i.Facts.Organisation ?? "",
+                _ => "",
+            }, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                string key = g.Key.Length == 0 ? "Not known" : g.Key;
+                string term = g.Key.Length == 0 ? $"{by}:unknown" : by == "app" ? $"app:{Quote(Path.GetFileName(g.Key))}" : $"{by}:{Quote(g.Key)}";
+                return new ConnectionGroup(key, term, g.Count(), g.Sum(i => i.TotalBytes), g.Select(i => i.Row.ProcessPath).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            })
+            .OrderByDescending(g => g.Bytes)];
+    }
+
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (List.SelectedItem is not ConnectionItem item) return;
+        var same = _byProgram.GetValueOrDefault(item.Row.ProcessPath ?? "") ?? [item];
+        App.Details.Show(Explainer.Connection(item, App.Knowledge.Knowledge, same, _newAddresses));
+    }
+
+    private void OnGroupClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not ConnectionGroup g) return;
+        GroupBox.SelectedIndex = 0;
+        QueryBox.Text = (QueryBox.Text.Trim() + " " + g.FilterTerm).Trim();
+        _ = App.Guard(ApplyFilterAsync);
+    }
+
+    private void OnQueryChanged(object sender, TextChangedEventArgs e)
+    {
+        _debounce.Stop();
+        _debounce.Start();
+    }
+
+    private void OnSortChanged(object sender, SelectionChangedEventArgs e) { if (_loaded) _ = App.Guard(ApplyFilterAsync); }
+    private void OnGroupChanged(object sender, SelectionChangedEventArgs e) { if (_loaded) _ = App.Guard(ApplyFilterAsync); }
+    private async void OnRangeChanged(object sender, SelectionChangedEventArgs e) { if (_loaded) await App.Guard(RefreshAsync); }
+    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await App.Guard(RefreshAsync);
+}

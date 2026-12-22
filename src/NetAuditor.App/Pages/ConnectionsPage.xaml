@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="NetAuditor.App.Pages.ConnectionsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:NetAuditor.App.ViewModels"
+    xmlns:controls="using:NetAuditor.App.Controls"
+    NavigationCacheMode="Required">
+    <Grid RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="Connections" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+
+        <!-- Search and options -->
+        <Grid Grid.Row="1" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="QueryBox" PlaceholderText="Search, e.g. app:chrome port:443 -dir:in   (Ctrl+F)" TextChanged="OnQueryChanged"
+                     AutomationProperties.Name="Search connections" AutomationProperties.HelpText="Keys: app, service, host, ip, port, lport, rport, proto, dir, country, org, asn, profile, state, signed, user, rule. A minus excludes." />
+            <ComboBox x:Name="RangeBox" Grid.Column="1" SelectedIndex="1" SelectionChanged="OnRangeChanged" AutomationProperties.Name="Time range" MinWidth="130">
+                <ComboBoxItem Content="Last hour" Tag="1" />
+                <ComboBoxItem Content="Last 24 hours" Tag="24" />
+                <ComboBoxItem Content="Last 7 days" Tag="168" />
+                <ComboBoxItem Content="Last 30 days" Tag="720" />
+            </ComboBox>
+            <ComboBox x:Name="GroupBox" Grid.Column="2" SelectedIndex="0" SelectionChanged="OnGroupChanged" AutomationProperties.Name="Group by" MinWidth="150">
+                <ComboBoxItem Content="No grouping" Tag="none" />
+                <ComboBoxItem Content="By application" Tag="app" />
+                <ComboBoxItem Content="By service" Tag="service" />
+                <ComboBoxItem Content="By domain" Tag="host" />
+                <ComboBoxItem Content="By country" Tag="country" />
+                <ComboBoxItem Content="By organisation" Tag="org" />
+            </ComboBox>
+            <ComboBox x:Name="SortBox" Grid.Column="3" SelectedIndex="0" SelectionChanged="OnSortChanged" AutomationProperties.Name="Sort by" MinWidth="140">
+                <ComboBoxItem Content="Newest first" Tag="time" />
+                <ComboBoxItem Content="Most traffic" Tag="bytes" />
+                <ComboBoxItem Content="Application" Tag="app" />
+                <ComboBoxItem Content="Destination" Tag="host" />
+            </ComboBox>
+            <Button Grid.Column="4" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+            </Button>
+        </Grid>
+
+        <TextBlock x:Name="QueryErrors" Grid.Row="2" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                   AutomationProperties.LiveSetting="Assertive" />
+
+        <StackPanel Grid.Row="3" Spacing="4">
+            <TextBlock x:Name="ChartLabel" Text="Traffic per hour" Style="{StaticResource CaptionTextBlockStyle}" />
+            <controls:BarChart x:Name="Chart" Height="70" />
+        </StackPanel>
+
+        <Grid Grid.Row="4" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="CountText" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" />
+            <ProgressRing x:Name="Busy" Grid.Column="1" Width="16" Height="16" IsActive="False" AutomationProperties.Name="Loading" />
+        </Grid>
+
+        <InfoBar x:Name="ErrorBar" Grid.Row="5" Severity="Error" IsClosable="False" IsOpen="False" VerticalAlignment="Top" Title="Connections are not available" />
+
+        <!-- Flat list -->
+        <Grid x:Name="ListArea" Grid.Row="5">
+            <ListView x:Name="List" SelectionMode="Single" SelectionChanged="OnSelectionChanged" AutomationProperties.Name="Connections list"
+                      IsItemClickEnabled="False">
+                <ListView.Header>
+                <Grid Padding="12,4,12,4" ColumnSpacing="8" AutomationProperties.AccessibilityView="Raw">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="90" /><ColumnDefinition Width="1.3*" /><ColumnDefinition Width="34" /><ColumnDefinition Width="44" /><ColumnDefinition Width="1.4*" /><ColumnDefinition Width="1.1*" /><ColumnDefinition Width="64" /><ColumnDefinition Width="1.2*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Last seen" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="1" Text="Application" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="2" Text="Dir" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="3" Text="Proto" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="4" Text="Host" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="5" Text="Remote address" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="6" Text="Traffic" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <TextBlock Grid.Column="7" Text="Rule" Style="{StaticResource CaptionTextBlockStyle}" />
+                </Grid>
+                </ListView.Header>
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ConnectionItem">
+                        <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AccessibleName}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90" /><ColumnDefinition Width="1.3*" /><ColumnDefinition Width="34" /><ColumnDefinition Width="44" /><ColumnDefinition Width="1.4*" /><ColumnDefinition Width="1.1*" /><ColumnDefinition Width="64" /><ColumnDefinition Width="1.2*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{x:Bind Time}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="1" Text="{x:Bind App}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="2" Text="{x:Bind Direction}" />
+                            <TextBlock Grid.Column="3" Text="{x:Bind Protocol}" />
+                            <TextBlock Grid.Column="4" Text="{x:Bind Host}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="5" Text="{x:Bind Remote}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="6" Text="{x:Bind Bytes}" />
+                            <TextBlock Grid.Column="7" Text="{x:Bind Rule}" TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </Grid>
+
+        <!-- Grouped list -->
+        <ListView x:Name="Groups" Grid.Row="5" Visibility="Collapsed" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnGroupClick"
+                  AutomationProperties.Name="Connection groups. Select a group to filter the list by it.">
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:ConnectionGroup">
+                    <Grid ColumnSpacing="12" Padding="0,4" AutomationProperties.Name="{x:Bind AccessibleName}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" /><ColumnDefinition Width="160" /><ColumnDefinition Width="100" /><ColumnDefinition Width="100" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{x:Bind Key}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind ConnectionsText}" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind BytesText}" />
+                        <TextBlock Grid.Column="3" Text="{x:Bind ProgramsText}" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
+</Page>

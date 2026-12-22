@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="NetAuditor.App.Pages.ExposurePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:NetAuditor.App.ViewModels"
+    NavigationCacheMode="Required">
+    <Grid RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid>
+            <TextBlock Text="Exposure" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+            <Button HorizontalAlignment="Right" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+            </Button>
+        </Grid>
+        <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   Text="Programs listening for connections, and whether the firewall would let another computer reach them, per network profile. Evaluated from the rules; not a scan." />
+        <CheckBox x:Name="ReachableOnly" Grid.Row="2" Content="Show only reachable or not known" Checked="OnFilterChanged" Unchecked="OnFilterChanged" />
+        <TextBlock x:Name="InfoText" Grid.Row="2" HorizontalAlignment="Right" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+        <InfoBar x:Name="ErrorBar" Grid.Row="3" Severity="Error" IsClosable="False" IsOpen="False" VerticalAlignment="Top" Title="Exposure is not available" />
+        <ListView x:Name="List" Grid.Row="3" SelectionMode="Single" SelectionChanged="OnSelectionChanged" AutomationProperties.Name="Listening ports">
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:ExposureViewItem">
+                    <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AccessibleName}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="100" /><ColumnDefinition Width="160" /><ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="80" /><ColumnDefinition Width="100" /><ColumnDefinition Width="90" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{x:Bind Port}" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind Address}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind Program}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="3" Text="{x:Bind Profile}" />
+                        <TextBlock Grid.Column="4" Text="{x:Bind Decision}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Grid.Column="5" Text="{x:Bind Basis}" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
+</Page>

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="NetAuditor.App.Pages.CoveragePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:NetAuditor.App.ViewModels"
+    NavigationCacheMode="Required">
+    <ScrollViewer>
+        <StackPanel Spacing="12">
+            <Grid>
+                <TextBlock Text="Coverage" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                <Button HorizontalAlignment="Right" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                </Button>
+            </Grid>
+            <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Text="What the collector can see, what it lost, and what it cannot see at all. Read this before drawing conclusions from the other pages." />
+            <InfoBar x:Name="ErrorBar" Severity="Error" IsClosable="False" IsOpen="False" Title="Coverage is not available" />
+            <TextBlock x:Name="SummaryText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <TextBlock Text="Data sources" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <ListView x:Name="Sources" SelectionMode="Single" SelectionChanged="OnSelectionChanged" AutomationProperties.Name="Data sources">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SourceItem">
+                        <Grid ColumnSpacing="12" Padding="0,6" AutomationProperties.Name="{x:Bind AccessibleName}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="280" /><ColumnDefinition Width="110" /><ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" />
+                            <TextBlock Grid.Column="1" Text="{x:Bind Source}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Column="2" Text="{x:Bind State}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Grid.Column="3" Text="{x:Bind Counts}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+            <TextBlock Text="Known blind spots" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <ItemsControl x:Name="BlindSpots" IsTabStop="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:TextItem">
+                        <TextBlock Text="{x:Bind Text}" TextWrapping="Wrap" Margin="0,0,0,8" IsTextSelectionEnabled="True" />
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

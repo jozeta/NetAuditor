@@ -95,4 +95,13 @@ public class ConnectionQueryTests
         Assert.True(n > 0);
         Assert.True(sw.ElapsedMilliseconds < 500, $"{sw.ElapsedMilliseconds} ms");
     }
+
+    [Fact]
+    public void Host_wildcard_matches_the_domain_and_its_subdomains_only()
+    {
+        Assert.True(M("host:*.example.com", Row(host: "www.example.com")));
+        Assert.True(M("host:*.example.com", Row(host: "example.com")));
+        Assert.False(M("host:*.example.com", Row(host: "badexample.com")));
+        Assert.False(M("host:*.example.com", Row(host: "example.com.evil.net")));
+    }
 }

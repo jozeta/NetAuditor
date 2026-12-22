@@ -98,7 +98,16 @@ public sealed class ConnectionQuery
                             || (r.RemoteAddress?.ToString().Contains(value, StringComparison.OrdinalIgnoreCase) ?? false);
             case "app": return unknown ? r => string.IsNullOrEmpty(r.ProcessPath) : r => Has(r.ProcessPath, value);
             case "service": return unknown ? r => string.IsNullOrEmpty(r.Service) : r => Has(r.Service, value);
-            case "host": return unknown ? r => string.IsNullOrEmpty(r.Hostname) : r => Has(r.Hostname, value);
+            case "host":
+                if (unknown) return r => string.IsNullOrEmpty(r.Hostname);
+                if (value.StartsWith("*.", StringComparison.Ordinal) && value.Length > 2)
+                {
+                    // "*.example.com": the domain itself or any subdomain, on label boundaries.
+                    string domain = value[2..];
+                    return r => r.Hostname is { } h && (h.TrimEnd('.').Equals(domain, StringComparison.OrdinalIgnoreCase)
+                                                         || h.TrimEnd('.').EndsWith("." + domain, StringComparison.OrdinalIgnoreCase));
+                }
+                return r => Has(r.Hostname, value);
             case "org": return unknown ? r => string.IsNullOrEmpty(r.Organisation) : r => Has(r.Organisation, value);
             case "asn": return unknown ? r => string.IsNullOrEmpty(r.Asn) : r => Equal(r.Asn?.TrimStart('A', 'S', 'a', 's'), value.TrimStart('A', 'S', 'a', 's'));
             case "country": return unknown ? r => string.IsNullOrEmpty(r.Country) : r => Equal(r.Country, value);
