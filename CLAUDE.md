@@ -65,6 +65,7 @@ dotnet build NetAuditor.slnx -c Debug
 dotnet test  NetAuditor.slnx
 dotnet run --project src/NetAuditor.Cli -- audit            # from Phase 2
 dotnet build src/NetAuditor.App -p:Platform=x64             # WinUI app (x64 | ARM64)
+# run the app on made-up data: src/NetAuditor.App/bin/x64/Debug/net10.0-windows10.0.22621.0/NetAuditor.exe --synthetic 50000
 # VM only: $env:NETAUDITOR_ALLOW_FIREWALL_WRITES='1'; dotnet test --filter Category=FirewallWrite
 ```
 
