@@ -226,6 +226,10 @@ public static class PowerShellWriter
                         else { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultInboundAction $d.Previous }
                     }
                 }
+                # A rollback still pending would later import the old backup and undo whatever changed after -Remove.
+                if ((Get-FirewallRollbackState $RollbackTask) -ne 'None' -and $Cmdlet.ShouldProcess($RollbackTask, 'Cancel the timed rollback')) {
+                    Unregister-FirewallRollback $RollbackTask
+                }
             """ + "\n";
 
     public static string StandaloneExport(ExportRequest r)

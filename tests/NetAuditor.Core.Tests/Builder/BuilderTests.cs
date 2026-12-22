@@ -181,6 +181,20 @@ public class BuilderPlannerTests
     }
 
     [Fact]
+    public void Remove_cancels_a_pending_rollback()
+    {
+        string script = PowerShellWriter.StandaloneExport(new ExportRequest
+        {
+            ExportId = RuleDraft.NewId(), Title = "t", DefaultDenyOutbound = FirewallProfiles.Public,
+            Rules = [.. BuilderPlanner.ToDrafts(B.Rule(TestFlows.Browser, RuleAction.Allow, BuilderScope.Internet))],
+        });
+        int remove = script.IndexOf("if ($Remove) {", StringComparison.Ordinal);
+        int cancel = script.IndexOf("Unregister-FirewallRollback $RollbackTask", remove, StringComparison.Ordinal);
+        int end = script.IndexOf("return", remove, StringComparison.Ordinal);
+        Assert.True(remove > 0 && cancel > remove && cancel < end);
+    }
+
+    [Fact]
     public void The_export_leaves_existing_rules_on_when_a_new_rule_failed()
     {
         string script = PowerShellWriter.StandaloneExport(new ExportRequest
