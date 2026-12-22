@@ -13,15 +13,21 @@ public sealed partial class HistoryQueries
     {
         using var c = Open();
         long after = HistoryStore.Ms(afterUtc);
+        // Verified and unverified paths are grouped apart; programs with no path are one "unknown" entry.
         var apps = Read(c, """
-            SELECT p.path, MIN(f.first_seen_ms), COUNT(*) FROM flow f JOIN process p ON p.id = f.process_id
-            WHERE p.path IS NOT NULL AND p.path_unverified = 0
-            GROUP BY lower(p.path) HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
+            SELECT COALESCE(p.path, '(unknown program)'), MIN(f.first_seen_ms), COUNT(*), MAX(p.path IS NULL OR p.path_unverified = 1)
+            FROM flow f JOIN process p ON p.id = f.process_id
+            GROUP BY lower(COALESCE(p.path, '')), (p.path IS NULL OR p.path_unverified = 1)
+            HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
             """, after, limit);
+        // By address: a hostname from DNS events can be forged, so it only labels the address.
         var hosts = Read(c, """
-            SELECT COALESCE(f.hostname, f.remote_addr), MIN(f.first_seen_ms), COUNT(*) FROM flow f
+            SELECT f.remote_addr || COALESCE(' (' || (SELECT h.hostname FROM flow h WHERE h.remote_addr = f.remote_addr AND h.hostname IS NOT NULL
+                                                      ORDER BY h.last_seen_ms DESC LIMIT 1) || ')', ''),
+                   MIN(f.first_seen_ms), COUNT(*), 0
+            FROM flow f
             WHERE f.remote_addr NOT LIKE '127.%' AND f.remote_addr <> '::1'
-            GROUP BY lower(COALESCE(f.hostname, f.remote_addr)) HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
+            GROUP BY f.remote_addr HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
             """, after, limit);
         return new NewSinceInfo(afterUtc, apps, hosts);
     }
@@ -34,7 +40,7 @@ public sealed partial class HistoryQueries
         cmd.Parameters.AddWithValue("$limit", limit);
         var rows = new List<NewItem>();
         using var r = cmd.ExecuteReader();
-        while (r.Read()) rows.Add(new NewItem(r.GetString(0), HistoryStore.FromMs(r.GetInt64(1)), r.GetInt64(2)));
+        while (r.Read()) rows.Add(new NewItem(r.GetString(0), HistoryStore.FromMs(r.GetInt64(1)), r.GetInt64(2), r.GetInt64(3) == 1));
         return rows;
     }
 

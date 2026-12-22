@@ -13,23 +13,28 @@ namespace NetAuditor.Collector.Pipe;
 public sealed partial class PipeServer
 {
     private static readonly TimeSpan AssessmentMaxAge = TimeSpan.FromMinutes(5);
-    private readonly Lazy<IFileFacts> _files = new(() => new FileFactsProvider(new FileIdentityReader()));
+    // Shared: its cache is keyed by path and content hash, so a replaced file is read again.
+    private readonly FileIdentityReader _identities = new();
     private readonly Lock _assessmentLock = new();
-    private (long Version, DateTime Utc, AssessmentResult Result, AssessmentContext Context)? _assessment;
+    // File facts (write access, signature) are cached per provider; a new provider per assessment
+    // keeps them no older than the assessment that shows them.
+    private (long Version, DateTime Utc, AssessmentResult Result, AssessmentContext Context, IFileFacts Files)? _assessment;
 
     /// <summary>The assessment of the collector's own firewall read, recomputed when the rules change or after 5 minutes.</summary>
-    private (AssessmentResult Result, AssessmentContext Context, DateTime Utc) CurrentAssessment()
+    private (AssessmentResult Result, AssessmentContext Context, DateTime Utc, IFileFacts Files) CurrentAssessment()
     {
         var fw = state.Firewall;
         var view = fw?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
         lock (_assessmentLock)
         {
-            if (_assessment is { } a && a.Version == view.Version && DateTime.UtcNow - a.Utc < AssessmentMaxAge) return (a.Result, a.Context, a.Utc);
+            if (_assessment is { } a && a.Version == view.Version && DateTime.UtcNow - a.Utc < AssessmentMaxAge) return (a.Result, a.Context, a.Utc, a.Files);
+            var files = new FileFactsProvider(_identities);
             var classified = Classifications(view);
-            var context = new AssessmentContext(view.Snapshot, view.Environment, _files.Value, fw.Listeners, classified);
+            var context = new AssessmentContext(view.Snapshot, view.Environment, files, fw.Listeners, classified);
             var result = Assessor.Assess(context);
-            _assessment = (view.Version, DateTime.UtcNow, result, context);
-            return (result, context, DateTime.UtcNow);
+            var now = DateTime.UtcNow;
+            _assessment = (view.Version, now, result, context, files);
+            return (result, context, now, files);
         }
     }
 
@@ -50,7 +55,7 @@ public sealed partial class PipeServer
 
     private AssessmentInfo Assessment()
     {
-        var (result, context, utc) = CurrentAssessment();
+        var (result, context, utc, _) = CurrentAssessment();
         var snapshot = context.Snapshot;
         var active = state.Firewall?.View?.Network.ActiveProfiles ?? FirewallProfiles.None;
         var profiles = snapshot.Profiles.Select(p => new ProfileStateRow(p.Profile.ToString(), p.Enabled.ToString(),
@@ -68,7 +73,7 @@ public sealed partial class PipeServer
     private List<RuleRow> Rules()
     {
         var view = state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
-        var (result, _, _) = CurrentAssessment();
+        var (result, _, _, files) = CurrentAssessment();
         var usage = RuleUsage([]).ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
         var findingsByRule = new Dictionary<string, List<Finding>>(StringComparer.OrdinalIgnoreCase);
         foreach (var f in result.Findings)
@@ -78,7 +83,7 @@ public sealed partial class PipeServer
         var rows = new List<RuleRow>(view.Snapshot.Rules.Length);
         foreach (var rule in view.Snapshot.Rules)
         {
-            var binding = RuleBindingRater.Rate(rule, view.Environment, _files.Value);
+            var binding = RuleBindingRater.Rate(rule, view.Environment, files);
             var u = usage.GetValueOrDefault(rule.Id);
             var findings = findingsByRule.GetValueOrDefault(rule.Id) ?? [];
             var tags = Enum.GetValues<FindingGroups>().Where(g => g != FindingGroups.None && findings.Any(f => f.Groups.HasFlag(g))).Select(g => g.ToString()).ToList();

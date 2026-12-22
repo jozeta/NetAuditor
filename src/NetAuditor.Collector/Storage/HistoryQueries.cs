@@ -43,7 +43,7 @@ public sealed partial class HistoryQueries(string databasePath)
                    f.bytes_sent, f.bytes_recv, f.closed, p.path_unverified,
                    f.profile, f.rule_outcome,
                    (SELECT group_concat(fr.rule_id || char(31) || fr.credit, char(30)) FROM flow_rule fr WHERE fr.flow_id = f.id),
-                   fi.sig_status, fi.publisher, p.user_sid
+                   fi.sig_status, fi.publisher, p.user_sid, p.path_matches_running
             FROM flow f JOIN process p ON p.id = f.process_id
             LEFT JOIN file_identity fi ON fi.path = p.path AND fi.sha256 = p.sha256
             WHERE f.last_seen_ms >= $since
@@ -67,8 +67,9 @@ public sealed partial class HistoryQueries(string databasePath)
                 r.GetInt64(16), r.GetInt64(17), r.GetInt64(18) != 0, r.GetInt64(19) == 1,
                 r.IsDBNull(20) ? null : ((FirewallProfiles)r.GetInt32(20)).ToString(), r.IsDBNull(21) ? null : r.GetString(21),
                 r.IsDBNull(22) ? [] : CreditedRules(r.GetString(22)),
-                // A signature of an unverified (event-only) path is not this process's identity: not passed on.
-                r.IsDBNull(23) || r.GetInt64(19) == 1 ? null : r.GetString(23), r.IsDBNull(24) || r.GetInt64(19) == 1 ? null : r.GetString(24),
+                // The file's signature is passed on only when the same process instance still reported
+                // that path while the file was pinned; otherwise it is not this process's identity.
+                SignatureFor(r, 23), SignatureFor(r, 24),
                 r.IsDBNull(25) ? null : r.GetString(25)));
         }
         return rows;
@@ -148,6 +149,9 @@ public sealed partial class HistoryQueries(string databasePath)
     }
 
     private static string? Str(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
+
+    private static string? SignatureFor(SqliteDataReader r, int column) =>
+        r.IsDBNull(column) || r.GetInt64(19) == 1 || r.IsDBNull(26) || r.GetInt64(26) != 1 ? null : r.GetString(column);
 
     /// <summary>Rule IDs with their credit, "id (Sole)". The pipe server replaces IDs with display names.</summary>
     private static List<string> CreditedRules(string packed) =>

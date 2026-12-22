@@ -1,0 +1,30 @@
+using NetAuditor.Core.Pipe;
+
+namespace NetAuditor.App.Services;
+
+/// <summary>
+/// Everything the views read. All of it is read-only: the app has no way to change the firewall
+/// (changes go through RuleHelper, which starts elevated per change set).
+/// </summary>
+public interface IAuditorData
+{
+    /// <summary>Shown in the title bar and the status bar, e.g. "collector" or "synthetic data".</summary>
+    string SourceName { get; }
+
+    Task<StatusInfo> StatusAsync(CancellationToken ct);
+    /// <summary>Connections seen since <paramref name="since"/>, newest first, up to <paramref name="max"/> rows.</summary>
+    Task<IReadOnlyList<ConnectionRow>> ConnectionsAsync(TimeSpan since, int max, IProgress<int>? progress, CancellationToken ct);
+    Task<IReadOnlyList<TrafficPoint>> TrafficAsync(TimeSpan since, CancellationToken ct);
+    Task<IReadOnlyList<TopRow>> TopAsync(string by, TimeSpan since, int limit, CancellationToken ct);
+    Task<NewSinceInfo> NewSinceAsync(DateTime afterUtc, CancellationToken ct);
+    Task<AssessmentInfo> AssessmentAsync(CancellationToken ct);
+    Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct);
+    Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, CancellationToken ct);
+    Task<IReadOnlyList<RuleUsageRow>> RuleUsageAsync(string ruleId, CancellationToken ct);
+    Task<ExposureInfo> ExposureAsync(CancellationToken ct);
+    Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct);
+    Task<CoverageInfo> CoverageAsync(CancellationToken ct);
+}
+
+/// <summary>The collector could not be reached or refused the request. The message is shown to the user as is.</summary>
+public sealed class DataUnavailableException(string message, Exception? inner = null) : Exception(message, inner);

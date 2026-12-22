@@ -10,7 +10,7 @@ public enum BindingStrength
     None,
     /// <summary>Easy to satisfy with other software: a path a standard user can replace, any service, or one account.</summary>
     Weak,
-    /// <summary>A path in a protected folder, or a service name. Windows checks the path or name, not the file's content.</summary>
+    /// <summary>A path in a folder shown to be protected, or a service name. Windows checks the path or name, not the file's content.</summary>
     Moderate,
     /// <summary>An identity Windows verifies: a Store app package, an App Control tag, or a service plus a protected program.</summary>
     Strong,
@@ -83,13 +83,11 @@ public static class RuleBindingRater
             return BindingStrength.Weak;
         }
         if (facts?.UserWritable == false) return BindingStrength.Moderate;
-        if (path.StartsWith(@"C:\USERS\", StringComparison.Ordinal) || path.Contains(@"\APPDATA\", StringComparison.Ordinal) || path.StartsWith(@"C:\PROGRAMDATA\", StringComparison.Ordinal))
-        {
-            reasons.Add("Write access was not checked, but this folder is usually writable by a standard user.");
-            return BindingStrength.Weak;
-        }
-        reasons.Add("Write access to the file was not checked.");
-        return BindingStrength.Moderate;
+        // Not shown to be protected: rated weak. A path is only as strong as who can write to it.
+        reasons.Add(path.StartsWith(@"C:\USERS\", StringComparison.Ordinal) || path.Contains(@"\APPDATA\", StringComparison.Ordinal) || path.StartsWith(@"C:\PROGRAMDATA\", StringComparison.Ordinal)
+            ? "Write access was not checked, but this folder is usually writable by a standard user."
+            : $"Who can replace the file could not be established{(facts?.SignatureDetail is { } d ? $" ({d})" : "")}, so it is not treated as protected.");
+        return BindingStrength.Weak;
     }
 
     private static BindingStrength Min(BindingStrength a, BindingStrength b) => a < b ? a : b;

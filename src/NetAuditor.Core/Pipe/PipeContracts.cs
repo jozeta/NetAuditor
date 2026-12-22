@@ -265,9 +265,17 @@ public sealed record RuleRow(
     IReadOnlyList<string> Tags,
     IReadOnlyList<string> FindingIds);
 
-public sealed record NewItem(string Name, DateTime FirstSeenUtc, long Flows);
+/// <param name="PathUnverified">
+/// For programs: the path came only from an event (or is unknown) and is listed apart from verified
+/// paths, so a forged path never merges with a real one.
+/// </param>
+public sealed record NewItem(string Name, DateTime FirstSeenUtc, long Flows, bool PathUnverified = false);
 
-/// <summary>Applications and destinations first seen after a time (Overview: "new since your last visit").</summary>
+/// <summary>
+/// Applications and destinations first seen after a time (Overview: "new since your last visit").
+/// Destinations are remote addresses (with the last hostname seen for them): a hostname is
+/// self-reported by DNS events and never hides a new address.
+/// </summary>
 public sealed record NewSinceInfo(DateTime SinceUtc, IReadOnlyList<NewItem> Applications, IReadOnlyList<NewItem> Destinations);
 
 /// <summary>Traffic per hour, from the hourly summary (bytes are attributed to the hour they were counted in).</summary>

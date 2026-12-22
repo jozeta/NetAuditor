@@ -1,0 +1,174 @@
+using System.Globalization;
+using NetAuditor.Core;
+using NetAuditor.Core.Pipe;
+
+namespace NetAuditor.App.Services;
+
+/// <summary>
+/// Made-up data for validating the interface with large lists (<c>--synthetic 50000</c>). Deterministic
+/// (fixed seed), clearly labelled in the window, and never mixed with real data.
+/// </summary>
+public sealed class SyntheticData : IAuditorData
+{
+    private readonly int _count;
+    private readonly DateTime _now = DateTime.UtcNow;
+    private readonly Lazy<List<ConnectionRow>> _rows;
+    private readonly Lazy<List<RuleRow>> _rules;
+
+    private static readonly (string Path, string? Service, string? Sig, string? Publisher)[] Apps =
+    [
+        (@"C:\Program Files\Google\Chrome\Application\chrome.exe", null, "Valid", "Google LLC"),
+        (@"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", null, "Valid", "Microsoft Corporation"),
+        (@"C:\Windows\System32\svchost.exe", "Dnscache", "Valid", "Microsoft Windows"),
+        (@"C:\Windows\System32\svchost.exe", "wuauserv", "Valid", "Microsoft Windows"),
+        (@"C:\Program Files\Microsoft OneDrive\OneDrive.exe", null, "Valid", "Microsoft Corporation"),
+        (@"C:\Users\demo\AppData\Local\SyncTool\synctool.exe", null, "NotSigned", null),
+        (@"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE", null, "Valid", "Microsoft Corporation"),
+        (@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", null, "Valid", "Microsoft Windows"),
+        (@"C:\Program Files (x86)\Steam\steam.exe", null, "Valid", "Valve Corp."),
+        (@"C:\Program Files\Mozilla Firefox\firefox.exe", null, "Valid", "Mozilla Corporation"),
+    ];
+
+    private static readonly (string Host, string Address)[] Hosts =
+    [
+        ("www.google.com", "142.250.74.36"), ("update.microsoft.com", "20.72.235.82"), ("download.windowsupdate.com", "23.47.190.81"),
+        ("onedrive.live.com", "13.107.42.13"), ("store.steampowered.com", "23.33.140.233"), ("example.org", "93.184.216.34"),
+        ("cdn.example.net", "198.51.100.20"), ("telemetry.example.com", "203.0.113.77"), ("fonts.gstatic.com", "142.250.74.67"),
+    ];
+
+    public SyntheticData(int count)
+    {
+        _count = Math.Clamp(count, 1, 1_000_000);
+        _rows = new(Generate);
+        _rules = new(GenerateRules);
+    }
+
+    public string SourceName => $"synthetic data ({_count.ToString("N0", CultureInfo.CurrentCulture)} rows)";
+
+    private List<ConnectionRow> Generate()
+    {
+        var random = new Random(42);
+        var rows = new List<ConnectionRow>(_count);
+        for (int i = 0; i < _count; i++)
+        {
+            var app = Apps[random.Next(Apps.Length)];
+            var host = Hosts[random.Next(Hosts.Length)];
+            // One app beacons every 5 minutes to one host, so the highlight has something to find.
+            bool beacon = app.Path.EndsWith("synctool.exe", StringComparison.Ordinal);
+            var seen = beacon ? _now.AddMinutes(-5 * (i % 2000)) : _now.AddSeconds(-random.Next(0, 30 * 24 * 3600));
+            if (beacon) host = Hosts[7];
+            int port = beacon ? 8443 : random.Next(20) == 0 ? 4444 + random.Next(3) : 443;
+            bool udp = app.Service == "Dnscache";
+            if (udp) { port = 53; host = ("", "192.168.1.1"); }
+            string ruleOutcome = random.Next(10) == 0 ? "AllowedByRule" : "AllowedByDefault";
+            rows.Add(new ConnectionRow(i + 1, seen, seen.AddSeconds(random.Next(1, 600)), 1000 + random.Next(500), _now.AddDays(-1),
+                app.Path, app.Service ?? "", udp ? "Udp" : "Tcp", random.Next(30) == 0 ? "Inbound" : "Outbound", "ObservedHandshake",
+                $"192.168.1.20:{49152 + random.Next(16000)}", $"{host.Address}:{port}", host.Host.Length == 0 ? null : host.Host,
+                host.Host.Length == 0 ? "Unknown" : "Dns", random.Next(100, 5_000_000), random.Next(100, 50_000_000), random.Next(3) == 0,
+                false, "Private", ruleOutcome, ruleOutcome == "AllowedByRule" ? [$"{Path.GetFileNameWithoutExtension(app.Path)} (Sole)"] : [],
+                app.Sig, app.Publisher, "S-1-5-21-1000-1000-1000-1001"));
+        }
+        rows.Sort((a, b) => b.LastSeenUtc.CompareTo(a.LastSeenUtc));
+        return rows;
+    }
+
+    private List<RuleRow> GenerateRules()
+    {
+        var random = new Random(7);
+        var rules = new List<RuleRow>();
+        string[] classes = ["Used", "Covered", "NoMatchingTraffic", "NotMeasurable"];
+        string[] bindings = ["None", "Weak", "Moderate", "Strong"];
+        for (int i = 0; i < 800; i++)
+        {
+            var app = Apps[i % Apps.Length];
+            bool inbound = i % 3 == 0;
+            string binding = bindings[random.Next(bindings.Length)];
+            var tags = new List<string>();
+            if (binding == "None" && inbound) tags.Add("Dangerous");
+            if (i % 17 == 0) tags.Add("Redundant");
+            if (i % 23 == 0) tags.Add("Unused");
+            if (i % 41 == 0) tags.Add("Broken");
+            rules.Add(new RuleRow($"{{synthetic-{i:D4}}}", $"Synthetic rule {i} – {Path.GetFileNameWithoutExtension(app.Path)}", i % 5 == 0 ? "Core Networking" : null,
+                inbound ? "Inbound" : "Outbound", i % 11 == 0 ? "Block" : "Allow", i % 4 != 0, i % 29 == 0 ? "GroupPolicy" : "Local", "Domain, Private",
+                binding == "None" ? null : app.Path, app.Service, null, "Tcp", inbound ? "443" : "Any", inbound ? "Any" : "443", "Any",
+                binding, binding == "None" ? "any program" : app.Path, ["Synthetic data."], classes[random.Next(classes.Length)],
+                random.Next(3) == 0 ? null : _now.AddHours(-random.Next(1, 700)), random.Next(0, 5000), [app.Path], tags, tags.Count > 0 ? ["RUL-01"] : []));
+        }
+        return rules;
+    }
+
+    public Task<StatusInfo> StatusAsync(CancellationToken ct) => Task.FromResult(new StatusInfo(ProductInfo.Name, ProductInfo.PipeProtocolVersion,
+        _now.AddDays(-30), _now.AddDays(-30), _count, 120, 300, "(synthetic)", "synthetic"));
+
+    public Task<IReadOnlyList<ConnectionRow>> ConnectionsAsync(TimeSpan since, int max, IProgress<int>? progress, CancellationToken ct) => Task.Run(() =>
+    {
+        var cutoff = _now - since;
+        IReadOnlyList<ConnectionRow> result = [.. _rows.Value.Where(r => r.LastSeenUtc >= cutoff).Take(max)];
+        progress?.Report(result.Count);
+        return result;
+    }, ct);
+
+    public Task<IReadOnlyList<TrafficPoint>> TrafficAsync(TimeSpan since, CancellationToken ct) => Task.Run(() =>
+    {
+        var cutoff = _now - since;
+        IReadOnlyList<TrafficPoint> result = [.. _rows.Value.Where(r => r.FirstSeenUtc >= cutoff)
+            .GroupBy(r => new DateTime(r.FirstSeenUtc.Ticks / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour, DateTimeKind.Utc))
+            .OrderBy(g => g.Key).Select(g => new TrafficPoint(g.Key, g.Count(), g.Sum(r => r.BytesSent), g.Sum(r => r.BytesReceived)))];
+        return result;
+    }, ct);
+
+    public Task<IReadOnlyList<TopRow>> TopAsync(string by, TimeSpan since, int limit, CancellationToken ct) => Task.Run(() =>
+    {
+        IReadOnlyList<TopRow> result = [.. _rows.Value.Where(r => r.LastSeenUtc >= _now - since)
+            .GroupBy(r => by == "host" ? r.Hostname ?? r.RemoteEndpoint : r.ProcessPath ?? "(unknown)")
+            .Select(g => new TopRow(g.Key, g.Count(), g.Sum(r => r.BytesSent), g.Sum(r => r.BytesReceived)))
+            .OrderByDescending(t => t.BytesSent + t.BytesReceived).Take(limit)];
+        return result;
+    }, ct);
+
+    public Task<NewSinceInfo> NewSinceAsync(DateTime afterUtc, CancellationToken ct) => Task.FromResult(new NewSinceInfo(afterUtc,
+        [new NewItem(Apps[5].Path, _now.AddHours(-3), 2000)], [new NewItem(Hosts[7].Host, _now.AddHours(-3), 2000)]));
+
+    public Task<AssessmentInfo> AssessmentAsync(CancellationToken ct) => Task.FromResult(new AssessmentInfo(_now, _now, 62,
+        ["Start at 100.", "−25: FW-03 Default inbound action is Allow (Critical).", "−10: RUL-01 (High).", "−3: three Low findings."],
+        "Standalone", ["No Group Policy or MDM rules or settings were found (synthetic)."],
+        [new ProfileStateRow("Domain", "True", "Block", "Allow", false), new ProfileStateRow("Private", "True", "Block", "Allow", true), new ProfileStateRow("Public", "True", "Allow", "Allow", false)],
+        [
+            new FindingRow("FW-03", "Default inbound action is Allow on the Public profile", "Critical", ["Dangerous"], "Evaluated",
+                ["Public profile: DefaultInboundAction = Allow (synthetic)."], "Any program listening on any port is reachable on public networks.",
+                "The default was changed.", "Set the default inbound action to Block for the Public profile.", [], ["CIS Windows 11 9.3.1"]),
+            new FindingRow("RUL-01", "Inbound allow rule for any program", "High", ["Dangerous"], "Evaluated", ["Synthetic rule 0 allows TCP 443 for any program."],
+                "Any program can accept connections on this port.", "The rule has no program condition.", "Restrict the rule to the program that needs it.", ["{synthetic-0000}"], []),
+            new FindingRow("RUL-11", "Rule had no matching traffic in 30 days", "Low", ["Unused"], "Evaluated", ["No connection matched in 30 days of observation."],
+                "Unused rules widen what is allowed without need.", "The software was removed or never used this rule.", "Disable the rule first; remove it later.", ["{synthetic-0023}"], []),
+        ], [], [], false));
+
+    public Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct) => Task.Run(() => (IReadOnlyList<RuleRow>)_rules.Value, ct);
+
+    public Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, CancellationToken ct) => Task.Run(() =>
+    {
+        var random = new Random(ruleId.GetHashCode(StringComparison.Ordinal));
+        IReadOnlyList<RuleTrafficRow> result = [.. Enumerable.Range(0, random.Next(0, 60)).Select(i => new RuleTrafficRow(i, _now.AddHours(-random.Next(0, 720)),
+            Apps[0].Path, null, "Tcp", "Outbound", "192.168.1.20:50000", "142.250.74.36:443", "www.google.com", "Sole", "Private", 1000, 5000))];
+        return result;
+    }, ct);
+
+    public Task<IReadOnlyList<RuleUsageRow>> RuleUsageAsync(string ruleId, CancellationToken ct) => Task.FromResult<IReadOnlyList<RuleUsageRow>>([]);
+
+    public Task<ExposureInfo> ExposureAsync(CancellationToken ct) => Task.FromResult(new ExposureInfo(_now, _now, "Private", [
+        new ExposureItem("TCP", 445, "0.0.0.0", 4, "System", null, "Private", "Allow", "Rule", ["File and Printer Sharing (SMB-In)"], ["Evaluated: allowed by rule."]),
+        new ExposureItem("TCP", 135, "0.0.0.0", 1200, @"C:\Windows\System32\svchost.exe", "RpcSs", "Private", "Block", "Default", [], ["No allow rule matches; default inbound action Block."]),
+        new ExposureItem("UDP", 5353, "0.0.0.0", 2400, Apps[0].Path, null, "Private", "Unknown", "Possible", ["Google Chrome (mDNS-In) (possible)"], ["Interface condition could not be decided."]),
+    ]));
+
+    public Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct) => Task.FromResult<IReadOnlyList<BlockedRow>>([
+        new BlockedRow(_now.AddMinutes(-3), "WfpNetEvent", "Inbound", 17, "192.168.1.20:5351", "192.168.1.1:50621", null, "Query User", null, "FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4",
+            "ObservedDefault", [], [], "Observed: blocked by the default inbound action (filter \"Query User\").", "Private"),
+    ]);
+
+    public Task<CoverageInfo> CoverageAsync(CancellationToken ct) => Task.FromResult(new CoverageInfo(_now.AddDays(-30), TimeSpan.FromDays(29),
+        [
+            new SourceHealthRow("ETW Kernel-Network", "Running", _now, 1_000_000, 0, 0, "Synthetic."),
+            new SourceHealthRow("Blocked traffic (Security 5157/5152)", "Off", null, 0, 0, 0, "Auditing is off (synthetic)."),
+        ], ["Synthetic data: nothing here describes this computer."]));
+}

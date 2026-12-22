@@ -1,0 +1,109 @@
+using System.Globalization;
+using System.Text.Json;
+using NetAuditor.Core;
+using NetAuditor.Core.Pipe;
+using NetAuditor.Platform.Pipe;
+
+namespace NetAuditor.App.Services;
+
+/// <summary>
+/// Reads the collector through its read-only named pipe. <see cref="CollectorClient"/> refuses a pipe
+/// that is not owned by SYSTEM or Administrators, so a look-alike server cannot feed the app.
+/// Every call runs off the UI thread and opens its own connection (the server limits instances).
+/// </summary>
+public sealed class CollectorData(string pipeName) : IAuditorData
+{
+    private const int PageSize = 2000;
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
+
+    public string SourceName => "collector";
+
+    public Task<StatusInfo> StatusAsync(CancellationToken ct) => Query<StatusInfo>(PipeVerbs.Status, [], ct);
+
+    public async Task<IReadOnlyList<ConnectionRow>> ConnectionsAsync(TimeSpan since, int max, IProgress<int>? progress, CancellationToken ct)
+    {
+        // Paged: one response is limited to 4 MiB. Rows that move between pages while new flows
+        // arrive are de-duplicated by flow ID.
+        var rows = new List<ConnectionRow>();
+        var seen = new HashSet<long>();
+        for (int offset = 0; rows.Count < max; offset += PageSize)
+        {
+            var page = await Query<List<ConnectionRow>>(PipeVerbs.Connections, new()
+            {
+                ["since"] = Since(since),
+                ["limit"] = Math.Min(PageSize, max - rows.Count).ToString(CultureInfo.InvariantCulture),
+                ["offset"] = offset.ToString(CultureInfo.InvariantCulture),
+            }, ct);
+            rows.AddRange(page.Where(r => seen.Add(r.FlowId)));
+            progress?.Report(rows.Count);
+            if (page.Count < PageSize) break;
+        }
+        return rows;
+    }
+
+    public async Task<IReadOnlyList<TrafficPoint>> TrafficAsync(TimeSpan since, CancellationToken ct) =>
+        await Query<List<TrafficPoint>>(PipeVerbs.Traffic, new() { ["since"] = Since(since) }, ct);
+
+    public async Task<IReadOnlyList<TopRow>> TopAsync(string by, TimeSpan since, int limit, CancellationToken ct) =>
+        await Query<List<TopRow>>(PipeVerbs.Top, new() { ["by"] = by, ["since"] = Since(since), ["limit"] = limit.ToString(CultureInfo.InvariantCulture) }, ct);
+
+    public Task<NewSinceInfo> NewSinceAsync(DateTime afterUtc, CancellationToken ct) =>
+        Query<NewSinceInfo>(PipeVerbs.NewSince, new() { ["after"] = new DateTimeOffset(afterUtc).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture) }, ct);
+
+    public Task<AssessmentInfo> AssessmentAsync(CancellationToken ct) => Query<AssessmentInfo>(PipeVerbs.Assessment, [], ct);
+
+    public async Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct) => await Query<List<RuleRow>>(PipeVerbs.Rules, [], ct);
+
+    public async Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, CancellationToken ct) =>
+        await Query<List<RuleTrafficRow>>(PipeVerbs.RuleTraffic, new() { ["rule"] = ruleId, ["since"] = "30d", ["limit"] = "500" }, ct);
+
+    public async Task<IReadOnlyList<RuleUsageRow>> RuleUsageAsync(string ruleId, CancellationToken ct) =>
+        await Query<List<RuleUsageRow>>(PipeVerbs.RuleUsage, new() { ["rule"] = ruleId }, ct);
+
+    public Task<ExposureInfo> ExposureAsync(CancellationToken ct) => Query<ExposureInfo>(PipeVerbs.Exposure, [], ct);
+
+    public async Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct) =>
+        await Query<List<BlockedRow>>(PipeVerbs.Blocked, new() { ["since"] = Since(since), ["limit"] = "5000" }, ct);
+
+    public Task<CoverageInfo> CoverageAsync(CancellationToken ct) => Query<CoverageInfo>(PipeVerbs.Coverage, [], ct);
+
+    /// <summary>"90m", "24h", "30d": the form the server accepts.</summary>
+    private static string Since(TimeSpan span) =>
+        span.TotalDays >= 1 && span.TotalDays == Math.Floor(span.TotalDays) ? $"{(int)span.TotalDays}d"
+        : span.TotalHours >= 1 && span.TotalHours == Math.Floor(span.TotalHours) ? $"{(int)span.TotalHours}h"
+        : $"{Math.Max(1, (int)span.TotalMinutes)}m";
+
+    private async Task<T> Query<T>(string verb, Dictionary<string, string> args, CancellationToken ct)
+    {
+        try
+        {
+            return await Task.Run(async () =>
+            {
+                using var client = CollectorClient.Connect(pipeName, ConnectTimeout);
+                var data = await client.QueryAsync(verb, args, ct).ConfigureAwait(false);
+                return data.Deserialize<T>(PipeJson.Options) ?? throw new DataUnavailableException($"The collector returned no data for {verb}.");
+            }, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new DataUnavailableException($"The {ProductInfo.Name} collector is not running or not reachable (pipe {pipeName}).", ex);
+        }
+        catch (IOException ex)
+        {
+            throw new DataUnavailableException($"Could not read from the collector: {ex.Message}", ex);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw new DataUnavailableException("This account may not read the collector's pipe. The collector grants access to one configured user and to administrators.", ex);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The server answered with an error message (for example "try again in a minute").
+            throw new DataUnavailableException(ex.Message, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new DataUnavailableException($"The collector's answer to {verb} could not be read; the app and collector versions may differ. {ex.Message}", ex);
+        }
+    }
+}

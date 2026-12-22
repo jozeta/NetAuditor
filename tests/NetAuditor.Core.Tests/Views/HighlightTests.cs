@@ -36,6 +36,22 @@ public class HighlightTests
     public void Unknown_signature_is_not_called_unsigned()
     {
         Assert.DoesNotContain(H(Activity(signature: null, connections: ("93.184.216.34", 443, T0, false))), x => x.Kind == HighlightKind.NotSigned);
+        Assert.DoesNotContain(H(Activity(signature: "NotChecked", connections: ("93.184.216.34", 443, T0, false))), x => x.Kind == HighlightKind.NotSigned);
+        Assert.DoesNotContain(H(Activity(signature: "Error", connections: ("93.184.216.34", 443, T0, false))), x => x.Kind == HighlightKind.NotSigned);
+        Assert.Contains(H(Activity(signature: "Invalid", connections: ("93.184.216.34", 443, T0, false))), x => x.Kind == HighlightKind.NotSigned);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\a\AppData\Local\x.exe", true)]
+    [InlineData(@"C:\ProgramData\x\x.exe", true)]
+    [InlineData(@"D:\Users\a\x.exe", true)]
+    [InlineData(@"C:\Windows\Temp\x.exe", true)]
+    [InlineData(@"C:\Program Files\x\x.exe", false)]
+    [InlineData(@"C:\Windows\System32\x.exe", false)]
+    [InlineData(@"System", false)]
+    public void Usually_writable_locations(string path, bool expected)
+    {
+        Assert.Equal(expected, ReviewHighlighter.IsUsuallyUserWritable(path));
     }
 
     [Fact]

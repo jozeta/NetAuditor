@@ -16,10 +16,12 @@ public sealed record ActivityConnection(IPAddress Remote, int RemotePort, DateTi
 public sealed record AppActivity
 {
     public string? ProgramPath { get; init; }
-    /// <summary>"Valid", "NotSigned", … as the collector recorded it; null = not checked yet.</summary>
+    /// <summary>"Valid", "NotSigned", "Invalid", … as the collector recorded it; null, "NotChecked" or "Error" = not known.</summary>
     public string? SignatureStatus { get; init; }
     /// <summary>True when a non-administrator can change the file or its folder; null = not known.</summary>
     public bool? PathUserWritable { get; init; }
+    /// <summary>How <see cref="PathUserWritable"/> was decided: "checked" (the file's ACL) or "location" (the folder it is in).</summary>
+    public string PathWritableBasis { get; init; } = "checked";
     public ImmutableArray<ActivityConnection> Connections { get; init; } = [];
 }
 
@@ -47,19 +49,34 @@ public static class ReviewHighlighter
     /// <summary>Minimum connections to one destination before regularity means anything.</summary>
     public const int MinimumIntervalSamples = 6;
 
+    /// <summary>
+    /// True when the path is in a folder that standard users can normally write to (user profiles,
+    /// ProgramData, temp folders). A judgement by location only: the ACL is not read.
+    /// </summary>
+    public static bool IsUsuallyUserWritable(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length < 3 || path[1] != ':') return false;
+        string p = path.ToUpperInvariant().Replace('/', '\\');
+        return p[2..].StartsWith(@"\USERS\", StringComparison.Ordinal) || p[2..].StartsWith(@"\PROGRAMDATA\", StringComparison.Ordinal)
+               || p.Contains(@"\APPDATA\", StringComparison.Ordinal) || p.Contains(@"\TEMP\", StringComparison.Ordinal)
+               || p[2..].StartsWith(@"\WINDOWS\TEMP\", StringComparison.Ordinal);
+    }
+
     public static IReadOnlyList<Highlight> Find(AppActivity activity)
     {
         ArgumentNullException.ThrowIfNull(activity);
         var result = new List<Highlight>();
         string name = Path.GetFileName(activity.ProgramPath ?? "");
 
-        if (activity.SignatureStatus is { } sig && sig != "Valid")
+        if (activity.SignatureStatus is { } sig && sig is "NotSigned" or "Invalid")
             result.Add(new(HighlightKind.NotSigned, "Not validly signed",
                 $"The file's signature status is \"{sig}\". Unsigned software is common; check that you know where it came from."));
 
         if (activity.PathUserWritable == true)
             result.Add(new(HighlightKind.UserWritablePath, "Runs from a folder standard users can change",
-                $"{activity.ProgramPath}: a non-administrator account can replace this file, so a firewall rule for it also covers any replacement."));
+                activity.PathWritableBasis == "location"
+                    ? $"{activity.ProgramPath}: this folder is normally writable by a standard user (judged by location, not checked), so a firewall rule for this path would also cover a replacement."
+                    : $"{activity.ProgramPath}: a non-administrator account can replace this file, so a firewall rule for it also covers any replacement."));
 
         var external = activity.Connections.Where(c => AddressDecoding.IsPublic(c.Remote)).ToList();
 

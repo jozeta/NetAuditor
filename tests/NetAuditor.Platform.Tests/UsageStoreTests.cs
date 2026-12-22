@@ -145,6 +145,7 @@ public sealed class UsageStoreTests : IDisposable
         var news = q.NewSince(T0.AddDays(-1), 10);
         Assert.Equal(@"C:\new\b.exe", Assert.Single(news.Applications).Name);
         Assert.Equal("203.0.113.50", Assert.Single(news.Destinations).Name);
+        Assert.False(news.Applications[0].PathUnverified);
     }
 
     [Fact]

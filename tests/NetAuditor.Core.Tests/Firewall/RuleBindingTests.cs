@@ -60,6 +60,11 @@ public class RuleBindingTests
         var userDir = RuleBindingRater.Rate(Rule(@"C:\Users\a\AppData\Local\App\app.exe"), Env, null);
         Assert.Equal(BindingStrength.Weak, userDir.Strength);
 
+        // Protection not established (no facts, or the check failed): weak, never assumed protected.
+        Assert.Equal(BindingStrength.Weak, RuleBindingRater.Rate(Rule(@"%ProgramFiles%\App\app.exe"), Env, null).Strength);
+        Assert.Equal(BindingStrength.Weak, RuleBindingRater.Rate(Rule(@"%ProgramFiles%\App\app.exe"), Env, new Files(null)).Strength);
+        Assert.Equal(BindingStrength.Weak, RuleBindingRater.Rate(Rule(@"%SystemRoot%\system32\svchost.exe", "Dnscache"), Env, new Files(null)).Strength);
+
         // Cannot be resolved: weak, and the reason says why.
         var unresolved = RuleBindingRater.Rate(Rule(@"%LOCALAPPDATA%\App\app.exe"), Env, null);
         Assert.Equal(BindingStrength.Weak, unresolved.Strength);
