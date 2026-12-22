@@ -45,6 +45,11 @@
 
             <TextBlock Text="Privacy" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
             <TextBlock TextWrapping="Wrap" IsTextSelectionEnabled="True" x:Name="PrivacyText" />
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <Button x:Name="ClearHistoryButton" Content="Clear history…" Click="OnClearHistory"
+                        ToolTipService.ToolTip="Delete the observed connections, DNS names and rule usage. Needs administrator approval." />
+                <TextBlock x:Name="ClearHistoryText" VerticalAlignment="Center" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
 
             <TextBlock Text="About" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
             <TextBlock x:Name="AboutText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />

@@ -50,6 +50,52 @@ public sealed partial class SettingsPage : Page, IAppPage
         ImportButton.IsEnabled = !l.IsSynthetic;
     }
 
+    /// <summary>
+    /// Clear-History.ps1 from the install folder. Only a copy under Program Files is used: that folder is writable
+    /// by administrators only, so nobody can swap the script that is about to run elevated.
+    /// </summary>
+    private static string? ClearHistoryScript()
+    {
+        string script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Clear-History.ps1"));
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) + Path.DirectorySeparatorChar;
+        return script.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase) && File.Exists(script) ? script : null;
+    }
+
+    private async void OnClearHistory(object sender, RoutedEventArgs e) => await App.Guard(async () =>
+    {
+        if (ClearHistoryScript() is not { } script)
+        {
+            ClearHistoryText.Text = "Available in an installed copy. Otherwise run installer\\Clear-History.ps1 as administrator.";
+            return;
+        }
+        var dialog = new ContentDialog
+        {
+            Title = "Clear history?",
+            Content = "This deletes every observed connection, DNS name, process and rule-usage record. Rule usage, "
+                + "New since and the ruleset proposal start again from nothing. Firewall backups and change records are kept, "
+                + "and the firewall itself does not change.\n\nWindows asks for administrator approval; a window shows what is deleted.",
+            PrimaryButtonText = "Clear history", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        try
+        {
+            // ShellExecute with "runas" is the documented way to ask for elevation. PowerShell by absolute path.
+            var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+            {
+                UseShellExecute = true, Verb = "runas", WorkingDirectory = Path.GetDirectoryName(script)!,
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Force",
+            };
+            using var process = System.Diagnostics.Process.Start(psi) ?? throw new System.ComponentModel.Win32Exception("PowerShell did not start.");
+            await process.WaitForExitAsync();
+            ClearHistoryText.Text = process.ExitCode == 0 ? "History cleared. The collector started a new history." : $"Clearing the history failed (exit code {process.ExitCode}).";
+            App.Connections.Invalidate();
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            ClearHistoryText.Text = "Not cleared: the administrator approval was declined.";
+        }
+    });
+
     private async void OnImportLocation(object sender, RoutedEventArgs e) => await App.Guard(async () =>
     {
         var path = await Pickers.OpenFileAsync(".mmdb", ".gz");

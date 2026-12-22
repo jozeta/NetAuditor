@@ -1,0 +1,112 @@
+# Installing and removing NetAuditor
+
+## Build the package
+
+On a build computer with the .NET 10 SDK:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\Build-Package.ps1            # x64
+powershell -ExecutionPolicy Bypass -File installer\Build-Package.ps1 -Platform arm64
+```
+
+The script writes `artifacts\package-<platform>\`. It refuses to overwrite an existing folder. It changes nothing on the build computer.
+
+| Folder | Contents |
+|---|---|
+| `App\` | WinUI app (self-contained), with `RuleHelper\` beside it |
+| `Collector\` | collector service (self-contained) |
+| `Cli\` | `netauditor.exe` command-line tool |
+| root | `Install.ps1`, `Uninstall.ps1`, `Clear-History.ps1` |
+
+`dotnet publish` leaves out the app's resource index (`NetAuditor.pri`) and its compiled XAML (`*.xbf`). Without them the window cannot open. The script copies them from the build output and stops with an error if they are missing.
+
+## Install
+
+Run as administrator, on the target computer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File <package>\Install.ps1 [-AllowedUser DOMAIN\name] [-RestrictPrivileges]
+```
+
+The script does the following:
+
+- It copies the package to `%ProgramFiles%\NetAuditor`. Only administrators can write there, so nobody else can replace RuleHelper or the scripts that run elevated.
+- It registers the `NetAuditorCollector` service:
+  - automatic start;
+  - restarts after a failure (three times, one minute apart);
+  - a quoted binary path;
+  - a service SID (`sc sidtype unrestricted`).
+- It lets one user's unelevated app read the collector's pipe. By default that is the user who runs the script. Give `-AllowedUser` when an administrator installs for someone else, because with an over-the-shoulder UAC prompt the "current user" is the administrator.
+- It adds a Start menu shortcut.
+
+The script refuses to run if the service or the install folder already exists.
+
+It does not change:
+
+- firewall rules or profiles;
+- audit policy;
+- the WFP net-event option;
+- the data folder.
+
+The collector creates `%ProgramData%\NetAuditor` itself, with access for SYSTEM and Administrators only. If the folder already exists with another owner or ACL, the collector moves it aside and reports that on the Coverage page.
+
+### Service account and privileges
+
+The collector runs as LocalSystem. A virtual service account was considered, because it would need fewer rights. It needs these:
+
+| Data source | Needs |
+|---|---|
+| Kernel-Network and DNS ETW sessions | Administrators or Performance Log Users, and `SeSystemProfilePrivilege` for kernel providers |
+| Security log (5157/5152, 4946–4950) | Event Log Readers or `SeSecurityPrivilege` |
+| Firewall configuration (CIM, `MSFT_NetFirewall*`) | Administrators for some stores |
+| Process image paths and signatures of other users' processes | `PROCESS_QUERY_LIMITED_INFORMATION`, which `SeDebugPrivilege` covers for protected processes |
+
+This combination has not been tested in the VM, so LocalSystem stays the default.
+
+`-RestrictPrivileges` limits the service's token to these privileges:
+
+- `SeChangeNotifyPrivilege`
+- `SeSecurityPrivilege`
+- `SeSystemProfilePrivilege`
+- `SeImpersonatePrivilege`
+- `SeCreateGlobalPrivilege`
+- `SeDebugPrivilege`
+
+Windows removes every other privilege of LocalSystem from the service's token.
+
+> **Unverified:** the privilege list has not been run in the VM. If a source shows as degraded on the Coverage page after you install with `-RestrictPrivileges`, uninstall and install again without the switch.
+
+## Clear history
+
+Settings → Privacy → **Clear history…** runs `%ProgramFiles%\NetAuditor\Clear-History.ps1` after the Windows administrator prompt. The app uses only a copy of the script under Program Files.
+
+You can also run it yourself as administrator.
+
+- It stops the collector, deletes `history.db*` (including any `NetAuditor.fallback-*` folder) and starts the collector again.
+- Firewall backups and change records are kept, because undo needs them.
+- The firewall does not change.
+
+## Uninstall
+
+Run as administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "%ProgramFiles%\NetAuditor\Uninstall.ps1" [-KeepHistory|-RemoveHistory] [-KeepRules|-RemoveRules]
+```
+
+Without switches, the script asks two questions.
+
+1. **History.** Should the observation database and this user's app settings be deleted? Firewall backups and change records are always kept in `%ProgramData%\NetAuditor`. Delete that folder yourself when you no longer need them.
+2. **Created rules.** This question only comes up when such rules exist. It covers rules in the local store whose group is `NetAuditor`; RuleHelper gives every rule it creates that group. Group Policy, MDM and all other rules are never touched. Before removing anything, the script:
+   - exports the firewall to `%ProgramData%\NetAuditor\backups\pre-uninstall-<time>.wfw` (restore it with `netsh advfirewall import`);
+   - if any profile blocks outbound connections by default, warns that removing the allow rules would cut programs off, and offers to set that default back to Allow. It never sets an inbound default to Allow.
+
+The script always:
+
+- stops and removes the service;
+- closes the app if it runs from the install folder;
+- removes the install folder and the shortcut.
+
+Pending automatic rollbacks, the scheduled tasks under `\NetAuditor\`, are left in place, because they protect a change you have not confirmed.
+
+> **Unverified:** `Install.ps1`, `Uninstall.ps1` and `Clear-History.ps1` have only been parse-checked, in PowerShell 7 and 5.1. They change services and the firewall, so they may only run in the disposable VM, never on the development computer. `Build-Package.ps1` was run, and the published app was started on synthetic data.

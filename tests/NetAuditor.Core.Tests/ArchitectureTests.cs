@@ -84,6 +84,20 @@ public partial class ArchitectureTests
         Assert.True(offenders.Count == 0, "Process started by bare name:\n" + string.Join("\n", offenders));
     }
 
+    /// <summary>The installer scripts name the product once; it must be the same name as ProductInfo.Name.</summary>
+    [Fact]
+    public void Installer_scripts_use_the_product_name()
+    {
+        var scripts = Directory.GetFiles(Path.Combine(RepoRoot(), "installer"), "*.ps1");
+        Assert.NotEmpty(scripts);
+        foreach (var script in scripts)
+        {
+            var line = File.ReadLines(script).FirstOrDefault(l => l.TrimStart().StartsWith("$Product =", StringComparison.Ordinal));
+            Assert.True(line is not null, $"{Path.GetFileName(script)} does not define $Product.");
+            Assert.Contains($"'{NetAuditor.Core.ProductInfo.Name}'", line, StringComparison.Ordinal);
+        }
+    }
+
     private static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
