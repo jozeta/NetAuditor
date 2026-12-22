@@ -67,7 +67,15 @@ public sealed partial class ConnectionsPage : Page, IAppPage
             var progress = new Progress<int>(n => CountText.Text = $"Loading… {Format.Count(n)} connections");
             var rows = await App.Data.ConnectionsAsync(Range, App.Settings.MaxConnections, progress, CancellationToken.None);
             var traffic = await App.Data.TrafficAsync(Range, CancellationToken.None);
-            var news = await App.Data.NewSinceAsync(App.PreviousVisitUtc, CancellationToken.None);
+            // The new-destination set only feeds highlights: if it cannot be read, the list still
+            // loads and the check is reported as incomplete.
+            NetAuditor.Core.Pipe.NewSinceInfo? news;
+            try { news = await App.Data.NewSinceAsync(App.PreviousVisitUtc, CancellationToken.None); }
+            catch (DataUnavailableException ex)
+            {
+                news = null;
+                MainWindow.Instance?.SetStatus($"New destinations could not be read ({ex.Message}); the new-destination check is incomplete.");
+            }
             (_all, _byProgram) = await Task.Run(() =>
             {
                 var items = rows.Select(r => new ConnectionItem(r)).ToList();
@@ -75,7 +83,7 @@ public sealed partial class ConnectionsPage : Page, IAppPage
                 return (items, byProgram);
             });
             _newAddresses = Explainer.AddressSet(news);
-            _newTruncated = news.Truncated;
+            _newTruncated = news?.Truncated ?? true;
             Chart.SetData([.. traffic.Select(t => (t.HourUtc.ToLocalTime(), (double)(t.BytesSent + t.BytesReceived)))], "Traffic per hour",
                 v => Format.Bytes((long)v), d => d.ToString("g", CultureInfo.CurrentCulture));
             ChartLabel.Text = "Traffic per hour (bytes counted in the hour they were seen)";

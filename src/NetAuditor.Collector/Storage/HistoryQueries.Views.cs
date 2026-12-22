@@ -29,9 +29,28 @@ public sealed partial class HistoryQueries
             WHERE f.remote_addr NOT LIKE '127.%' AND f.remote_addr <> '::1'
             GROUP BY f.remote_addr HAVING MIN(f.first_seen_ms) > $after ORDER BY 2 DESC LIMIT $limit;
             """, after, limit + 1);
-        // One extra row was read to tell whether the lists are complete.
+        // One extra row was read to tell whether the lists are complete. Names (paths can be long) are
+        // also held to a character budget so the answer stays well under the pipe's 4 MiB limit.
         bool truncated = apps.Count > limit || hosts.Count > limit;
-        return new NewSinceInfo(afterUtc, [.. apps.Take(limit)], [.. hosts.Take(limit)], truncated);
+        int budget = NewSinceCharacterBudget;
+        var keptHosts = Within(hosts.Take(limit), ref budget, ref truncated); // addresses first: the highlights use them
+        var keptApps = Within(apps.Take(limit), ref budget, ref truncated);
+        return new NewSinceInfo(afterUtc, keptApps, keptHosts, truncated);
+    }
+
+    /// <summary>Characters of names allowed in one new-since answer (about 1 MiB of UTF-16, under 2 MiB as JSON).</summary>
+    public const int NewSinceCharacterBudget = 512 * 1024;
+
+    private static List<NewItem> Within(IEnumerable<NewItem> items, ref int budget, ref bool truncated)
+    {
+        var kept = new List<NewItem>();
+        foreach (var item in items)
+        {
+            if (item.Name.Length > budget) { truncated = true; break; }
+            budget -= item.Name.Length;
+            kept.Add(item);
+        }
+        return kept;
     }
 
     private static List<NewItem> Read(Microsoft.Data.Sqlite.SqliteConnection c, string sql, long after, int limit)

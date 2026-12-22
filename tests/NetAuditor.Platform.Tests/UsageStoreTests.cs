@@ -150,6 +150,7 @@ public sealed class UsageStoreTests : IDisposable
         var limited = q.NewSince(T0.AddDays(-3), 1); // two addresses are new since then; only one fits
         Assert.True(limited.Truncated);
         Assert.Single(limited.Destinations);
+        Assert.True(HistoryQueries.NewSinceCharacterBudget * 2 < NetAuditor.Core.Pipe.PipeFraming.MaxResponseBytes); // UTF-16 worst case fits
     }
 
     [Fact]
