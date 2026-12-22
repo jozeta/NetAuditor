@@ -160,16 +160,67 @@ internal static class ChangeApplier
     }
 
     /// <summary>
-    /// The elevated child gets the user's environment, which a standard user can change (HKCU\Environment).
-    /// Variables that make a process load other code are removed, and modules load only from System32.
+    /// The elevated child does not inherit RuleHelper's environment, which a standard user can influence
+    /// (HKCU\Environment). It gets an allowlist built from Windows APIs, not from environment values:
+    /// no profiler, startup-hook or module-path variable can reach it.
     /// </summary>
-    private static void ScrubEnvironment(ProcessStartInfo psi)
+    internal static void ScrubEnvironment(ProcessStartInfo psi)
     {
-        string[] prefixes = ["COR_", "CORECLR_", "COMPLUS_", "DOTNET_", "PSEXECUTIONPOLICY"];
-        foreach (var key in psi.Environment.Keys.ToList())
-            if (prefixes.Any(p => key.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
-                psi.Environment.Remove(key);
-        psi.Environment["PSModulePath"] = SystemTool("WindowsPowerShell", "v1.0", "Modules");
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string system = Environment.SystemDirectory;
+        var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SystemRoot"] = windows,
+            ["windir"] = windows,
+            ["SystemDrive"] = Path.GetPathRoot(windows)!.TrimEnd('\\'),
+            ["ComSpec"] = Path.Combine(system, "cmd.exe"),
+            ["PATHEXT"] = ".COM;.EXE;.BAT;.CMD",
+            ["Path"] = string.Join(';', system, windows, Path.Combine(system, "Wbem"), Path.Combine(system, "WindowsPowerShell", "v1.0")),
+            ["PSModulePath"] = Path.Combine(system, "WindowsPowerShell", "v1.0", "Modules"),
+            ["TEMP"] = Path.Combine(windows, "Temp"),
+            ["TMP"] = Path.Combine(windows, "Temp"),
+            ["ProgramData"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            ["ALLUSERSPROFILE"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            ["ProgramFiles"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            ["ProgramFiles(x86)"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            ["CommonProgramFiles"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),
+            ["USERPROFILE"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ["APPDATA"] = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            ["LOCALAPPDATA"] = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            ["COMPUTERNAME"] = Environment.MachineName,
+            ["USERNAME"] = Environment.UserName,
+            ["USERDOMAIN"] = Environment.UserDomainName,
+            ["NUMBER_OF_PROCESSORS"] = Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture),
+            ["PROCESSOR_ARCHITECTURE"] = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
+            {
+                System.Runtime.InteropServices.Architecture.Arm64 => "ARM64",
+                System.Runtime.InteropServices.Architecture.X86 => "x86",
+                _ => "AMD64",
+            },
+            ["OS"] = "Windows_NT",
+        };
+        psi.Environment.Clear();
+        foreach (var (key, value) in clean) if (!string.IsNullOrEmpty(value)) psi.Environment[key] = value;
+    }
+
+    /// <summary>
+    /// Variables that make a .NET process load other code (profilers, startup hooks, another runtime). By the
+    /// time RuleHelper's code runs such code may already be loaded, so this is a best-effort tripwire: it
+    /// stops RuleHelper from going on in an environment someone prepared, and says so.
+    /// </summary>
+    public static IReadOnlyList<string> SuspiciousEnvironment()
+    {
+        string[] exact = ["COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "CORECLR_ENABLE_PROFILING", "CORECLR_PROFILER",
+            "CORECLR_PROFILER_PATH", "CORECLR_PROFILER_PATH_64", "CORECLR_PROFILER_PATH_ARM64", "DOTNET_STARTUP_HOOKS", "DOTNET_ROOT",
+            "DOTNET_ROOT(x86)", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_ADDITIONAL_DEPS", "DOTNET_SHARED_STORE"];
+        var found = new List<string>();
+        foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+        {
+            string key = (string)e.Key;
+            if (exact.Contains(key, StringComparer.OrdinalIgnoreCase) || key.StartsWith("COMPlus_", StringComparison.OrdinalIgnoreCase))
+                found.Add(key);
+        }
+        return found;
     }
 
     /// <summary>Starts a system tool by absolute path, never through PATH or the current directory (CWE-426).</summary>

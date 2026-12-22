@@ -196,3 +196,20 @@ public class FirewallWriteTests
         return (p.ExitCode, output);
     }
 }
+
+public class EnvironmentTests
+{
+    [Fact]
+    public void Child_processes_get_an_allowlisted_environment_only()
+    {
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+        psi.Environment["COR_ENABLE_PROFILING"] = "1";
+        psi.Environment["DOTNET_STARTUP_HOOKS"] = @"C:\evil.dll";
+        psi.Environment["PSModulePath"] = @"C:\Users\x\Documents\WindowsPowerShell\Modules";
+        ChangeApplier.ScrubEnvironment(psi);
+        Assert.False(psi.Environment.ContainsKey("COR_ENABLE_PROFILING"));
+        Assert.False(psi.Environment.ContainsKey("DOTNET_STARTUP_HOOKS"));
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "Modules"), psi.Environment["PSModulePath"]);
+        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.Windows), psi.Environment["SystemRoot"]);
+    }
+}

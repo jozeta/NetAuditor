@@ -51,6 +51,13 @@ public class RuleDraftTests
     }
 
     [Fact]
+    public void A_script_host_may_reach_a_narrow_destination()
+    {
+        var d = Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["203.0.113.0/24", "2001:db8::/48"] });
+        Assert.DoesNotContain(RuleDraftValidator.Validate(d), p => p.IsError);
+    }
+
+    [Fact]
     public void A_sound_draft_has_no_errors() => Assert.DoesNotContain(RuleDraftValidator.Validate(Draft()), p => p.IsError);
 
     [Theory]
@@ -70,6 +77,10 @@ public class RuleDraftTests
     [InlineData("script host to all IPv4")]
     [InlineData("script host to Any")]
     [InlineData("script host to the internet")]
+    [InlineData("script host to all IPv4 as a range")]
+    [InlineData("script host to half the internet")]
+    [InlineData("script host to a /8")]
+    [InlineData("script host to all global IPv6")]
     [InlineData("svchost with Any service")]
     [InlineData("any service")]
     public void Invalid_drafts_are_refused(string what)
@@ -92,6 +103,10 @@ public class RuleDraftTests
             "script host to all IPv4" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["0.0.0.0/0"] }),
             "script host to Any" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["Any"] }),
             "script host to the internet" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["Internet"] }),
+            "script host to all IPv4 as a range" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["1.0.0.0-255.255.255.255"] }),
+            "script host to half the internet" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["0.0.0.0/1"] }),
+            "script host to a /8" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["10.0.0.0/8"] }),
+            "script host to all global IPv6" => Draft(x => x with { Program = @"%SystemRoot%\System32\cmd.exe", RemoteAddresses = ["2000::/3"] }),
             "svchost with Any service" => Draft(x => x with { Program = @"%SystemRoot%\System32\svchost.exe", Service = " any " }),
             "any service" => Draft(x => x with { Service = "*" }),
             _ => throw new ArgumentException(what),
@@ -473,6 +488,10 @@ public class PowerShellTests
         int register = script.IndexOf("Register-FirewallRollback $RollbackTask", StringComparison.Ordinal);
         Assert.True(check > 0 && check < register);
         Assert.Contains("if (-not $state.Backup) { $state.Backup = $Backup }", script, StringComparison.Ordinal);
+        // A finished rollback is not mistaken for a pending one, and confirming checks the defaults really are Block.
+        Assert.Contains("Get-ScheduledTaskInfo", script, StringComparison.Ordinal);
+        Assert.Contains("Test-DefaultsApplied", script, StringComparison.Ordinal);
+        Assert.Contains("if ($DefaultsSkipped) {", script, StringComparison.Ordinal);
     }
 
     [Fact]

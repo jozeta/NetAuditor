@@ -189,6 +189,16 @@ public static class PowerShellWriter
                 }
             }
 
+            # 'Pending' = registered and not yet run; 'Ran' = it already restored the backup; 'None' = no task.
+            function Get-FirewallRollbackState([string]$TaskName) {
+                $task = Get-ScheduledTask -TaskName $TaskName -TaskPath $RollbackTaskPath -ErrorAction SilentlyContinue
+                if (-not $task) { return 'None' }
+                $info = Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath $RollbackTaskPath
+                # A task that never ran reports a last run time in 1999.
+                if ($info.LastRunTime -and $info.LastRunTime.Year -ge 2000) { return 'Ran' }
+                return 'Pending'
+            }
+
             function Unregister-FirewallRollback([string]$TaskName) {
                 Unregister-ScheduledTask -TaskName $TaskName -TaskPath $RollbackTaskPath -Confirm:$false -ErrorAction SilentlyContinue
             }
@@ -278,6 +288,7 @@ public static class PowerShellWriter
             $Skipped = New-Object Collections.Generic.List[string]
             $Failed  = New-Object Collections.Generic.List[string]
             $StateFile = $null
+            $DefaultsSkipped = $false
 
             function Get-ExportState {
                 if (-not $script:StateFile -or -not (Test-Path -LiteralPath $script:StateFile)) {
@@ -292,9 +303,40 @@ public static class PowerShellWriter
             """);
 
         if (defaults)
+        {
+            sb.Append("$Defaults = @(");
+            var items = new List<string>();
+            foreach (var p in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public })
+            {
+                if (r.DefaultDenyOutbound.HasFlag(p)) items.Add($"@{{ Profile = {PsEscaper.SingleQuoted(p.ToString())}; Direction = 'Outbound' }}");
+                if (r.DefaultDenyInbound.HasFlag(p)) items.Add($"@{{ Profile = {PsEscaper.SingleQuoted(p.ToString())}; Direction = 'Inbound' }}");
+            }
+            sb.Append(string.Join(", ", items)).AppendLine(")");
+            sb.Append("$RollbackMinutes = ").AppendLine(Num(r.RollbackMinutes));
             sb.AppendLine("""
-                # ---- -ConfirmWorking: cancel the timed rollback and stop.
+                function Test-DefaultsApplied {
+                    foreach ($d in $Defaults) {
+                        $p = Get-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore
+                        $value = if ($d.Direction -eq 'Outbound') { [string]$p.DefaultOutboundAction } else { [string]$p.DefaultInboundAction }
+                        if ($value -ne 'Block') { return $false }
+                    }
+                    return $true
+                }
+
+                # ---- -ConfirmWorking: cancel the timed rollback, only while it is pending and the defaults are in place.
                 if ($ConfirmWorking) {
+                    switch (Get-FirewallRollbackState $RollbackTask) {
+                        'None' { Write-Warning 'There is no pending rollback for this export. Nothing to confirm.'; exit 1 }
+                        'Ran'  {
+                            Unregister-FirewallRollback $RollbackTask
+                            Write-Warning 'The rollback already ran: the previous firewall configuration was restored. Run the script again to retry.'
+                            exit 1
+                        }
+                    }
+                    if (-not (Test-DefaultsApplied)) {
+                        Write-Warning 'The profile defaults are not Block, so there is nothing to keep. The rollback stays registered.'
+                        exit 1
+                    }
                     if ($Cmdlet.ShouldProcess($RollbackTask, 'Cancel the timed rollback')) {
                         Unregister-FirewallRollback $RollbackTask
                         Write-Host 'The rollback was cancelled. The new firewall configuration stays.'
@@ -302,6 +344,7 @@ public static class PowerShellWriter
                     return
                 }
                 """);
+        }
 
         // -Remove
         sb.AppendLine("""
@@ -417,22 +460,17 @@ public static class PowerShellWriter
         if (defaults)
         {
             sb.AppendLine("# ---- Profile defaults: last, and only with a registered rollback.");
-            sb.Append("$Defaults = @(");
-            var items = new List<string>();
-            foreach (var p in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public })
-            {
-                if (r.DefaultDenyOutbound.HasFlag(p)) items.Add($"@{{ Profile = {PsEscaper.SingleQuoted(p.ToString())}; Direction = 'Outbound' }}");
-                if (r.DefaultDenyInbound.HasFlag(p)) items.Add($"@{{ Profile = {PsEscaper.SingleQuoted(p.ToString())}; Direction = 'Inbound' }}");
-            }
-            sb.Append(string.Join(", ", items)).AppendLine(")");
-            sb.Append("$RollbackMinutes = ").AppendLine(Num(r.RollbackMinutes));
             sb.AppendLine("""
+                $rollbackState = Get-FirewallRollbackState $RollbackTask
+                if ($rollbackState -eq 'Ran') { Unregister-FirewallRollback $RollbackTask; $rollbackState = 'None' }   # an old, finished rollback
                 if ($Failed.Count -gt 0) {
                     Write-Warning 'Some rules failed, so the profile defaults were not changed. Fix the failures and run the script again.'
-                } elseif (Get-ScheduledTask -TaskName $RollbackTask -TaskPath $RollbackTaskPath -ErrorAction SilentlyContinue) {
+                    $DefaultsSkipped = $true
+                } elseif ($rollbackState -eq 'Pending') {
                     # A pending rollback must keep restoring the configuration from before the first run;
                     # replacing it with a backup taken now would make it restore the new configuration.
                     Write-Warning 'A timed rollback from an earlier run is still pending. Run the script with -ConfirmWorking to keep the change, or wait for the rollback, then run it again.'
+                    $DefaultsSkipped = $true
                 } elseif ($Cmdlet.ShouldProcess(($Defaults | ForEach-Object { '{0} {1}' -f $_.Profile, $_.Direction }) -join ', ', 'Set the default action to Block')) {
                     if ($Backup) { Register-FirewallRollback $RollbackTask $Backup $RollbackMinutes }
                     $state = Get-ExportState
@@ -462,6 +500,7 @@ public static class PowerShellWriter
             Write-Host ''
             Write-Host ('Created: {0}   Skipped (already present): {1}   Failed: {2}' -f $Created.Count, $Skipped.Count, $Failed.Count)
             if ($Failed.Count -gt 0) { Write-Host ('Failed: ' + ($Failed -join '; ')); exit 1 }
+            if ($DefaultsSkipped) { Write-Host 'The profile defaults were NOT changed.'; exit 1 }
             """);
         return sb.ToString();
     }

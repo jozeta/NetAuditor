@@ -6,7 +6,7 @@ namespace NetAuditor.Core.Planning;
 /// <summary>One observed connection, as the history preview needs it.</summary>
 public sealed record HistoryFlow(
     string? Program, string? Service, RuleDirection Direction, int Protocol, IPAddress? RemoteAddress, int? RemotePort, int? LocalPort,
-    FirewallProfiles Profile, string? PackageSid = null, long Count = 1);
+    FirewallProfiles Profile, string? PackageSid = null, long Count = 1, bool PathUnverified = false);
 
 public enum DraftRelationKind
 {
@@ -24,7 +24,11 @@ public enum DraftRelationKind
 
 public sealed record DraftRelation(string RuleId, string DisplayName, RuleOrigin Origin, DraftRelationKind Kind, bool Certain, string Text);
 
-public sealed record ProgramCount(string Program, long Connections);
+/// <summary>Connections per program. An event-only (unverified) path is counted apart from the same verified path.</summary>
+public sealed record ProgramCount(string Program, long Connections, bool PathUnverified = false)
+{
+    public string Label => PathUnverified ? Program + " [unverified path]" : Program;
+}
 
 /// <summary>What the draft would have matched in the history: counts per program, and programs other than the intended one.</summary>
 public sealed record DraftPreview(long Evaluated, long Matched, long Unknown, IReadOnlyList<ProgramCount> Programs, IReadOnlyList<ProgramCount> OtherPrograms);
@@ -71,7 +75,7 @@ public static class DraftChecker
         string? ruleProgram = ProgramPaths.Normalize(rule.Program, environment);
         string? intended = ProgramPaths.Normalize(intendedProgram ?? draft.Program, environment);
         long evaluated = 0, matched = 0, unknown = 0;
-        var perProgram = new Dictionary<string, (string Shown, long Count)>(StringComparer.Ordinal);
+        var perProgram = new Dictionary<(string Path, bool Unverified), (string Shown, long Count)>();
         foreach (var f in flows)
         {
             if (f.Direction != draft.Direction || (f.Profile & rule.Profiles) == 0) continue;
@@ -86,14 +90,16 @@ public static class DraftChecker
             {
                 case Match.Yes:
                     matched += f.Count;
-                    string key = program ?? "";
+                    var key = (program ?? "", f.PathUnverified || f.Program is null);
                     perProgram[key] = (f.Program ?? "(unknown program)", perProgram.GetValueOrDefault(key).Count + f.Count);
                     break;
                 case Match.Unknown: unknown += f.Count; break;
             }
         }
-        var programs = perProgram.OrderByDescending(kv => kv.Value.Count).Select(kv => (kv.Key, new ProgramCount(kv.Value.Shown, kv.Value.Count))).ToList();
-        return new DraftPreview(evaluated, matched, unknown, [.. programs.Select(p => p.Item2)],
-            [.. programs.Where(p => intended is null || p.Key != intended).Select(p => p.Item2)]);
+        var programs = perProgram.OrderByDescending(kv => kv.Value.Count)
+            .Select(kv => (kv.Key, Count: new ProgramCount(kv.Value.Shown, kv.Value.Count, kv.Key.Unverified))).ToList();
+        // An event-only path is never "the intended program": its identity is not verified.
+        return new DraftPreview(evaluated, matched, unknown, [.. programs.Select(p => p.Count)],
+            [.. programs.Where(p => intended is null || p.Key.Path != intended || p.Key.Unverified).Select(p => p.Count)]);
     }
 }

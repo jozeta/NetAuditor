@@ -198,10 +198,11 @@ public sealed partial class HistoryQueries
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT p.path, NULLIF(f.service, ''), f.direction, f.protocol, f.remote_addr, f.remote_port, f.local_port, f.profile, p.package, COUNT(*)
+            SELECT p.path, NULLIF(f.service, ''), f.direction, f.protocol, f.remote_addr, f.remote_port, f.local_port, f.profile, p.package, COUNT(*),
+                   (p.path IS NULL OR p.path_unverified = 1)
             FROM flow f JOIN process p ON p.id = f.process_id
             WHERE f.last_seen_ms >= $since AND f.direction IN (1, 2) AND f.profile IS NOT NULL
-            GROUP BY lower(COALESCE(p.path, '')), f.service, f.direction, f.protocol, f.remote_addr, f.remote_port,
+            GROUP BY lower(COALESCE(p.path, '')), (p.path IS NULL OR p.path_unverified = 1), f.service, f.direction, f.protocol, f.remote_addr, f.remote_port,
                      CASE WHEN f.direction = 2 THEN f.local_port ELSE 0 END, f.profile, p.package
             ORDER BY 10 DESC LIMIT $limit;
             """;
@@ -215,7 +216,7 @@ public sealed partial class HistoryQueries
             // An unparseable stored address stays unknown (null): the evaluator then treats address conditions as Unknown.
             var remote = System.Net.IPAddress.TryParse(r.GetString(4), out var parsed) ? parsed : null;
             rows.Add(new HistoryFlow(S(r, 0), S(r, 1), direction, r.GetInt32(3), remote, r.GetInt32(5), r.GetInt32(6),
-                (FirewallProfiles)r.GetInt32(7), S(r, 8), r.GetInt64(9)));
+                (FirewallProfiles)r.GetInt32(7), S(r, 8), r.GetInt64(9), r.GetInt64(10) == 1));
         }
         return rows;
     }

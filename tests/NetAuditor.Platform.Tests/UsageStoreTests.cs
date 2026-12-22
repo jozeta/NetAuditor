@@ -166,6 +166,11 @@ public sealed class UsageStoreTests : IDisposable
         };
         var preview = NetAuditor.Core.Planning.DraftChecker.Preview(draft, shapes, _ => null);
         Assert.Equal(601, preview.Matched); // 600 verified plus the event-only one at the same path
+        // The event-only connection is listed apart, never merged into the verified program.
+        Assert.Equal(600, preview.Programs.Single(p => !p.PathUnverified).Connections);
+        Assert.Equal(1, preview.Programs.Single(p => p.PathUnverified).Connections);
+        var withIntent = NetAuditor.Core.Planning.DraftChecker.Preview(draft, shapes, _ => null, @"C:\a\browser.exe");
+        Assert.True(Assert.Single(withIntent.OtherPrograms).PathUnverified);
     }
 
     [Fact]

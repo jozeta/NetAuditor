@@ -26,10 +26,10 @@ public class ScriptParseTests
         "Get-NetFirewallProfile", "Set-NetFirewallProfile", "Where-Object", "ForEach-Object", "Write-Host", "Write-Warning", "Write-Output",
         "Get-Content", "Set-Content", "ConvertFrom-Json", "ConvertTo-Json", "Remove-Item", "Get-Service",
         "New-ScheduledTaskAction", "New-ScheduledTaskTrigger", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet", "New-TimeSpan",
-        "Register-ScheduledTask", "Get-ScheduledTask", "Unregister-ScheduledTask",
+        "Register-ScheduledTask", "Get-ScheduledTask", "Get-ScheduledTaskInfo", "Unregister-ScheduledTask",
         // Functions the scripts define themselves.
         "Initialize-AdminFolder", "Initialize-StateFolder", "Backup-FirewallPolicy", "Get-LocalRuleExact", "Get-ExportState", "Save-ExportState",
-        "Test-RuleTarget", "Add-ExportRule", "Register-FirewallRollback", "Unregister-FirewallRollback", "Assert-CreatedByThisApp",
+        "Test-RuleTarget", "Add-ExportRule", "Register-FirewallRollback", "Unregister-FirewallRollback", "Get-FirewallRollbackState", "Test-DefaultsApplied", "Assert-CreatedByThisApp",
     };
 
     private static RuleDraft Hostile(string id) => new()

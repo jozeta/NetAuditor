@@ -192,18 +192,37 @@ public static partial class RuleDraftValidator
         return p;
     }
 
-    /// <summary>True for an empty list, "Any", all IPv4 or all IPv6 addresses, or the Internet keyword. Unparseable lists are reported elsewhere.</summary>
+    /// <summary>Largest destination a script-host allow rule may name: 65,536 IPv4 addresses (a /16) or an IPv6 /32.</summary>
+    public static readonly UInt128 MaxScriptHostV4 = (UInt128)1 << 16;
+    public static readonly UInt128 MaxScriptHostV6 = (UInt128)1 << 96;
+
+    private static readonly HashSet<string> BroadKeywords = new(StringComparer.OrdinalIgnoreCase) { "Any", "Internet", "Intranet", "IntranetRemoteAccess", "PlayToDevice" };
+
+    /// <summary>
+    /// True unless the list names a narrow destination: empty ("any"), any broad keyword, more than a /16 of IPv4
+    /// or more than a /32 of IPv6 counts as broad. Unparseable lists are reported by the parse check instead.
+    /// </summary>
     private static bool CoversAnyDestination(ImmutableArray<string> addresses)
     {
         try
         {
             var set = AddressSet.Parse(addresses);
-            var allV4 = IntervalSet.Range(0, uint.MaxValue);
-            var allV6 = IntervalSet.Range(0, UInt128.MaxValue);
-            return set.IsAny || allV4.IsSubsetOf(set.V4) || allV6.IsSubsetOf(set.V6)
-                || set.Keywords.Contains("Internet", StringComparer.OrdinalIgnoreCase);
+            return set.IsAny || set.IsEffectivelyAny || set.Keywords.Any(BroadKeywords.Contains)
+                || Size(set.V4) > MaxScriptHostV4 || Size(set.V6) > MaxScriptHostV6;
         }
         catch (FormatException) { return false; }
+    }
+
+    private static UInt128 Size(IntervalSet set)
+    {
+        UInt128 total = 0;
+        foreach (var (lo, hi) in set.Ranges)
+        {
+            UInt128 n = hi - lo;
+            if (n == UInt128.MaxValue || total > UInt128.MaxValue - n - 1) return UInt128.MaxValue;
+            total += n + 1;
+        }
+        return total;
     }
 
     internal static string FileName(string path)

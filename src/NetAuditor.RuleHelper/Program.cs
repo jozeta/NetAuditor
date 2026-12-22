@@ -14,6 +14,10 @@ internal static class Program
     private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (ChangeApplier.SuspiciousEnvironment() is { Count: > 0 } suspicious)
+            return Fail("RuleHelper will not run: this account's environment sets variables that make .NET programs load extra code ("
+                        + string.Join(", ", suspicious) + "). Programs you did not intend could run with administrator rights. "
+                        + "Remove these variables (System Properties, Environment Variables) and try again.");
         if (!CimFirewallReader.IsElevated())
             return Fail("RuleHelper must run as administrator. Start it from the app, which asks Windows for permission.");
         if (args.Length != 2 || args[0] != "--change-set")
