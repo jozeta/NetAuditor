@@ -14,8 +14,39 @@ $Service = "${Product}Collector"
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this script as administrator.' }
 
+# Folder paths come from the known-folder API, never from $env: an elevated process inherits the user's own
+# environment (HKCU\Environment overrides the system value), so an unelevated program could redirect them.
+$ProgramData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+
+# A folder this script may delete from or write to while elevated: a real folder (not a junction or symbolic
+# link), owned by SYSTEM or Administrators, that no other account can write to. Anyone can create folders under
+# ProgramData, so a folder with the expected name proves nothing on its own.
+function Test-TrustedFolder([string] $Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.PSIsContainer) { return $false }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    $acl = Get-Acl -LiteralPath $Path
+    $admins = 'S-1-5-18', 'S-1-5-32-544'
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $admins) { return $false }
+    $writes = [Security.AccessControl.FileSystemRights] 'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in $admins) { continue }
+        if ($rule.FileSystemRights -band $writes) { return $false }
+    }
+    return $true
+}
+
+# The data folder and the fallback folders the collector may have used, keeping only trusted ones.
+function Get-TrustedDataFolders {
+    $candidates = @(Join-Path $ProgramData $Product) + @(Get-ChildItem -LiteralPath $ProgramData -Directory -Filter "$Product.fallback-*" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    foreach ($c in $candidates) {
+        if (-not (Test-Path -LiteralPath $c)) { continue }
+        if (Test-TrustedFolder $c) { $c } else { Write-Warning "Skipped $c`: it is not a folder only administrators control. Remove it by hand after checking what it is." }
+    }
+}
+
 # The database is in the data folder, or in a fallback folder the collector chose when the data folder was not trusted.
-$folders = @(Join-Path $env:ProgramData $Product) + @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Filter "$Product.fallback-*" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+$folders = @(Get-TrustedDataFolders)
 $files = foreach ($f in $folders) { Get-ChildItem -LiteralPath $f -File -Filter 'history.db*' -ErrorAction SilentlyContinue }
 if (-not $files) { Write-Host 'There is no history to clear.'; return }
 

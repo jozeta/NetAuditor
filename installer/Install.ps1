@@ -42,7 +42,9 @@ if ($AllowedUser) {
 }
 if ($sid -notmatch '^S-1-5-21-[0-9-]+$') { throw "The allowed user must be a local or domain user account (got $sid)." }
 
-$target = Join-Path $env:ProgramFiles $Product
+# Known folders, never $env: the elevated process inherits the user's environment, which the user can change,
+# and a service binary in a folder the user can write to would run their code as SYSTEM.
+$target = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) $Product
 if (Get-Service -Name $Service -ErrorAction SilentlyContinue) { throw "$Service is already installed. Run Uninstall.ps1 first (it asks before removing anything you may want to keep)." }
 if (Test-Path -LiteralPath $target) { throw "$target exists. Run Uninstall.ps1 first, or remove the folder." }
 
@@ -63,7 +65,7 @@ if ($RestrictPrivileges) {
 }
 Start-Service -Name $Service
 
-$shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$Product.lnk"
+$shortcut = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) "$Product.lnk"
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($shortcut)
 $lnk.TargetPath = Join-Path $target "App\$Product.exe"

@@ -93,6 +93,20 @@ public class ScriptParseTests
         Defaults = [new(FirewallProfiles.Public, RuleDirection.Outbound, DefaultAction.Block), new(FirewallProfiles.Public, RuleDirection.Inbound, DefaultAction.Block)],
     };
 
+    /// <summary>
+    /// Elevated scripts must not take folder paths from the environment: under UAC with one account, the elevated
+    /// process inherits the user's own environment (HKCU\Environment overrides the system value), so an unelevated
+    /// program could redirect them. Known folders come from the system instead.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Scripts))]
+    public void Generated_script_takes_no_paths_from_the_environment(string kind)
+    {
+        string script = Build(kind);
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(script, @"\$env:(\w+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            Assert.Equal("PSModulePath", m.Groups[1].Value, ignoreCase: true);
+    }
+
     [Theory]
     [MemberData(nameof(Scripts))]
     public void Generated_script_parses_and_contains_only_expected_commands(string kind)

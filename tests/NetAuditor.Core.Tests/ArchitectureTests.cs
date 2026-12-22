@@ -98,6 +98,20 @@ public partial class ArchitectureTests
         }
     }
 
+    /// <summary>
+    /// The installer scripts run elevated and inherit the user's environment, which the user can change: folder
+    /// paths must come from the known-folder API, never from $env:.
+    /// </summary>
+    [Fact]
+    public void Installer_scripts_take_no_paths_from_the_environment()
+    {
+        foreach (var script in Directory.GetFiles(Path.Combine(RepoRoot(), "installer"), "*.ps1"))
+        {
+            var offending = File.ReadLines(script).Where(l => !l.TrimStart().StartsWith('#') && l.Contains("$env:", StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.True(offending.Count == 0, $"{Path.GetFileName(script)}: {string.Join(" | ", offending)}");
+        }
+    }
+
     private static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

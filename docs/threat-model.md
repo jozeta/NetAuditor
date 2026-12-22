@@ -109,6 +109,16 @@ The method: list the assets and trust boundaries, then for each boundary the thr
 
 - **Integrity of installed files.** Install goes into `%ProgramFiles%\NetAuditor` (administrator-write). The app starts RuleHelper and `Clear-History.ps1` only from there.
 - **Data folder pre-created by an attacker.** The collector checks the owner and ACL of `%ProgramData%\NetAuditor`. If they are wrong, it moves the folder aside, uses a fresh fallback folder and reports this on the Coverage page.
+- **Redirected paths.**
+  - With UAC on one account, an elevated process inherits the user's environment, and `HKCU\Environment` overrides the system values. So `$env:ProgramFiles` or `$env:ProgramData` could point an elevated script at a folder the user controls. A service binary installed there would run the user's code as SYSTEM.
+  - The installer scripts and the scripts RuleHelper runs therefore take folders from the known-folder API (`[Environment]::GetFolderPath`). Tests enforce this for both.
+- **Deleting from, or writing to, a folder another user prepared.** Anyone can create folders under ProgramData. Before deleting history or exporting a backup, the scripts check that the folder:
+  - is not a junction or symbolic link;
+  - is owned by SYSTEM or Administrators;
+  - grants write access to no other account.
+
+  They skip a folder that fails, and the uninstaller removes no rule if its backup folder fails.
+  - The uninstaller does not delete per-user app settings, because where a user's folders are is under that user's control.
 - **Uninstall removing too much.**
   - It removes only local-store rules in the `NetAuditor` group, after exporting the firewall.
   - It warns before leaving an outbound default Block without its allow rules.

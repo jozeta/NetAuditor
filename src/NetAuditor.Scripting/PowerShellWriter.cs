@@ -145,7 +145,8 @@ public static class PowerShellWriter
 
             # Every level below ProgramData is secured, so no other user can rename a folder in the chain.
             """);
-        sb.Append("$StateRoot = Join-Path $env:ProgramData ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.Name));
+        // The known folder, not $env:ProgramData: an elevated process inherits the user's environment, which the user can change.
+        sb.Append("$StateRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.Name));
         sb.AppendLine("""
             function Initialize-StateFolder([string]$Name) {
                 Initialize-AdminFolder $StateRoot

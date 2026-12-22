@@ -22,6 +22,37 @@ $Sys32 = [Environment]::SystemDirectory
 
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this script as administrator.' }
+# Folder paths come from the known-folder API, never from $env: an elevated process inherits the user's own
+# environment (HKCU\Environment overrides the system value), so an unelevated program could redirect them.
+$ProgramData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+
+# A folder this script may delete from or write to while elevated: a real folder (not a junction or symbolic
+# link), owned by SYSTEM or Administrators, that no other account can write to. Anyone can create folders under
+# ProgramData, so a folder with the expected name proves nothing on its own.
+function Test-TrustedFolder([string] $Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.PSIsContainer) { return $false }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    $acl = Get-Acl -LiteralPath $Path
+    $admins = 'S-1-5-18', 'S-1-5-32-544'
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $admins) { return $false }
+    $writes = [Security.AccessControl.FileSystemRights] 'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in $admins) { continue }
+        if ($rule.FileSystemRights -band $writes) { return $false }
+    }
+    return $true
+}
+
+# The data folder and the fallback folders the collector may have used, keeping only trusted ones.
+function Get-TrustedDataFolders {
+    $candidates = @(Join-Path $ProgramData $Product) + @(Get-ChildItem -LiteralPath $ProgramData -Directory -Filter "$Product.fallback-*" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    foreach ($c in $candidates) {
+        if (-not (Test-Path -LiteralPath $c)) { continue }
+        if (Test-TrustedFolder $c) { $c } else { Write-Warning "Skipped $c`: it is not a folder only administrators control. Remove it by hand after checking what it is." }
+    }
+}
+
 if ($KeepHistory -and $RemoveHistory) { throw 'Give -KeepHistory or -RemoveHistory, not both.' }
 if ($KeepRules -and $RemoveRules) { throw 'Give -KeepRules or -RemoveRules, not both.' }
 
@@ -33,8 +64,8 @@ function Ask([string] $question) {
     }
 }
 
-$dataDir = Join-Path $env:ProgramData $Product
-$target = Join-Path $env:ProgramFiles $Product
+$dataDir = Join-Path $ProgramData $Product
+$target = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) $Product
 $created = @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object { $_.Group -eq $Product })
 
 $removeHistory = if ($RemoveHistory) { $true } elseif ($KeepHistory) { $false } else { Ask 'Delete the observed history (connections, DNS names, rule usage)?' }
@@ -44,11 +75,15 @@ if ($created.Count -gt 0) {
     $removeRules = if ($RemoveRules) { $true } elseif ($KeepRules) { $false } else { Ask 'Remove these rules? Keeping them keeps the firewall as it is now' }
 }
 
-Set-Location -LiteralPath $env:TEMP   # not inside a folder this script removes
+Set-Location -LiteralPath $Sys32   # not inside a folder this script removes
 
 if ($removeRules) {
+    # The backup goes into the data folder only if administrators alone control it: otherwise another user could
+    # redirect where this elevated export writes. RuleHelper created and secured the folder with the first rule.
+    if (-not (Test-TrustedFolder $dataDir)) { throw "$dataDir is missing or not controlled by administrators only, so no backup could be made safely. No rule was removed." }
     $backups = Join-Path $dataDir 'backups'
-    New-Item -ItemType Directory -Path $backups -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $backups)) { New-Item -ItemType Directory -Path $backups | Out-Null }   # inherits the data folder's admin-only ACL
+    if (-not (Test-TrustedFolder $backups)) { throw "$backups is not controlled by administrators only. No rule was removed." }
     $backup = Join-Path $backups ("pre-uninstall-{0}.wfw" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     & (Join-Path $Sys32 'netsh.exe') advfirewall export $backup | Out-Null
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $backup)) { throw "The firewall backup failed; no rule was removed." }
@@ -75,14 +110,15 @@ if (Get-Service -Name $Service -ErrorAction SilentlyContinue) {
 
 # Close the app if it runs from the install folder, so its files can be removed.
 Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force
-Remove-Item -LiteralPath (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$Product.lnk") -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) "$Product.lnk") -ErrorAction SilentlyContinue
 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force; Write-Host "Removed $target." }
 
 if ($removeHistory) {
-    $folders = @($dataDir) + @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Filter "$Product.fallback-*" -ErrorAction SilentlyContinue | ForEach-Object FullName)
-    foreach ($f in $folders) { Get-ChildItem -LiteralPath $f -File -Filter 'history.db*' -ErrorAction SilentlyContinue | Remove-Item -Force }
-    Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA $Product) -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host 'Observed history and this user''s app settings deleted.'
+    foreach ($f in @(Get-TrustedDataFolders)) { Get-ChildItem -LiteralPath $f -File -Filter 'history.db*' -ErrorAction SilentlyContinue | Remove-Item -Force }
+    Write-Host 'Observed history deleted.'
+    # The app's per-user settings are not deleted here: this script runs elevated, and where a user's folders are is
+    # under that user's control. Delete them from the user's own session.
+    Write-Host "Each user's app settings remain in their %LOCALAPPDATA%\$Product folder; delete it from that user's session if wanted."
 }
 if (Test-Path -LiteralPath $dataDir) { Write-Host "Kept: firewall backups and change records in $dataDir. Delete the folder when you no longer need them." }
 if ($created.Count -gt 0 -and -not $removeRules) { Write-Host "Kept: $($created.Count) firewall rule(s) in the group $Product." }

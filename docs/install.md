@@ -30,7 +30,7 @@ powershell -ExecutionPolicy Bypass -File <package>\Install.ps1 [-AllowedUser DOM
 
 The script does the following:
 
-- It copies the package to `%ProgramFiles%\NetAuditor`. Only administrators can write there, so nobody else can replace RuleHelper or the scripts that run elevated.
+- It copies the package to `%ProgramFiles%\NetAuditor`. All three scripts find Program Files and ProgramData through the Windows known-folder API, never through environment variables, which the user can change even for an elevated process. Only administrators can write there, so nobody else can replace RuleHelper or the scripts that run elevated.
 - It registers the `NetAuditorCollector` service:
   - automatic start;
   - restarts after a failure (three times, one minute apart);
@@ -83,6 +83,7 @@ Settings → Privacy → **Clear history…** runs `%ProgramFiles%\NetAuditor\Cl
 You can also run it yourself as administrator.
 
 - It stops the collector, deletes `history.db*` (including any `NetAuditor.fallback-*` folder) and starts the collector again.
+- It deletes only from folders that only administrators control: not a junction, owned by SYSTEM or Administrators, and writable by no other account. It skips any other folder with a warning.
 - Firewall backups and change records are kept, because undo needs them.
 - The firewall does not change.
 
@@ -96,9 +97,9 @@ powershell -ExecutionPolicy Bypass -File "%ProgramFiles%\NetAuditor\Uninstall.ps
 
 Without switches, the script asks two questions.
 
-1. **History.** Should the observation database and this user's app settings be deleted? Firewall backups and change records are always kept in `%ProgramData%\NetAuditor`. Delete that folder yourself when you no longer need them.
+1. **History.** Should the observation database be deleted (from trusted folders only, as above)? Per-user app settings in `%LOCALAPPDATA%\NetAuditor` are left for each user to delete, because an elevated script should not trust where a user's folders are. Firewall backups and change records are always kept in `%ProgramData%\NetAuditor`. Delete that folder yourself when you no longer need them.
 2. **Created rules.** This question only comes up when such rules exist. It covers rules in the local store whose group is `NetAuditor`; RuleHelper gives every rule it creates that group. Group Policy, MDM and all other rules are never touched. Before removing anything, the script:
-   - exports the firewall to `%ProgramData%\NetAuditor\backups\pre-uninstall-<time>.wfw` (restore it with `netsh advfirewall import`);
+   - exports the firewall to `%ProgramData%\NetAuditor\backups\pre-uninstall-<time>.wfw` (restore it with `netsh advfirewall import`). If that folder is not controlled by administrators only, it stops without removing anything;
    - if any profile blocks outbound connections by default, warns that removing the allow rules would cut programs off, and offers to set that default back to Allow. It never sets an inbound default to Allow.
 
 The script always:
