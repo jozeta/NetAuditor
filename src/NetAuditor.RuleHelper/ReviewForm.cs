@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using NetAuditor.Core;
 using NetAuditor.Core.Changes;
@@ -18,6 +19,8 @@ internal sealed class ReviewForm : Form
     private readonly Button _apply = new() { Text = "&Apply", AutoSize = true, Enabled = false };
     private readonly Button _restore = new() { Text = "&Restore backup", AutoSize = true, Visible = false };
     private readonly Button _close = new() { Text = "&Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+    private readonly Button _keep = new() { Text = "Everything &works: keep it", AutoSize = true, Visible = false };
+    private readonly System.Windows.Forms.Timer _countdown = new() { Interval = 1000 };
     private ApplyResult? _result;
 
     public int ExitCode { get; private set; } = 1;
@@ -48,7 +51,7 @@ internal sealed class ReviewForm : Form
         _script.AccessibleName = "Script that will run";
 
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true };
-        buttons.Controls.AddRange([_close, _apply, _restore]);
+        buttons.Controls.AddRange([_close, _apply, _restore, _keep]);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(12) };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -62,6 +65,17 @@ internal sealed class ReviewForm : Form
 
         _apply.Click += async (_, _) => await ApplyAsync();
         _restore.Click += (_, _) => Restore();
+        _keep.Click += (_, _) => Keep();
+        _countdown.Tick += (_, _) => ShowCountdown();
+        FormClosing += (_, e) =>
+        {
+            // Closing without confirming is safe: the rollback still runs. Say so, once.
+            if (_result?.Record.RollbackPending(DateTime.UtcNow) == true && e.CloseReason == CloseReason.UserClosing
+                && MessageBox.Show(this, "You have not confirmed that everything works, so the previous configuration returns automatically at "
+                    + _result.Record.RollbackDueUtc!.Value.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)
+                    + ". You can still confirm from the app's Changes page until then. Close?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+                e.Cancel = true;
+        };
         ShowReview();
     }
 
@@ -151,6 +165,50 @@ internal sealed class ReviewForm : Form
         _status.Text = ok ? "Done. You can undo this change from the app's Changes page." : "Something did not work. You can restore the backup taken just before this change.";
         _restore.Visible = !ok;
         ExitCode = ok ? 0 : 2;
+        if (r.RollbackTask is not null)
+        {
+            // Default-deny is on: the user checks that what they need still works, or it is undone automatically.
+            _keep.Visible = ok;
+            _restore.Visible = true;
+            _restore.Text = "&Return now";
+            _changes.AppendText(Environment.NewLine + "Check now that what you need still works: open a website, check e-mail, use the programs you rely on. "
+                + "If you do nothing, the previous configuration returns automatically." + Environment.NewLine);
+            _countdown.Start();
+            ShowCountdown();
+        }
+    }
+
+    private void ShowCountdown()
+    {
+        if (_result?.Record is not { } r || r.RollbackDueUtc is not { } due) return;
+        if (!r.RollbackPending(DateTime.UtcNow))
+        {
+            _countdown.Stop();
+            if (r.RollbackConfirmedUtc is null && r.Status != ChangeStatus.RolledBack)
+                _status.Text = "The rollback time has passed: Windows is restoring the previous configuration.";
+            return;
+        }
+        var left = due - DateTime.UtcNow;
+        _status.Text = $"Automatic rollback in {(int)left.TotalMinutes}:{left.Seconds:00}. Confirm that everything works to keep the new configuration.";
+    }
+
+    private void Keep()
+    {
+        if (_result is null) return;
+        try
+        {
+            var updated = ChangeApplier.ConfirmWorking(_result.Record);
+            _result = _result with { Record = updated };
+            _countdown.Stop();
+            _keep.Enabled = false;
+            _status.Text = updated.Status == ChangeStatus.RolledBack
+                ? "Too late: the rollback had already run and the previous configuration is back."
+                : "Kept. The automatic rollback was removed. You can still undo this change from the app's Changes page.";
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or InvalidDataException)
+        {
+            _status.Text = "Could not confirm: " + e.Message + " The rollback is still scheduled.";
+        }
     }
 
     private void Restore()
@@ -165,7 +223,7 @@ internal sealed class ReviewForm : Form
             var (exit, output) = ChangeApplier.RestoreBackup(_result.Record);
             _status.Text = exit == 0 ? "The backup was restored." : $"Restoring failed (netsh exit code {exit}).";
             _changes.AppendText(Environment.NewLine + "Restore: " + output.Trim() + Environment.NewLine);
-            if (exit == 0) _restore.Enabled = false;
+            if (exit == 0) { _restore.Enabled = false; _keep.Enabled = false; _countdown.Stop(); }
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or InvalidDataException)
         {

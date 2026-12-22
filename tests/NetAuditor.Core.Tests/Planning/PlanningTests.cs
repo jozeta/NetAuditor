@@ -346,8 +346,13 @@ public class ChangeSetTests
     }
 
     [Fact]
-    public void Default_outbound_block_is_allowed() =>
-        Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.SetDefault(FirewallProfiles.Public, RuleDirection.Outbound, DefaultAction.Block)), State()));
+    public void Default_outbound_block_is_allowed_with_the_automatic_rollback()
+    {
+        Assert.Empty(ChangeSetValidator.Validate(Set(ChangeOperation.SetDefault(FirewallProfiles.Public, RuleDirection.Outbound, DefaultAction.Block)) with { RollbackMinutes = 10 }, State()));
+        // Without the automatic rollback, tightening a default is refused.
+        Assert.Contains(ChangeSetValidator.Validate(Set(ChangeOperation.SetDefault(FirewallProfiles.Public, RuleDirection.Outbound, DefaultAction.Block)), State()),
+            v => v.Contains("rollback", StringComparison.Ordinal));
+    }
 
     [Fact]
     public void Only_rules_this_app_created_can_be_removed_or_updated()

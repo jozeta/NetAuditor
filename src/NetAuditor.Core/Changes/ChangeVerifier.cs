@@ -114,6 +114,20 @@ public sealed record ChangeRecord
     /// <summary>Set on the record of a change set that a later change set undid.</summary>
     public string? UndoneBy { get; init; }
 
+    /// <summary>Name of the one-time SYSTEM task that restores <see cref="BackupId"/> unless the change is confirmed.</summary>
+    public string? RollbackTask { get; init; }
+    public DateTime? RollbackDueUtc { get; init; }
+    /// <summary>When the user confirmed that everything works and the rollback task was removed.</summary>
+    public DateTime? RollbackConfirmedUtc { get; init; }
+
+    /// <summary>The automatic rollback is still waiting: the user can confirm until it runs.</summary>
+    public bool RollbackPending(DateTime nowUtc) =>
+        RollbackTask is not null && RollbackConfirmedUtc is null && Status != ChangeStatus.RolledBack && RollbackDueUtc is { } due && nowUtc < due;
+
+    /// <summary>The rollback time has passed without a confirmation: Windows has most likely restored the backup.</summary>
+    public bool RollbackProbablyRan(DateTime nowUtc) =>
+        RollbackTask is not null && RollbackConfirmedUtc is null && Status != ChangeStatus.RolledBack && RollbackDueUtc is { } due && nowUtc >= due;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true, Converters = { new JsonStringEnumConverter() }, MaxDepth = 16,

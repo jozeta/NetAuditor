@@ -122,6 +122,20 @@ internal static class ChangeApplier
         // The undo plan comes from the state read just before the change.
         var undo = UndoPlanner.Plan(set, fresh, backupId);
 
+        // Automatic rollback (prompt §8 step 6): registered before anything changes, and the change is refused
+        // if it cannot be registered. It runs as SYSTEM after a restart, without network and without the app.
+        string? rollbackTask = null;
+        DateTime? rollbackDue = null;
+        if (set.RollbackMinutes > 0)
+        {
+            progress($"Registering the automatic rollback ({set.RollbackMinutes} minutes)…");
+            rollbackTask = PowerShellWriter.RollbackTaskName(set.Id);
+            rollbackDue = DateTime.UtcNow.AddMinutes(set.RollbackMinutes);
+            var (rollExit, rollOutput) = RunScript(set.Id + "-rollback", PowerShellWriter.RegisterRollbackScript(rollbackTask, backupFile, set.RollbackMinutes), TimeSpan.FromMinutes(2));
+            if (rollExit != 0 || !rollOutput.Contains("DONE", StringComparison.Ordinal))
+                throw new IOException($"The automatic rollback could not be registered, so nothing was changed. {rollOutput.Trim()}");
+        }
+
         progress("Applying the reviewed changes…");
         string scriptFile = Path.Combine(ProductInfo.ScriptsDirectory, set.Id + ".ps1");
         File.WriteAllText(scriptFile, prepared.Script, PowerShellWriter.FileEncoding);
@@ -161,10 +175,44 @@ internal static class ChangeApplier
         {
             Applied = set, Undo = undo, BackupId = backupId, AppliedUtc = DateTime.UtcNow, Status = status,
             Problems = [.. problems], AppliedBy = WindowsIdentity.GetCurrent().Name,
+            RollbackTask = rollbackTask, RollbackDueUtc = rollbackDue,
         };
         SaveRecord(record);
         if (set.UndoOf is { } undone) MarkUndone(undone, set.Id);
         return new ApplyResult(record, output);
+    }
+
+    /// <summary>The user confirmed that everything works: remove the rollback task if it has not run yet.</summary>
+    public static ChangeRecord ConfirmWorking(ChangeRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        WriteGate.EnsureAllowed();
+        if (record.RollbackTask is null) return record;
+        string expected = PowerShellWriter.RollbackTaskName(record.Applied.Id);
+        if (!string.Equals(record.RollbackTask, expected, StringComparison.Ordinal)) throw new InvalidDataException("The rollback task name is not valid.");
+        var (exit, output) = RunScript(record.Applied.Id + "-confirm", PowerShellWriter.ConfirmRollbackScript(expected), TimeSpan.FromMinutes(2));
+        if (exit != 0) throw new IOException($"The rollback task could not be removed: {output.Trim()}");
+        var updated = output.Contains("CONFIRMED", StringComparison.Ordinal) ? record with { RollbackConfirmedUtc = DateTime.UtcNow }
+            : output.Contains("RAN", StringComparison.Ordinal) ? record with { Status = ChangeStatus.RolledBack }
+            : record with { RollbackConfirmedUtc = DateTime.UtcNow, Problems = record.Problems.Add("The rollback task was not found when confirming.") };
+        SaveRecord(updated);
+        return updated;
+    }
+
+    /// <summary>Reads a change record by change set ID from the admin-written changes folder.</summary>
+    public static ChangeRecord LoadRecord(string changeSetId)
+    {
+        if (!Core.Planning.RuleDraft.IsValidId(changeSetId)) throw new InvalidDataException("Not a change set ID.");
+        return ChangeRecord.Parse(File.ReadAllText(Path.Combine(ProductInfo.ChangesDirectory, changeSetId + ".json")));
+    }
+
+    /// <summary>Writes a generated script into the admin-only scripts folder and runs it with Windows PowerShell.</summary>
+    private static (int ExitCode, string Output) RunScript(string name, string script, TimeSpan timeout)
+    {
+        AdminFolders.Ensure(ProductInfo.ScriptsDirectory);
+        string file = Path.Combine(ProductInfo.ScriptsDirectory, name + ".ps1");
+        File.WriteAllText(file, script, PowerShellWriter.FileEncoding);
+        return Run(SystemTool("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], timeout);
     }
 
     /// <summary>Imports the backup taken before a failed change, and marks the record as rolled back.</summary>
@@ -176,7 +224,13 @@ internal static class ChangeApplier
         string file = Path.Combine(ProductInfo.BackupsDirectory, record.BackupId + ".wfw");
         if (!File.Exists(file)) throw new FileNotFoundException("The backup file is missing.", file);
         var result = Run(SystemTool("netsh.exe"), ["advfirewall", "import", file], TimeSpan.FromMinutes(2));
-        if (result.ExitCode == 0) SaveRecord(record with { Status = ChangeStatus.RolledBack });
+        if (result.ExitCode == 0)
+        {
+            SaveRecord(record with { Status = ChangeStatus.RolledBack });
+            // The backup is back: the pending rollback task has nothing left to do.
+            if (record.RollbackTask is not null)
+                RunScript(record.Applied.Id + "-confirm", PowerShellWriter.ConfirmRollbackScript(PowerShellWriter.RollbackTaskName(record.Applied.Id)), TimeSpan.FromMinutes(2));
+        }
         return result;
     }
 

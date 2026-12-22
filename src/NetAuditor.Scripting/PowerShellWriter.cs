@@ -612,6 +612,35 @@ public static class PowerShellWriter
         return sb.ToString();
     }
 
+    /// <summary>The name of the rollback task for one change set: \NetAuditor\Rollback-&lt;change id&gt;.</summary>
+    public static string RollbackTaskName(string changeSetId) =>
+        RuleDraft.IsValidId(changeSetId) ? "Rollback-" + changeSetId : throw new ArgumentException("Not a change set ID.", nameof(changeSetId));
+
+    /// <summary>
+    /// Confirms a change: removes the rollback task only if it has not run yet. Prints CONFIRMED, RAN (the backup
+    /// was already restored) or NONE (no such task).
+    /// </summary>
+    public static string ConfirmRollbackScript(string taskName)
+    {
+        ArgumentNullException.ThrowIfNull(taskName);
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
+        sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
+        RollbackFunctions(sb);
+        sb.Append("$TaskName = ").AppendLine(PsEscaper.SingleQuoted(taskName));
+        sb.AppendLine("""
+            switch (Get-FirewallRollbackState $TaskName) {
+                'Pending' { Unregister-FirewallRollback $TaskName; if ((Get-FirewallRollbackState $TaskName) -ne 'None') { throw 'The rollback task could not be removed.' }; Write-Output 'CONFIRMED' }
+                'Ran'     { Unregister-FirewallRollback $TaskName; Write-Output 'RAN' }
+                default   { Write-Output 'NONE' }
+            }
+            """);
+        return sb.ToString();
+    }
+
     public static string UnregisterRollbackScript(string taskName)
     {
         ArgumentNullException.ThrowIfNull(taskName);

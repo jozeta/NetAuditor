@@ -61,8 +61,11 @@ public class FirewallWriteTests
         Protocol = "TCP", RemotePorts = ["443", "8443"], RemoteAddresses = ["203.0.113.0/24"], Profiles = FirewallProfiles.Private | FirewallProfiles.Public,
     };
 
-    private static ChangeSet Set(string title, params ChangeOperation[] ops) =>
-        new() { Id = RuleDraft.NewId(), Title = title, CreatedUtc = DateTime.UtcNow, Operations = [.. ops] };
+    private static ChangeSet Set(string title, params ChangeOperation[] ops)
+    {
+        var set = new ChangeSet { Id = RuleDraft.NewId(), Title = title, CreatedUtc = DateTime.UtcNow, Operations = [.. ops] };
+        return set.TightensDefaults ? set with { RollbackMinutes = 10 } : set;
+    }
 
     private static ChangeRecord ApplyVerified(ChangeSet set)
     {

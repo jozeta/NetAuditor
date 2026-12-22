@@ -58,6 +58,18 @@ public sealed record ChangeSet
     public ImmutableArray<ChangeOperation> Operations { get; init; } = [];
     /// <summary>Set when this change set undoes another one.</summary>
     public string? UndoOf { get; init; }
+
+    /// <summary>
+    /// Minutes after which a one-time SYSTEM task restores the backup unless the user confirms that everything
+    /// works (prompt §8 step 6). 0 = none. Required whenever a default action is set to Block.
+    /// </summary>
+    public int RollbackMinutes { get; init; }
+
+    public const int MinRollbackMinutes = 2;
+    public const int MaxRollbackMinutes = 60;
+
+    /// <summary>True when the set switches a default to Block: the change that can cut the computer off.</summary>
+    public bool TightensDefaults => Operations.Any(o => o.Kind == ChangeKind.SetDefaultAction && o.Action == DefaultAction.Block);
 }
 
 /// <summary>
@@ -131,6 +143,10 @@ public static partial class ChangeSetValidator
         if (set.Version != 1) v.Add($"Unsupported change set version {set.Version}.");
         if (!RuleDraft.IsValidId(set.Id)) v.Add("The change set ID is not valid.");
         if (set.UndoOf is not null && !RuleDraft.IsValidId(set.UndoOf)) v.Add("The undo reference is not valid.");
+        if (set.RollbackMinutes != 0 && set.RollbackMinutes is < ChangeSet.MinRollbackMinutes or > ChangeSet.MaxRollbackMinutes)
+            v.Add($"The automatic rollback must be between {ChangeSet.MinRollbackMinutes} and {ChangeSet.MaxRollbackMinutes} minutes.");
+        if (set.TightensDefaults && set.RollbackMinutes == 0)
+            v.Add("Setting a default action to Block needs the automatic rollback, in case the computer loses its connection.");
         if (string.IsNullOrWhiteSpace(set.Title) || set.Title.Length > 200 || set.Title.Any(char.IsControl)) v.Add("The title is missing, too long or contains control characters.");
         if (set.Operations.IsDefaultOrEmpty) v.Add("The change set contains no changes.");
         else if (set.Operations.Length > MaxOperations) v.Add($"More than {MaxOperations} changes in one set.");
