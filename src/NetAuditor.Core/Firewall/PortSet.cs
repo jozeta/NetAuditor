@@ -63,6 +63,15 @@ public sealed class PortSet : IEquatable<PortSet>
             ? port
             : throw new FormatException($"'{whole}' is not a valid port (0–65535).");
 
+    /// <summary>
+    /// Any, or a literal range that leaves at most a few hundred ports out (e.g. "1-65535"): for
+    /// exposure that is the same as Any, and a rule must not escape the "any port" checks by
+    /// spelling Any as a range.
+    /// </summary>
+    public bool IsEffectivelyAny => IsAny || Count(Ports) >= 65_000;
+
+    private static UInt128 Count(IntervalSet set) => set.Ranges.Aggregate(UInt128.Zero, (n, r) => n + (r.Hi - r.Lo + 1));
+
     public Match Contains(int port)
     {
         if (IsAny) return Match.Yes;

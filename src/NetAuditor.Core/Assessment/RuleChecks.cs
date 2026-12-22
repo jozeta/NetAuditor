@@ -20,7 +20,7 @@ internal static class RuleText
         !r.Unreadable.HasFlag(UnreadableParts.PortsAndProtocol) && !r.Unreadable.HasFlag(UnreadableParts.Addresses);
 
     /// <summary>Ports of any protocol: no port condition, or a port protocol with Any local port.</summary>
-    public static bool AnyLocalPort(FirewallRule r) => !r.Protocol.HasPorts ? r.Protocol.IsAny : r.LocalPorts.IsAny;
+    public static bool AnyLocalPort(FirewallRule r) => !r.Protocol.HasPorts ? r.Protocol.IsAny : r.LocalPorts.IsEffectivelyAny;
 }
 
 /// <summary>RUL-01: inbound allow rules open to any address, port or program.</summary>
@@ -46,7 +46,7 @@ public sealed class BroadInboundAllowCheck : ICheck
 
         foreach (var r in inbound.Where(RuleText.ScopeReadable))
         {
-            bool anyRemote = r.RemoteAddresses.IsAny, anyPort = RuleText.AnyLocalPort(r), anyProgram = RuleText.AnyProgram(r);
+            bool anyRemote = r.RemoteAddresses.IsEffectivelyAny, anyPort = RuleText.AnyLocalPort(r), anyProgram = RuleText.AnyProgram(r);
             if (!anyRemote || !(anyPort || anyProgram)) continue;
             bool onPublic = (r.Profiles & FirewallProfiles.Public) != 0;
             bool listening = !anyProgram && r.Program is not null && context.Listeners is { } ls
@@ -97,9 +97,9 @@ public sealed class RemoteAdminExposureCheck : ICheck
         {
             if (!(r.Protocol.IsAny || r.Protocol == IpProtocol.Tcp)) continue;
             // A rule with any port is about remote administration only if it also allows any program.
-            var hits = AdminPorts.Where(a => r.LocalPorts.IsAny ? RuleText.AnyProgram(r) && r.Protocol.HasPorts : r.LocalPorts.Contains(a.Port) == Match.Yes).ToList();
+            var hits = AdminPorts.Where(a => r.LocalPorts.IsEffectivelyAny ? RuleText.AnyProgram(r) && r.Protocol.HasPorts : r.LocalPorts.Contains(a.Port) == Match.Yes).ToList();
             if (hits.Count == 0) continue;
-            bool anyRemote = r.RemoteAddresses.IsAny || r.RemoteAddresses.Keywords.Contains("Internet");
+            bool anyRemote = r.RemoteAddresses.IsEffectivelyAny;
             bool onPublic = (r.Profiles & FirewallProfiles.Public) != 0;
             if (!anyRemote && !onPublic) continue;
             var names = string.Join(", ", hits.Select(h => $"{h.Name} (TCP {h.Port})"));
@@ -117,7 +117,10 @@ public sealed class RemoteAdminExposureCheck : ICheck
     }
 }
 
-/// <summary>RUL-03, RUL-04, RUL-05, RUL-10: program location, existence, signature and versioned paths.</summary>
+/// <summary>
+/// RUL-03, RUL-04, RUL-05, RUL-10: program location, existence, signature and versioned paths.
+/// One finding per program file, listing every rule that names it (a program often has several).
+/// </summary>
 public sealed class ProgramPathChecks : ICheck
 {
     public string Id => "RUL-03";
@@ -126,38 +129,51 @@ public sealed class ProgramPathChecks : ICheck
     /// <summary>A directory segment that carries a version number, e.g. "1.2.3" or "app-12.0.1".</summary>
     private static readonly Regex VersionSegment = new(@"(^|[\\\-_ v])\d+\.\d+(\.\d+){0,2}\\", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex InUserProfile = new(@"^[A-Z]:\\USERS\\", RegexOptions.CultureInvariant);
+
     public IEnumerable<Finding> Run(AssessmentContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        foreach (var r in context.EffectiveRules.Where(r => r.Program is not null && r.IsAllow && !r.Unreadable.HasFlag(UnreadableParts.Application)))
-        {
-            string? path = ProgramPaths.Normalize(r.Program, context.Environment);
-            if (path is null || path == "SYSTEM") continue;
-            var facts = context.Files?.Lookup(r.Program!);
+        var byFile = context.EffectiveRules
+            .Where(r => r.Program is not null && r.IsAllow && !r.Unreadable.HasFlag(UnreadableParts.Application))
+            .Select(r => (Rule: r, Path: ProgramPaths.Normalize(r.Program, context.Environment)))
+            .Where(x => x.Path is not null and not "SYSTEM")
+            .GroupBy(x => x.Path!, StringComparer.Ordinal);
 
-            bool inProfile = Regex.IsMatch(path, @"^[A-Z]:\\USERS\\", RegexOptions.CultureInvariant);
-            bool? writable = facts?.UserWritable ?? (inProfile ? true : null);
+        foreach (var group in byFile)
+        {
+            string path = group.Key;
+            var rules = group.Select(x => x.Rule).ToList();
+            string program = rules[0].Program!;
+            var facts = context.Files?.Lookup(program);
+            ImmutableArray<string> ruleIds = [.. rules.Select(r => r.Id)];
+            string fix(string local) => rules.All(r => r.Origin.IsLocal()) ? local : RuleText.Fix(rules.First(r => !r.Origin.IsLocal()), local);
+            ImmutableArray<string> evidence(string fact) =>
+                [$"{program}: {fact}", $"Named by {CheckText.N(rules.Count)} enabled allow rule(s):", .. rules.Take(5).Select(RuleText.Describe),
+                 .. rules.Count > 5 ? [$"… and {CheckText.N(rules.Count - 5)} more."] : Array.Empty<string>()];
+
+            bool? writable = facts?.UserWritable ?? (InUserProfile.IsMatch(path) ? true : null);
             if (writable == true)
                 yield return new Finding
                 {
                     CheckId = "RUL-03", Title = "Allowed program is in a location users can write to", Severity = Severity.Medium, Groups = FindingGroups.Dangerous,
-                    Evidence = [RuleText.Describe(r), facts?.UserWritable == true ? "File permissions let a standard user change this file or its folder." : "The path is inside a user profile, which its user can write to."],
-                    RuleIds = [r.Id],
-                    Impact = "Any program running as that user can replace the file and inherit the rule's network access.",
-                    RootCause = "The rule allows a program installed per user, or a file in a writable folder.",
-                    Remediation = RuleText.Fix(r, "Prefer a per-machine installation in Program Files, or narrow the rule's ports and addresses."),
+                    Evidence = evidence(facts?.UserWritable == true ? "file permissions let a non-administrative account change the file or its folder." : "the path is inside a user profile, which its user can write to."),
+                    RuleIds = ruleIds,
+                    Impact = "Any program running as such an account can replace the file and inherit the rules' network access.",
+                    RootCause = "The rules allow a program installed per user, or a file in a folder that standard users can write to.",
+                    Remediation = fix("Prefer a per-machine installation in Program Files, or narrow the rules' ports and addresses."),
                     Frameworks = [Cm5],
                 };
 
             if (facts?.Exists == false)
                 yield return new Finding
                 {
-                    CheckId = "RUL-04", Title = "Rule names a program that does not exist", Severity = writable == true ? Severity.Medium : Severity.Low,
+                    CheckId = "RUL-04", Title = "Rules name a program that does not exist", Severity = writable == true ? Severity.Medium : Severity.Low,
                     Groups = FindingGroups.Broken | (writable == true ? FindingGroups.Dangerous : FindingGroups.None),
-                    Evidence = [RuleText.Describe(r), $"No file at {r.Program}."], RuleIds = [r.Id],
-                    Impact = "The rule does nothing today, but any file placed at that path later gets its access.",
-                    RootCause = "The program was uninstalled or moved without its rule.",
-                    Remediation = RuleText.Fix(r, "Remove the rule if the program is gone."),
+                    Evidence = evidence("no file at this path."), RuleIds = ruleIds,
+                    Impact = "The rules do nothing today, but any file placed at that path later gets their access.",
+                    RootCause = "The program was uninstalled or moved without its rules.",
+                    Remediation = fix("Remove the rules if the program is gone."),
                     Frameworks = [Cm7_1],
                 };
 
@@ -167,11 +183,11 @@ public sealed class ProgramPathChecks : ICheck
                     CheckId = "RUL-05",
                     Title = facts.Signature == FileSignature.Invalid ? "Allowed program has an invalid signature" : "Allowed program is not signed",
                     Severity = facts.Signature == FileSignature.Invalid ? Severity.Medium : Severity.Low, Groups = FindingGroups.Dangerous,
-                    Evidence = [RuleText.Describe(r), $"Signature: {facts.Signature}{(facts.SignatureDetail is null ? "" : $" ({facts.SignatureDetail})")}."],
-                    RuleIds = [r.Id],
+                    Evidence = evidence($"signature {facts.Signature}{(facts.SignatureDetail is null ? "" : $" ({facts.SignatureDetail})")}."),
+                    RuleIds = ruleIds,
                     Impact = facts.Signature == FileSignature.Invalid ? "The file may have been modified after signing, or its certificate is not trusted." : "The publisher of the file cannot be verified.",
                     RootCause = "Code-signing state of the file.",
-                    Remediation = RuleText.Fix(r, "Check where the file came from; reinstall it from its publisher, or narrow the rule."),
+                    Remediation = fix("Check where the file came from; reinstall it from its publisher, or narrow the rules."),
                     Frameworks = [Sp("CM-14", "Signed Components"), Sp("SI-7(15)", "Code Authentication")],
                 };
 
@@ -179,15 +195,14 @@ public sealed class ProgramPathChecks : ICheck
                 yield return new Finding
                 {
                     CheckId = "RUL-10", Title = "Program path contains a version number", Severity = Severity.Low, Groups = FindingGroups.Broken,
-                    Evidence = [RuleText.Describe(r)], RuleIds = [r.Id],
-                    Impact = "After an update the program runs from a new folder and the rule silently stops matching; often a broader rule is then added.",
-                    RootCause = "The rule names a versioned installation folder.",
-                    Remediation = RuleText.Fix(r, "After each update, check that the rule still matches, or use the application's stable launcher path if it has one."),
+                    Evidence = evidence("a folder in the path carries a version number."), RuleIds = ruleIds,
+                    Impact = "After an update the program runs from a new folder and the rules silently stop matching; often a broader rule is then added.",
+                    RootCause = "The rules name a versioned installation folder.",
+                    Remediation = fix("After each update, check that the rules still match, or use the application's stable launcher path if it has one."),
                 };
         }
     }
 }
-
 /// <summary>RUL-06: script hosts and other living-off-the-land binaries allowed broadly.</summary>
 public sealed class ScriptHostCheck : ICheck
 {
@@ -214,10 +229,16 @@ public sealed class ScriptHostCheck : ICheck
         ArgumentNullException.ThrowIfNull(context);
         foreach (var r in context.EffectiveRules.Where(r => r.IsAllow && r.Program is not null))
         {
-            string name = r.Program!.Replace('/', '\\').Split('\\')[^1].Trim('"');
-            if (!Binaries.TryGetValue(name, out var techniques)) continue;
-            bool unknownScope = r.Unreadable.HasFlag(UnreadableParts.Addresses);
-            if (!unknownScope && !r.RemoteAddresses.IsAny) continue;
+            // The file name after normalisation ("." / ".." resolved). An 8.3 short name (POWERS~1.EXE)
+            // cannot be mapped to its long name here, so it is reported as a possible match.
+            string? normal = ProgramPaths.Normalize(r.Program, context.Environment);
+            if (normal is null) continue;
+            string name = normal.Split('\\')[^1];
+            bool shortName = name.Contains('~', StringComparison.Ordinal) && !ProgramPaths.IsResolved(normal);
+            if (!Binaries.TryGetValue(name, out var techniques) && !shortName) continue;
+            techniques ??= [];
+            bool unknownScope = r.Unreadable.HasFlag(UnreadableParts.Addresses) || shortName;
+            if (!r.Unreadable.HasFlag(UnreadableParts.Addresses) && !r.RemoteAddresses.IsEffectivelyAny) continue;
             bool inbound = r.Direction == RuleDirection.Inbound;
             bool outboundMatters = context.Snapshot.Profiles.Any(p => (p.Profile & r.Profiles) != 0 && p.EffectiveOutbound == DefaultAction.Block);
             yield return new Finding

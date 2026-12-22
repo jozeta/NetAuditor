@@ -17,7 +17,12 @@ public sealed record AssessmentResult(
     Score Score,
     ManagementState Management,
     ImmutableArray<ExposureRow> Exposure,
-    ImmutableArray<string> CheckErrors);
+    ImmutableArray<string> CheckErrors,
+    ImmutableArray<SourceProblem> SourceProblems)
+{
+    /// <summary>Some input could not be read or a check failed: the absence of a finding is not a pass.</summary>
+    public bool Incomplete => !CheckErrors.IsEmpty || !SourceProblems.IsEmpty;
+}
 
 public static class Assessor
 {
@@ -29,7 +34,7 @@ public static class Assessor
 
     public static ImmutableArray<ICheck> AllChecks { get; } =
     [
-        new FirewallOffCheck(), new DefaultInboundAllowCheck(), new LoggingCheck(), new PrivateNetworkCheck(), new DefaultOutboundAllowCheck(),
+        new ProfilesReadableCheck(), new FirewallOffCheck(), new DefaultInboundAllowCheck(), new LoggingCheck(), new PrivateNetworkCheck(), new DefaultOutboundAllowCheck(),
         new LocalRulesIgnoredCheck(), new NotificationsCheck(), new FirewallServiceCheck(), new ThirdPartyFirewallCheck(), new ManagementConflictCheck(),
         new BroadInboundAllowCheck(), new RemoteAdminExposureCheck(), new ProgramPathChecks(), new ScriptHostCheck(), new EdgeTraversalCheck(), new RuleRelationChecks(),
     ];
@@ -49,10 +54,11 @@ public static class Assessor
             }
         }
         var ordered = findings.OrderByDescending(f => f.Severity).ThenBy(f => f.CheckId, StringComparer.Ordinal).ToImmutableArray();
-        return new AssessmentResult(ordered, ComputeScore(ordered, errors.Count), context.Management, Exposure(context), errors.ToImmutable());
+        var problems = context.Snapshot.Problems;
+        return new AssessmentResult(ordered, ComputeScore(ordered, errors.Count, problems.Length), context.Management, Exposure(context), errors.ToImmutable(), problems);
     }
 
-    public static Score ComputeScore(IReadOnlyCollection<Finding> findings, int failedChecks = 0)
+    public static Score ComputeScore(IReadOnlyCollection<Finding> findings, int failedChecks = 0, int sourceProblems = 0)
     {
         ArgumentNullException.ThrowIfNull(findings);
         var lines = ImmutableArray.CreateBuilder<string>();
@@ -69,6 +75,7 @@ public static class Assessor
         int value = (int)Math.Max(0, Math.Round(100 - total, MidpointRounding.AwayFromZero));
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"100 − {total:0.#} = {value}"));
         if (failedChecks > 0) lines.Add($"{failedChecks} check(s) failed to run; the score does not include them.");
+        if (sourceProblems > 0) lines.Add($"Incomplete: {sourceProblems} source(s) could not be read fully, so problems in them may be missing from this score.");
         return new Score(value, lines.ToImmutable());
     }
 

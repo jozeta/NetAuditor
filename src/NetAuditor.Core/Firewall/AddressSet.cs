@@ -121,6 +121,17 @@ public sealed class AddressSet : IEquatable<AddressSet>
             : BinaryPrimitives.ReadUInt128BigEndian(bytes);
     }
 
+    /// <summary>
+    /// Any, the <c>Internet</c> keyword, or literal ranges covering at least half of the IPv4 or the
+    /// IPv6 space: for exposure, a rule open to that much of the internet is open to anyone, and a
+    /// rule must not escape the "any address" checks by spelling Any as a range.
+    /// </summary>
+    public bool IsEffectivelyAny =>
+        IsAny || Keywords.Contains("Internet") || Count(V4) >= (UInt128)1 << 31 || Count(V6) >= (UInt128)1 << 127;
+
+    private static UInt128 Count(IntervalSet set) =>
+        set.Ranges.Aggregate(UInt128.Zero, (n, r) => r.Hi - r.Lo == UInt128.MaxValue ? UInt128.MaxValue : n + (r.Hi - r.Lo + 1));
+
     public Match Contains(IPAddress address)
     {
         ArgumentNullException.ThrowIfNull(address);

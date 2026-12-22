@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using NetAuditor.Core.Assessment;
 using NetAuditor.Core.Firewall;
 using NetAuditor.Platform.Firewall;
 
@@ -50,4 +51,21 @@ public class FirewallReaderTests
     [InlineData(0x60100u, false)]
     [InlineData(0x63100u, null)]
     public void Decodes_security_center_state(uint state, bool? enabled) => Assert.Equal(enabled, CimFirewallReader.DecodeEnabled(state));
+
+    [Fact]
+    public void Live_assessment_runs_every_check_without_errors()
+    {
+        var snapshot = CimFirewallReader.Read();
+        var result = Assessor.Assess(new AssessmentContext(snapshot, name => Environment.GetEnvironmentVariable(name)));
+        Assert.Empty(result.CheckErrors);
+        Assert.Equal(snapshot.Problems.IsEmpty ? false : true, result.Incomplete);
+        Assert.NotEmpty(result.Score.Calculation);
+    }
+
+    [Fact]
+    public void Profile_folder_is_user_writable_and_system32_is_not()
+    {
+        Assert.True(FileFactsProvider.UserWritable(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "x.exe"), fileExists: false));
+        Assert.False(FileFactsProvider.UserWritable(Path.Combine(Environment.SystemDirectory, "svchost.exe"), fileExists: true));
+    }
 }

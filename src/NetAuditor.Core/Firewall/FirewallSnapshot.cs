@@ -75,10 +75,23 @@ public sealed record PolicyEvidence
 {
     /// <summary><c>HKLM\SOFTWARE\Policies\Microsoft\WindowsFirewall</c> exists and holds values (written by Group Policy).</summary>
     public bool? GroupPolicyFirewallKeyHasValues { get; init; }
-    /// <summary>MDM enrollments (<c>HKLM\SOFTWARE\Microsoft\Enrollments</c>) with their ProviderID, e.g. "MS DM Server" for Intune.</summary>
-    public ImmutableArray<string> MdmEnrollmentProviders { get; init; } = [];
+    /// <summary>Entries under <c>HKLM\SOFTWARE\Microsoft\Enrollments</c> that name a ProviderID.</summary>
+    public ImmutableArray<MdmEnrollment> MdmEnrollments { get; init; } = [];
     /// <summary>Computer is joined to an Active Directory domain.</summary>
     public bool? DomainJoined { get; init; }
+}
+
+/// <summary>
+/// One enrollment entry. Windows also keeps entries without a signed-in account (seen on an
+/// unmanaged Windows 11 Home computer: "Deploy Authority", "Cloud Authority", "Local Authority"), so
+/// only an entry with an account (UPN) or the Intune provider ID counts as evidence of management.
+/// </summary>
+public sealed record MdmEnrollment(string ProviderId, int? EnrollmentState, bool HasAccount)
+{
+    public const string IntuneProviderId = "MS DM Server";
+
+    public bool IsManagementEvidence =>
+        EnrollmentState == 1 && (HasAccount || ProviderId.Equals(IntuneProviderId, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>Everything read about the firewall at one moment. Read-only; no field ever came from a guess.</summary>

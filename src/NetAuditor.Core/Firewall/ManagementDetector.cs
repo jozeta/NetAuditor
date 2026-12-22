@@ -58,19 +58,23 @@ public static class ManagementDetector
         if (gpoSettings) evidence.Add("Group Policy (RSOP) configures firewall profile settings.");
         if (snapshot.Evidence.GroupPolicyFirewallKeyHasValues == true) evidence.Add(@"The registry key HKLM\SOFTWARE\Policies\Microsoft\WindowsFirewall holds policy values.");
         if (snapshot.Evidence.DomainJoined == true) evidence.Add("The computer is joined to an Active Directory domain.");
-        foreach (var provider in snapshot.Evidence.MdmEnrollmentProviders.Distinct(StringComparer.OrdinalIgnoreCase))
-            evidence.Add(provider.Equals("MS DM Server", StringComparison.OrdinalIgnoreCase)
+        foreach (var e in snapshot.Evidence.MdmEnrollments.Where(e => e.IsManagementEvidence).DistinctBy(e => e.ProviderId, StringComparer.OrdinalIgnoreCase))
+            evidence.Add(e.ProviderId.Equals(MdmEnrollment.IntuneProviderId, StringComparison.OrdinalIgnoreCase)
                 ? "The computer is enrolled in MDM (ProviderID \"MS DM Server\", used by Microsoft Intune)."
-                : $"The computer is enrolled in MDM (ProviderID \"{provider}\").");
+                : $"The computer is enrolled in MDM with an account (ProviderID \"{e.ProviderId}\").");
+        var other = snapshot.Evidence.MdmEnrollments.Where(e => !e.IsManagementEvidence).Select(e => e.ProviderId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (other.Count > 0)
+            evidence.Add($"Enrollment entries without an account ({string.Join(", ", other.Select(p => $"\"{p}\""))}) were found; they are not counted as evidence of management.");
 
         var profiles = ImmutableArray.CreateBuilder<ProfileManagement>();
         foreach (var active in snapshot.Profiles.OrderBy(p => p.Profile))
         {
             var local = snapshot.LocalProfiles.FirstOrDefault(p => p.Profile == active.Profile);
             var gpo = snapshot.GroupPolicyProfiles.FirstOrDefault(p => p.Profile == active.Profile);
-            var inbound = Source(active.DefaultInboundAction, local?.DefaultInboundAction, gpo?.DefaultInboundAction, DefaultAction.NotConfigured);
-            var outbound = Source(active.DefaultOutboundAction, local?.DefaultOutboundAction, gpo?.DefaultOutboundAction, DefaultAction.NotConfigured);
-            var merge = Source(active.AllowLocalFirewallRules, local?.AllowLocalFirewallRules, gpo?.AllowLocalFirewallRules, GpoBool.NotConfigured);
+            // Windows defaults: inbound Block, outbound Allow, local rules apply.
+            var inbound = Source(active.DefaultInboundAction, local?.DefaultInboundAction, gpo?.DefaultInboundAction, DefaultAction.NotConfigured, DefaultAction.Block);
+            var outbound = Source(active.DefaultOutboundAction, local?.DefaultOutboundAction, gpo?.DefaultOutboundAction, DefaultAction.NotConfigured, DefaultAction.Allow);
+            var merge = Source(active.AllowLocalFirewallRules, local?.AllowLocalFirewallRules, gpo?.AllowLocalFirewallRules, GpoBool.NotConfigured, GpoBool.True);
             profiles.Add(new ProfileManagement(active.Profile, inbound, outbound, active.EffectiveAllowLocalRules, merge));
             foreach (var (name, source) in new[] { ("default inbound action", inbound), ("default outbound action", outbound), ("local rule merging", merge) })
                 if (source == SettingSource.OtherPolicy)
@@ -95,13 +99,19 @@ public static class ManagementDetector
         return new ManagementState(kind, kind == ManagementKind.Mixed, evidence.ToImmutable(), profiles.ToImmutable());
     }
 
-    private static SettingSource Source<T>(T active, T? local, T? gpo, T notConfigured) where T : struct, Enum
+    /// <summary>
+    /// ActiveStore reports effective values, with Windows defaults filled in where nothing is
+    /// configured (seen on a standalone computer: local NotConfigured, active Block). So an active
+    /// value equal to the Windows default with nothing configured locally is the default, not policy.
+    /// </summary>
+    private static SettingSource Source<T>(T active, T? local, T? gpo, T notConfigured, T windowsDefault) where T : struct, Enum
     {
         if (gpo is null) return SettingSource.Unknown;
         if (!gpo.Value.Equals(notConfigured)) return SettingSource.GroupPolicy;
         if (local is null) return SettingSource.Unknown;
-        if (!active.Equals(local.Value)) return SettingSource.OtherPolicy;
-        return active.Equals(notConfigured) ? SettingSource.WindowsDefault : SettingSource.Local;
+        if (local.Value.Equals(notConfigured))
+            return active.Equals(notConfigured) || active.Equals(windowsDefault) ? SettingSource.WindowsDefault : SettingSource.OtherPolicy;
+        return active.Equals(local.Value) ? SettingSource.Local : SettingSource.OtherPolicy;
     }
 
     private static bool HasAnyConfigured(FirewallProfileSettings p) =>

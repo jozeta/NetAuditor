@@ -5,7 +5,8 @@ using static NetAuditor.Core.Assessment.Frameworks;
 
 namespace NetAuditor.Core.Assessment;
 
-internal static class CheckText
+/// <summary>Wording shared by checks and by the CLI.</summary>
+public static class CheckText
 {
     public static string Profiles(FirewallProfiles p) =>
         p == FirewallProfiles.All ? "all profiles" : string.Join(", ", new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public }.Where(x => (p & x) != 0));
@@ -28,6 +29,26 @@ internal static class CheckText
     /// <summary>On a managed computer the fix goes to the administrator; the app never bypasses central policy.</summary>
     public static string Fix(AssessmentContext c, string local) =>
         c.Management.IsManaged ? $"{local} This computer is centrally managed: send the change to the administrator as a package instead of changing it locally." : local;
+}
+
+/// <summary>CFG-00: settings of a profile could not be read, so nothing about it can be assessed.</summary>
+public sealed class ProfilesReadableCheck : ICheck
+{
+    public string Id => "CFG-00";
+    public string Title => "Profile settings readable";
+
+    public IEnumerable<Finding> Run(AssessmentContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        foreach (var p in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public }.Where(p => context.Snapshot.Profile(p) is null))
+            yield return new Finding
+            {
+                CheckId = Id, Title = $"Settings of the {p} profile could not be read", Severity = Severity.High, Confidence = Confidence.Unknown,
+                Evidence = [$"No {p} entry in the effective profile settings; see the source problems."],
+                Impact = "Whether the firewall is on for this profile, and what it does by default, is unknown. Configuration checks for it are skipped.",
+                RootCause = "Read failure.", Remediation = "Run the audit again, elevated.",
+            };
+    }
 }
 
 /// <summary>CFG-01: the firewall is off for a profile.</summary>

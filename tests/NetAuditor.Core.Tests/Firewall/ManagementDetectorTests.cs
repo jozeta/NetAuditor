@@ -52,7 +52,7 @@ public class ManagementDetectorTests
     {
         var m = ManagementDetector.Detect(Snapshot(
             [RuleEvaluatorTests.Rule("g", origin: RuleOrigin.GroupPolicy), RuleEvaluatorTests.Rule("m", origin: RuleOrigin.Mdm)],
-            evidence: new PolicyEvidence { GroupPolicyFirewallKeyHasValues = true, MdmEnrollmentProviders = ["MS DM Server"] }));
+            evidence: new PolicyEvidence { GroupPolicyFirewallKeyHasValues = true, MdmEnrollments = [new MdmEnrollment("MS DM Server", 1, true)] }));
         Assert.Equal(ManagementKind.Mixed, m.Kind);
         Assert.True(m.Conflict);
     }
@@ -62,7 +62,7 @@ public class ManagementDetectorTests
     {
         var m = ManagementDetector.Detect(Snapshot(
             active: Three(DefaultAction.Block), local: Three(DefaultAction.Allow), gpo: Three(),
-            evidence: new PolicyEvidence { MdmEnrollmentProviders = ["MS DM Server"] }));
+            evidence: new PolicyEvidence { MdmEnrollments = [new MdmEnrollment("MS DM Server", 1, true)] }));
         Assert.Equal(SettingSource.OtherPolicy, m.Profiles[0].InboundDefaultSource);
         Assert.Equal(ManagementKind.Mdm, m.Kind);
     }
@@ -79,5 +79,27 @@ public class ManagementDetectorTests
     {
         var s = Snapshot(active: Three(DefaultAction.Block), local: Three(DefaultAction.Allow)) with { GroupPolicyProfiles = [] };
         Assert.Equal(SettingSource.Unknown, ManagementDetector.Detect(s).Profiles[0].InboundDefaultSource);
+    }
+
+    [Fact]
+    public void Enrollment_entries_without_an_account_are_not_management_evidence()
+    {
+        var m = ManagementDetector.Detect(Snapshot(evidence: new PolicyEvidence
+        {
+            MdmEnrollments = [new MdmEnrollment("Deploy Authority", 1, false), new MdmEnrollment("Local Authority", 1, false)],
+        }));
+        Assert.Equal(ManagementKind.Standalone, m.Kind);
+        Assert.DoesNotContain(m.Evidence, e => e.Contains("is enrolled", StringComparison.Ordinal));
+        Assert.Contains(m.Evidence, e => e.Contains("not counted", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Active_store_filling_in_windows_defaults_is_not_policy()
+    {
+        var m = ManagementDetector.Detect(Snapshot(active: Three(DefaultAction.Block, GpoBool.True), local: Three(), gpo: Three()));
+        Assert.Equal(ManagementKind.Standalone, m.Kind);
+        Assert.All(m.Profiles, p => Assert.Equal((SettingSource.WindowsDefault, SettingSource.WindowsDefault), (p.InboundDefaultSource, p.LocalRulesSource)));
+        // A non-default effective value with nothing configured locally or by Group Policy does come from elsewhere.
+        Assert.Equal(SettingSource.OtherPolicy, ManagementDetector.Detect(Snapshot(active: Three(DefaultAction.Allow), local: Three(), gpo: Three())).Profiles[0].InboundDefaultSource);
     }
 }

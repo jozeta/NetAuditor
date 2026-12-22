@@ -151,6 +151,10 @@ public static class CimFirewallReader
     {
         var rows = Query(scope, "MSFT_NetFirewallProfile", store, problems);
         if (rows is null) return [];
+        // RSOP returns no profile instances when Group Policy configures nothing (seen on a computer
+        // without Group Policy). A successful, empty read means "not configured", not "unknown".
+        if (rows.Count == 0 && store == "RSOP")
+            return [.. new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public }.Select(p => new FirewallProfileSettings { Profile = p })];
         var result = ImmutableArray.CreateBuilder<FirewallProfileSettings>();
         foreach (var row in rows)
         {
@@ -250,17 +254,20 @@ public static class CimFirewallReader
     private static PolicyEvidence ReadEvidence(ImmutableArray<SourceProblem>.Builder problems)
     {
         bool? gpo = null;
-        var providers = ImmutableArray.CreateBuilder<string>();
+        var enrollments = ImmutableArray.CreateBuilder<MdmEnrollment>();
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\WindowsFirewall");
             gpo = key is not null && (key.ValueCount > 0 || key.SubKeyCount > 0);
 
-            using var enrollments = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Enrollments");
-            foreach (var name in enrollments?.GetSubKeyNames() ?? [])
+            using var root = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Enrollments");
+            foreach (var name in root?.GetSubKeyNames() ?? [])
             {
-                using var e = enrollments!.OpenSubKey(name);
-                if (e?.GetValue("ProviderID") is string provider && provider.Length > 0) providers.Add(provider);
+                using var e = root!.OpenSubKey(name);
+                if (e?.GetValue("ProviderID") is not string provider || provider.Length == 0) continue;
+                int? state = e.GetValue("EnrollmentState") is int s ? s : null;
+                bool hasAccount = e.GetValue("UPN") is string upn && upn.Length > 0; // only its presence is kept, not the account name
+                enrollments.Add(new MdmEnrollment(provider, state, hasAccount));
             }
         }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException)
@@ -279,7 +286,7 @@ public static class CimFirewallReader
         {
             problems.Add(new SourceProblem("Domain membership", e.Message));
         }
-        return new PolicyEvidence { GroupPolicyFirewallKeyHasValues = gpo, MdmEnrollmentProviders = providers.ToImmutable(), DomainJoined = domainJoined };
+        return new PolicyEvidence { GroupPolicyFirewallKeyHasValues = gpo, MdmEnrollments = enrollments.ToImmutable(), DomainJoined = domainJoined };
     }
 
     /// <summary>

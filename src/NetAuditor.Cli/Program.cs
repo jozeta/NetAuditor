@@ -23,11 +23,14 @@ try
         case "processes": await Query(PipeVerbs.Processes, Pick("limit")); break;
         case "coverage": await Query(PipeVerbs.Coverage, []); break;
         case "sockets": Sockets(options.ContainsKey("compare-netstat")); break;
+        case "audit": return FirewallCommands.Audit(options);
+        case "rules": return FirewallCommands.Rules(options);
         default: Usage(); return command is "help" or "--help" or "-h" ? 0 : 2;
     }
     return 0;
 }
-catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException)
+catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException
+                           or System.Management.ManagementException or System.Runtime.InteropServices.COMException)
 {
     Console.Error.WriteLine($"error: {ex.Message}");
     if (ex is TimeoutException) Console.Error.WriteLine($"Is the collector running? (service {ProductInfo.CollectorServiceName}, pipe {ProductInfo.PipeName})");
@@ -146,6 +149,9 @@ static void Usage() => Console.WriteLine($"""
       processes [--limit 100]                 processes with network activity, signature and hash
       coverage                                data sources, lost events, blind spots
       sockets [--compare-netstat]             read socket tables directly (no collector needed)
+      audit [--no-files] [--no-sockets]       read-only firewall assessment (elevate for ports and addresses)
+      rules [--origin Local|GroupPolicy|Mdm|…] [--direction in|out] [--enabled]
+                                              effective rules (ActiveStore) with their origin
 
       --json                                  raw JSON output
     """);

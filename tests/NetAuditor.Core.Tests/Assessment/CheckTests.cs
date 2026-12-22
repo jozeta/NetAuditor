@@ -276,4 +276,39 @@ public class CheckTests
         Assert.NotEmpty(result.Findings);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed.TotalSeconds:0.00} s");
     }
+
+    [Fact]
+    public void Any_spelled_as_full_ranges_is_still_any()
+    {
+        Assert.Single(Run(new BroadInboundAllowCheck(), Snapshot([Rule("full", protocol: "TCP", ports: "1-65535", remote: "0.0.0.0-255.255.255.255")])));
+        Assert.Single(Run(new RemoteAdminExposureCheck(), Snapshot([Rule("rdp", ports: "3389", remote: "1.0.0.0-223.255.255.255", profiles: FirewallProfiles.Private)])));
+        Assert.Single(Run(new RemoteAdminExposureCheck(), Snapshot([Rule("rdp", ports: "3389", remote: "Internet", profiles: FirewallProfiles.Private)])));
+    }
+
+    [Fact]
+    public void Script_host_name_is_taken_after_normalisation_and_short_names_are_possible_matches()
+    {
+        Assert.Single(Run(new ScriptHostCheck(), Snapshot([Rule("ps", program: @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe\.")])));
+        var shortName = Assert.Single(Run(new ScriptHostCheck(), Snapshot([Rule("ps", program: @"C:\Windows\System32\WINDOW~1\v1.0\POWERS~1.EXE")])));
+        Assert.Equal(Confidence.Unknown, shortName.Confidence);
+    }
+
+    [Fact]
+    public void Missing_profiles_and_source_problems_make_the_result_incomplete()
+    {
+        var s = Snapshot() with { Profiles = [], Problems = [new SourceProblem("MSFT_NetFirewallProfile (ActiveStore)", "Access denied")] };
+        var result = Assessor.Assess(new AssessmentContext(s, Env));
+        Assert.Equal(3, result.Findings.Count(f => f.CheckId == "CFG-00"));
+        Assert.True(result.Incomplete);
+        Assert.Contains(result.Score.Calculation, l => l.StartsWith("Incomplete", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Program_findings_are_one_per_file_listing_all_its_rules()
+    {
+        string game = @"D:\Games\game.exe";
+        var facts = new Facts(new() { [game] = new FileFacts(true, true, FileSignature.Valid, null) });
+        var f = Assert.Single(Run(new ProgramPathChecks(), Snapshot([Rule("tcp", program: game), Rule("udp", program: game, protocol: "UDP")]), facts));
+        Assert.Equal(["tcp", "udp"], f.RuleIds);
+    }
 }
