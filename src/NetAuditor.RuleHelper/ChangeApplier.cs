@@ -73,14 +73,27 @@ internal static class ChangeApplier
     /// before it, silently undoing anything applied meanwhile. So only the undo of that change is accepted until
     /// it is confirmed or has rolled back.
     /// </summary>
+    /// <summary>Reads a record, retrying briefly when another program has the file open. Null when it stays unreadable.</summary>
+    private static ChangeRecord? ReadRecordWithRetry(string file)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return ChangeRecord.Parse(File.ReadAllText(file)); }
+            catch (IOException) when (attempt < 5) { Thread.Sleep(200); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+        }
+    }
+
     private static List<ChangeRecord> PendingRollbacks(DateTime nowUtc)
     {
         var list = new List<ChangeRecord>();
         if (!Directory.Exists(ProductInfo.ChangesDirectory)) return list;
         foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
         {
-            try { if (ChangeRecord.Parse(File.ReadAllText(file)) is { } r && r.RollbackPending(nowUtc)) list.Add(r); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            // Fail closed: a record that cannot be read could be a pending rollback.
+            var r = ReadRecordWithRetry(file)
+                ?? throw new InvalidOperationException($"The change record {Path.GetFileName(file)} could not be read, so it is not known whether a rollback is pending. Close other programs that may have it open and try again.");
+            if (r.RollbackPending(nowUtc)) list.Add(r);
         }
         return list;
     }
@@ -93,9 +106,11 @@ internal static class ChangeApplier
         if (!Directory.Exists(ProductInfo.ChangesDirectory)) return problems;
         foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
         {
-            ChangeRecord record;
-            try { record = ChangeRecord.Parse(File.ReadAllText(file)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { continue; }
+            if (ReadRecordWithRetry(file) is not { } record)
+            {
+                problems.Add($"The change record {Path.GetFileName(file)} could not be read, so it is not known whether a rollback is pending.");
+                continue;
+            }
             // Exempt only the undo RuleHelper itself recorded for that change, not anything that merely names it.
             if (!record.RollbackPending(nowUtc) || record.IsRecordedUndo(set)) continue;
             problems.Add($"\"{record.Applied.Title}\" is waiting for your confirmation that everything works (automatic rollback at "

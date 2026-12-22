@@ -76,9 +76,10 @@ public static class LocalStepPlanner
                 ops.Add(ChangeOperation.Update(draft, current));
         }
         var planned = new HashSet<string>(plan.NewRules.Select(d => d.RuleName), StringComparer.OrdinalIgnoreCase);
-        ops.AddRange(existing.Where(r => IsRulesetRule(r) && !planned.Contains(r.Id)).Select(r => ChangeOperation.Remove(r.Id)));
-        ops.AddRange(plan.EnableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase).Select(ChangeOperation.Enable));
-        ops.AddRange(plan.DisableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase).Select(ChangeOperation.Disable));
+        var removed = new HashSet<string>(existing.Where(r => IsRulesetRule(r) && !planned.Contains(r.Id)).Select(r => r.Id), StringComparer.OrdinalIgnoreCase);
+        ops.AddRange(removed.Select(ChangeOperation.Remove));
+        ops.AddRange(plan.EnableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(id => !removed.Contains(id)).Select(ChangeOperation.Enable));
+        ops.AddRange(plan.DisableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase).Where(id => !removed.Contains(id)).Select(ChangeOperation.Disable));
         if (outbound) ops.Add(ChangeOperation.SetDefault(profile, RuleDirection.Outbound, DefaultAction.Block));
         if (inbound) ops.Add(ChangeOperation.SetDefault(profile, RuleDirection.Inbound, DefaultAction.Block));
         string what = outbound && inbound ? "outbound and inbound" : outbound ? "outbound" : "inbound";

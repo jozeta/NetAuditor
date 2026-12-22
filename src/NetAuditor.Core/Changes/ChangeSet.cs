@@ -145,6 +145,15 @@ public static partial class ChangeSetValidator
         if (set.UndoOf is not null && !RuleDraft.IsValidId(set.UndoOf)) v.Add("The undo reference is not valid.");
         if (set.RollbackMinutes != 0 && set.RollbackMinutes is < ChangeSet.MinRollbackMinutes or > ChangeSet.MaxRollbackMinutes)
             v.Add($"The automatic rollback must be between {ChangeSet.MinRollbackMinutes} and {ChangeSet.MaxRollbackMinutes} minutes.");
+        var removedSoFar = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int k = 0; k < set.Operations.Length; k++)
+        {
+            var o = set.Operations[k];
+            string? target = o.RuleId ?? o.Rule?.RuleName;
+            if (target is not null && removedSoFar.Contains(target) && o.Kind is not ChangeKind.CreateRule)
+                v.Add($"Change {k + 1}: the rule {target} is removed earlier in this change set.");
+            if (o.Kind == ChangeKind.RemoveCreatedRule && o.RuleId is not null) removedSoFar.Add(o.RuleId);
+        }
         if (set.TightensDefaults && set.RollbackMinutes == 0)
             v.Add("Setting a default action to Block needs the automatic rollback, in case the computer loses its connection.");
         if (string.IsNullOrWhiteSpace(set.Title) || set.Title.Length > 200 || set.Title.Any(char.IsControl)) v.Add("The title is missing, too long or contains control characters.");

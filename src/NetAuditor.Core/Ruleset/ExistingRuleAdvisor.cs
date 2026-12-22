@@ -36,8 +36,12 @@ public static class ExistingRuleAdvisor
         IEnumerable<FirewallRule> rules,
         IReadOnlyDictionary<string, RuleUseFacts> usage,
         IReadOnlySet<string> essentialRuleIds,
-        IEnumerable<FirewallProfileSettings> profiles)
+        IEnumerable<FirewallProfileSettings> profiles,
+        IReadOnlyDictionary<string, Planning.RuleDraft>? appliedDrafts = null,
+        Func<string, string?>? environment = null)
     {
+        appliedDrafts ??= new Dictionary<string, Planning.RuleDraft>();
+        environment ??= _ => null;
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentNullException.ThrowIfNull(usage);
         ArgumentNullException.ThrowIfNull(essentialRuleIds);
@@ -50,7 +54,10 @@ public static class ExistingRuleAdvisor
             bool essential = essentialRuleIds.Contains(rule.Id);
             bool becomesActive = rule.Direction == RuleDirection.Outbound && outboundAllowedToday;
             var facts = usage.GetValueOrDefault(rule.Id);
-            var (advice, reason) = Decide(rule, facts, essential);
+            // The app's own rule only when it is exactly what a recorded RuleHelper change created: a marker can be copied.
+            bool verifiedOurs = FirewallState.IsCreatedByThisApp(rule) && appliedDrafts.TryGetValue(rule.Id, out var applied)
+                && ChangeVerifier.Differences(applied with { Enabled = rule.Enabled }, rule, environment).Count == 0;
+            var (advice, reason) = Decide(rule, facts, essential, verifiedOurs);
             if (becomesActive && advice != ExistingAdvice.Keep)
                 reason += " Today the outbound default is Allow, so this rule changes nothing yet; under default-deny it would start allowing.";
             result.Add(new(rule.Id, rule.DisplayName, rule.Origin.ToString(), rule.Direction, advice, reason, central, essential, becomesActive));
@@ -59,7 +66,7 @@ public static class ExistingRuleAdvisor
             .ThenBy(r => r.DisplayName, StringComparer.CurrentCultureIgnoreCase)];
     }
 
-    private static (ExistingAdvice, string) Decide(FirewallRule rule, RuleUseFacts? facts, bool essential)
+    private static (ExistingAdvice, string) Decide(FirewallRule rule, RuleUseFacts? facts, bool essential, bool verifiedOurs)
     {
         bool anyProgram = rule.Program is null && rule.Service is null && rule.Package is null && rule.PolicyAppId is null;
         bool anyDestination = rule.RemoteAddresses.IsAny && (rule.Direction == RuleDirection.Outbound ? rule.RemotePorts.IsAny : rule.LocalPorts.IsAny);
@@ -71,16 +78,17 @@ public static class ExistingRuleAdvisor
             return (facts?.Flows > 0 ? ExistingAdvice.Replace : ExistingAdvice.Disable,
                 "Allows every program to any destination: it would undo default-deny." + (facts?.Flows > 0 ? " It was used: replace it with rules for the programs that used it." : ""));
         if (essential) return (ExistingAdvice.Keep, "A Windows essential: core networking needs it.");
-        if (FirewallState.IsCreatedByThisApp(rule)) return (ExistingAdvice.Keep, "Carries this app's marker; the ruleset manages it.");
+        if (verifiedOurs) return (ExistingAdvice.Keep, "Created through RuleHelper and unchanged since; the ruleset manages it.");
+        string markerNote = FirewallState.IsCreatedByThisApp(rule) ? " It carries this app's marker, but no recorded change created it in this form." : "";
 
         if (usageClass == "NoMatchingTraffic" && facts?.DisableSuggested == true)
-            return (ExistingAdvice.Disable, "No matching traffic in the observation period." + (facts.RareEventWarning is { } w ? " " + w : ""));
+            return (ExistingAdvice.Disable, "No matching traffic in the observation period." + (facts.RareEventWarning is { } w ? " " + w : "") + markerNote);
         if (usageClass is "Used" or "Covered" && broad)
-            return (ExistingAdvice.Replace, "Used, but much broader than its use: the generated rules for the programs that used it can replace it.");
-        if (usageClass is "Used" or "Covered") return (ExistingAdvice.Keep, "Used, and no broader than needed.");
+            return (ExistingAdvice.Replace, "Used, but much broader than its use: the generated rules for the programs that used it can replace it." + markerNote);
+        if (usageClass is "Used" or "Covered") return (ExistingAdvice.Keep, "Used, and no broader than needed." + markerNote);
         if (usageClass == "NoMatchingTraffic")
-            return (ExistingAdvice.Keep, "No matching traffic yet, but not observed long enough to suggest disabling it." + (facts?.RareEventWarning is { } r ? " " + r : ""));
-        return (ExistingAdvice.Keep, "Its use cannot be measured from the recorded traffic, so it is kept. Review it by hand if you do not know it.");
+            return (ExistingAdvice.Keep, "No matching traffic yet, but not observed long enough to suggest disabling it." + (facts?.RareEventWarning is { } r ? " " + r : "") + markerNote);
+        return (ExistingAdvice.Keep, "Its use cannot be measured from the recorded traffic, so it is kept. Review it by hand if you do not know it." + markerNote);
     }
 
     /// <summary>
