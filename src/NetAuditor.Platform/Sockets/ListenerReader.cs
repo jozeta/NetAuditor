@@ -17,7 +17,8 @@ public static class ListenerReader
         foreach (var s in sockets.Where(s => s.IsListener))
         {
             if (!paths.TryGetValue(s.Pid, out var path)) paths[s.Pid] = path = ProcessInspector.ImagePath(s.Pid);
-            var attribution = ServiceAttribution.Resolve(services.TryGetValue(s.Pid, out var hosted) ? hosted : [], s.OwnerModule);
+            var hosted = services.GetValueOrDefault(s.Pid) ?? [];
+            var attribution = ServiceAttribution.Resolve(hosted, s.OwnerModule);
             // Service name: exact match, "" when the process hosts no service, null when ambiguous.
             string? service = attribution.Kind switch
             {
@@ -25,7 +26,7 @@ public static class ListenerReader
                 ServiceAttributionKind.None => "",
                 _ => null,
             };
-            result.Add(new ListeningEndpoint(s.Protocol == TransportProtocol.Tcp ? 6 : 17, s.LocalPort, s.LocalAddress, s.Pid, path, service));
+            result.Add(new ListeningEndpoint(s.Protocol == TransportProtocol.Tcp ? 6 : 17, s.LocalPort, s.LocalAddress, s.Pid, path, service) { HostedServices = hosted });
         }
         return result;
     }

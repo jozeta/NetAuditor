@@ -98,7 +98,7 @@ public static class Assessor
                 {
                     Direction = RuleDirection.Inbound, Profile = profile, Protocol = l.Protocol, LocalPort = l.Port,
                     LocalAddress = l.LocalAddress.Equals(IPAddress.Any) || l.LocalAddress.Equals(IPAddress.IPv6Any) ? null : l.LocalAddress,
-                    ProgramPath = l.ProgramPath, ServiceName = l.ServiceName,
+                    ProgramPath = l.ProgramPath, ServiceName = l.ServiceName, HostedServices = l.HostedServices,
                 });
                 rows.Add(new ExposureRow(l, profile, verdict.Decision, verdict.Basis,
                     [.. verdict.DecidingRules.Select(r => r.DisplayName)], [.. verdict.CandidateRules.Select(r => r.DisplayName)], verdict.Reasons));

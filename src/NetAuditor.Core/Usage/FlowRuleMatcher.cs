@@ -20,6 +20,8 @@ public sealed record ObservedFlow
     public required int RemotePort { get; init; }
     public string? ProgramPath { get; init; }
     public string? ServiceName { get; init; }
+    /// <inheritdoc cref="FlowQuery.HostedServices"/>
+    public IReadOnlyCollection<string> HostedServices { get; init; } = [];
     public string? PackageSid { get; init; }
     public InterfaceTypes? InterfaceType { get; init; }
     public string? InterfaceAlias { get; init; }
@@ -33,6 +35,7 @@ public sealed record ObservedFlow
     {
         Direction = Direction, Profile = Profile, Protocol = Protocol, LocalPort = LocalPort, RemotePort = RemotePort,
         LocalAddress = LocalAddress, RemoteAddress = RemoteAddress, ProgramPath = ProgramPath, ServiceName = ServiceName,
+        HostedServices = HostedServices,
         PackageSid = PackageSid, InterfaceType = InterfaceType, InterfaceAlias = InterfaceAlias,
     };
 }

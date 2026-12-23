@@ -259,6 +259,17 @@ public class CheckTests
     }
 
     [Fact]
+    public void Exposure_does_not_call_a_port_blocked_when_the_rule_names_a_service_sharing_the_process()
+    {
+        var rows = Assessor.Exposure(new AssessmentContext(Snapshot([Rule("rpc", service: "RpcSs", ports: "135")]), Env, listeners:
+        [
+            new ListeningEndpoint(6, 135, IPAddress.Any, 1, @"C:\Windows\System32\svchost.exe", "RpcEptMapper") { HostedServices = ["RpcEptMapper", "RpcSs"] },
+        ]));
+        var row = Assert.Single(rows);
+        Assert.Equal((Decision.Unknown, "rpc"), (row.Decision, row.PossibleRules.Single()));
+    }
+
+    [Fact]
     public void Two_thousand_synthetic_rules_are_assessed_in_under_five_seconds()
     {
         var rng = new Random(7);

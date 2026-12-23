@@ -19,6 +19,9 @@ public sealed record FlowQuery
     public string? ProgramPath { get; init; }
     /// <summary>Service short name; empty string = not a service; null = unknown.</summary>
     public string? ServiceName { get; init; }
+    /// <summary>Every service hosted in the same process, when known. Windows can tag a shared process's socket with
+    /// either service (RpcSs and RpcEptMapper swap between boots), so a rule for one of the others is undecided.</summary>
+    public IReadOnlyCollection<string> HostedServices { get; init; } = [];
     /// <summary>Package SID; empty string = not packaged; null = unknown.</summary>
     public string? PackageSid { get; init; }
     public InterfaceTypes? InterfaceType { get; init; }
@@ -241,7 +244,8 @@ public sealed class RuleEvaluator
             {
                 null => Match.Unknown,
                 "" => Match.No,
-                var s => MatchLogic.From(rule.Service == "*" || string.Equals(rule.Service, s, StringComparison.OrdinalIgnoreCase)),
+                var s when rule.Service == "*" || string.Equals(rule.Service, s, StringComparison.OrdinalIgnoreCase) => Match.Yes,
+                _ => query.HostedServices.Contains(rule.Service, StringComparer.OrdinalIgnoreCase) ? Match.Unknown : Match.No,
             });
         }
         if (m == Match.No) return m;

@@ -321,8 +321,9 @@ public sealed class CollectorWorker(
             {
                 long processRowId = EnsureProcessStored(store, flow.Process, now);
                 var record = _registry.Get(flow.Process);
+                var hosted = _services.GetValueOrDefault(flow.Process.Pid) ?? [];
                 var service = ServiceAttribution.Resolve(
-                    _services.TryGetValue(flow.Process.Pid, out var hosted) ? hosted : [],
+                    hosted,
                     _ownerModules.GetValueOrDefault((flow.Process.Pid, flow.Endpoints.Protocol, flow.Endpoints.LocalPort)));
                 var host = AddressDecoding.IsLocalOnly(flow.Endpoints.RemoteAddress)
                     ? HostnameResult.None
@@ -335,7 +336,7 @@ public sealed class CollectorWorker(
                 rows.Add(new FlowRow(flow, processRowId, appLabel,
                     service.Display, host.Candidates.Count > 0 ? host.Display : null, host.Source)
                 {
-                    Evaluation = Evaluate(flow, record, service, appLabel, view, now),
+                    Evaluation = Evaluate(flow, record, service, hosted, appLabel, view, now),
                 });
             }
             CreditBytes(result.HourlyDeltas);
@@ -461,7 +462,7 @@ public sealed class CollectorWorker(
     // ---- Phase 3: rule usage ----------------------------------------------------------------
 
     /// <summary>Evaluates a flow once, the first time it is written, against the rules current at that moment.</summary>
-    private FlowEvaluation? Evaluate(FlowSnapshot flow, ProcessRecord? record, ServiceAttribution service, string appLabel, FirewallView? view, DateTime now)
+    private FlowEvaluation? Evaluate(FlowSnapshot flow, ProcessRecord? record, ServiceAttribution service, IReadOnlyCollection<string> hostedServices, string appLabel, FirewallView? view, DateTime now)
     {
         if (_flowMatches.TryGetValue(flow.FlowId, out var known))
         {
@@ -487,6 +488,7 @@ public sealed class CollectorWorker(
                 ProgramPath = record is { PathFromEventOnly: false } ? record.ImagePath : null,
                 // Exact service name; "" = not a service; null = ambiguous (the evaluator answers Unknown).
                 ServiceName = service.Kind switch { ServiceAttributionKind.Exact => service.Services[0], ServiceAttributionKind.None => "", _ => null },
+                HostedServices = hostedServices,
                 PackageSid = record?.PackageFamilyName is { } pfn ? NetAuditor.Platform.Firewall.NetworkContextReader.PackageSid(pfn) : null,
                 InterfaceType = resolution.InterfaceType, InterfaceAlias = resolution.InterfaceAlias,
                 AppLabel = appLabel,

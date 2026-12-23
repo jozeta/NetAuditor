@@ -154,6 +154,16 @@ public class RuleEvaluatorTests
     }
 
     [Fact]
+    public void A_rule_for_another_service_in_the_same_process_is_undecided()
+    {
+        var e = Evaluator([Rule("rpc", service: "RpcSs", ports: "135")]);
+        var q = Inbound(135) with { ServiceName = "RpcEptMapper", HostedServices = ["RpcEptMapper", "RpcSs"] };
+        Assert.Equal(Decision.Unknown, e.Evaluate(q).Decision);
+        Assert.Equal(Decision.Allow, e.Evaluate(q with { ServiceName = "RpcSs" }).Decision);
+        Assert.Equal(Decision.Block, e.Evaluate(q with { HostedServices = ["RpcEptMapper", "Other"] }).Decision); // RpcSs is elsewhere
+    }
+
+    [Fact]
     public void Unreadable_conditions_are_unknown()
     {
         var rule = Rule("hidden", ports: "80") with { Unreadable = UnreadableParts.PortsAndProtocol };

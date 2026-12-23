@@ -44,7 +44,11 @@ public interface IFileFacts
 }
 
 /// <summary>A listening socket, as seen in the socket tables.</summary>
-public sealed record ListeningEndpoint(int Protocol, int Port, IPAddress LocalAddress, int Pid, string? ProgramPath, string? ServiceName);
+public sealed record ListeningEndpoint(int Protocol, int Port, IPAddress LocalAddress, int Pid, string? ProgramPath, string? ServiceName)
+{
+    /// <inheritdoc cref="FlowQuery.HostedServices"/>
+    public IReadOnlyCollection<string> HostedServices { get; init; } = [];
+}
 
 /// <summary>Everything a check may read. All of it is already collected; checks make no system calls.</summary>
 public sealed class AssessmentContext

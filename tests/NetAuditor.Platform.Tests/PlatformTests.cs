@@ -55,11 +55,13 @@ public class SocketTableTests
     {
         var services = ServiceMap.Read();
         var sockets = SocketTableReader.Read(pid => services.TryGetValue(pid, out var s) && s.Count > 1);
-        // RpcEptMapper (TCP 135) runs on every Windows installation.
+        // TCP 135 exists on every Windows installation. RpcEptMapper and RpcSs share its process, and which of
+        // the two Windows tags the socket with differs between boots.
         var rpc = sockets.FirstOrDefault(s => s.Protocol == TransportProtocol.Tcp && s.LocalPort == 135 && s.TcpState == TcpSocketState.Listen);
         Assert.NotNull(rpc);
         var attribution = ServiceAttribution.Resolve(services.TryGetValue(rpc.Pid, out var hosted) ? hosted : [], rpc.OwnerModule);
-        Assert.Contains("RpcEptMapper", attribution.Services);
+        Assert.Equal(ServiceAttributionKind.Exact, attribution.Kind);
+        Assert.Contains(attribution.Services.Single(), new[] { "RpcEptMapper", "RpcSs" });
     }
 }
 
