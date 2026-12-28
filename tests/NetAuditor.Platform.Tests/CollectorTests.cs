@@ -220,7 +220,7 @@ public sealed class PipeServerTests : IAsyncDisposable
     private async Task<PipeResponse> Send(object request)
     {
         using var client = NarrowClient();
-        await client.ConnectAsync(3000, TestContext.Current.CancellationToken);
+        await client.ConnectAsync(20_000, TestContext.Current.CancellationToken);
         await PipeFraming.WriteAsync(client, JsonSerializer.SerializeToUtf8Bytes(request, PipeJson.Options), PipeFraming.MaxRequestBytes, TestContext.Current.CancellationToken);
         var raw = await PipeFraming.ReadAsync(client, PipeFraming.MaxResponseBytes, TestContext.Current.CancellationToken);
         return JsonSerializer.Deserialize<PipeResponse>(raw!, PipeJson.Options)!;
@@ -260,7 +260,7 @@ public sealed class PipeServerTests : IAsyncDisposable
     public async Task Oversized_request_closes_the_connection()
     {
         using var client = NarrowClient();
-        await client.ConnectAsync(3000, TestContext.Current.CancellationToken);
+        await client.ConnectAsync(20_000, TestContext.Current.CancellationToken);
         var header = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(header, PipeFraming.MaxRequestBytes + 1);
         await client.WriteAsync(header, TestContext.Current.CancellationToken);

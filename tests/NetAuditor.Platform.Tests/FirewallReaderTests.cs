@@ -66,6 +66,9 @@ public class FirewallReaderTests
     [Fact]
     public void Profile_folder_is_user_writable_and_system32_is_not()
     {
+        // Build servers may run as the built-in Administrator, whose folders are rightly not "user-writable".
+        using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+        if (!FileFactsProvider.IsNonAdministrative(me.User!)) Assert.Skip("The tests run as a built-in administrator account.");
         var provider = new FileFactsProvider(new FileIdentityReader());
         Assert.True(provider.UserWritable(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "x.exe"), fileExists: false));
         Assert.False(provider.UserWritable(Path.Combine(Environment.SystemDirectory, "svchost.exe"), fileExists: true));
