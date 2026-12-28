@@ -1,3 +1,4 @@
+using NetAuditor.Core.Review;
 using NetAuditor.Core.Ruleset;
 
 namespace NetAuditor.Collector.Storage;
@@ -17,6 +18,18 @@ public sealed partial class HistoryQueries
             string path = r.GetString(0);
             result[path] = new BaselineApp(path, S(r, 1), S(r, 2), S(r, 3));
         }
+        return result;
+    }
+
+    /// <summary>Every version of every program file the collector checked.</summary>
+    public List<FileVersionSeen> FileVersions()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT path, sha256, publisher, sig_status, version, checked_ms FROM file_identity;";
+        var result = new List<FileVersionSeen>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) result.Add(new FileVersionSeen(r.GetString(0), r.GetString(1), S(r, 2), S(r, 3), S(r, 4), HistoryStore.FromMs(r.GetInt64(5))));
         return result;
     }
 

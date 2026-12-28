@@ -42,9 +42,13 @@ public class TemporaryRuleTests
         Assert.NotEmpty(Validate(Draft with { ExpiresUtc = DateTime.SpecifyKind(Draft.ExpiresUtc!.Value, DateTimeKind.Local) }));
     }
 
-    [Fact]
-    public void A_description_cannot_imitate_an_expiry() =>
-        Assert.Contains(RuleDraftValidator.Validate(Draft with { ExpiresUtc = null, Description = "x [expires 2026-12-28T13:00Z]" }), p => p.IsError);
+    [Theory]
+    [InlineData("x [expires 2026-12-28T13:00Z]")]
+    [InlineData("x [expires\n2026-12-28T13:00Z]")]
+    [InlineData("x [expires\u20282026-12-28T13:00Z]")]
+    [InlineData("x [EXPIRES\u00852026-12-28T13:00Z]")]
+    public void A_description_cannot_imitate_an_expiry(string description) =>
+        Assert.Contains(RuleDraftValidator.Validate(Draft with { ExpiresUtc = null, Description = description }), p => p.IsError);
 
     [Fact]
     public void The_review_text_names_the_expiry() =>

@@ -13,6 +13,14 @@ public sealed class AppSettings
     public bool KeepRunningInNotificationArea { get; set; } = true;
     /// <summary>One quiet notification the first time a program is seen blocked (never a prompt).</summary>
     public bool NotifyNewlyBlockedPrograms { get; set; } = true;
+    /// <summary>One quiet notification when an allowed program's file changes in a way a signed update does not.</summary>
+    public bool NotifyProgramChanges { get; set; } = true;
+    public DateTime? LastProgramChangeNotifiedUtc { get; set; }
+    /// <summary>One quiet notification a week that the weekly summary is ready. Off unless the user turns it on.</summary>
+    public bool NotifyWeeklySummary { get; set; }
+    public DateTime? LastWeeklySummaryUtc { get; set; }
+    /// <summary>"System", "en" or "sv".</summary>
+    public string Language { get; set; } = "System";
     public int MaxConnections { get; set; } = 50_000;
     public DateTime? LastVisitUtc { get; set; }
     /// <summary>ISO country code where map lines start; null = the Windows region setting.</summary>

@@ -85,7 +85,7 @@ public class ScriptParseTests
             "gpo-b" => CentralPackageWriter.GroupPolicyDefaultsScript(HostilePackage(rule)),
             "intune-import" => CentralPackageWriter.IntuneImportScript(HostilePackage(rule)),
             "expiry" => PowerShellWriter.ExpiryScript(),
-            "expiry-register" => PowerShellWriter.RegisterExpiryScript(rule.Id, new DateTime(2026, 12, 28, 13, 0, 0, DateTimeKind.Utc), @"C:\ProgramData\x\" + EvilLine.Replace("\"", "", StringComparison.Ordinal)),
+            "expiry-register" => PowerShellWriter.RegisterExpiryScript(rule.Id, [new DateTime(2026, 12, 28, 13, 0, 0, DateTimeKind.Utc), new DateTime(2026, 12, 29, 13, 0, 0, DateTimeKind.Utc)], @"C:\ProgramData\x\" + EvilLine.Replace("\"", "", StringComparison.Ordinal)),
             "expiry-unregister" => PowerShellWriter.UnregisterExpiryScript(rule.Id),
             _ => throw new ArgumentException(kind),
         };

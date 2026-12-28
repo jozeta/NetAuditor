@@ -98,6 +98,14 @@ public sealed class CollectorData(string pipeName) : IAuditorData
     public Task<RulesetSimulateResult> RulesetSimulateAsync(NetAuditor.Core.Ruleset.RulesetSelection selection, CancellationToken ct) =>
         Query<RulesetSimulateResult>(PipeVerbs.RulesetSimulate, new() { ["selection"] = NetAuditor.Core.Ruleset.RulesetProject.SelectionToJson(selection) }, ct);
 
+    public async Task<IReadOnlyList<RuleChangeRow>> RuleChangesAsync(TimeSpan since, CancellationToken ct) =>
+        await Query<List<RuleChangeRow>>(PipeVerbs.RuleChanges, new() { ["since"] = Since(since), ["limit"] = "500" }, ct);
+
+    public async Task<IReadOnlyList<NetAuditor.Core.Review.ProgramChange>> ProgramChangesAsync(TimeSpan since, CancellationToken ct) =>
+        await Query<List<NetAuditor.Core.Review.ProgramChange>>(PipeVerbs.ProgramChanges, new() { ["since"] = Since(since), ["limit"] = "200" }, ct);
+
+    public Task<NetAuditor.Core.Review.CleanupPlan> CleanupAsync(CancellationToken ct) => Query<NetAuditor.Core.Review.CleanupPlan>(PipeVerbs.Cleanup, [], ct);
+
     public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Query<DriftStateInfo>(PipeVerbs.DriftState, [], ct);
 
     public Task<NetAuditor.Core.Ruleset.PackageVerification> PackageVerifyAsync(PackageVerifyRequest request, CancellationToken ct) =>

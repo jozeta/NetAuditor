@@ -5,6 +5,7 @@ using System.Text;
 using NetAuditor.Core;
 using NetAuditor.Core.Changes;
 using NetAuditor.Core.Firewall;
+using NetAuditor.Core.Planning;
 using NetAuditor.Platform.Firewall;
 using NetAuditor.Scripting;
 
@@ -264,11 +265,12 @@ internal static class ChangeApplier
             foreach (var rule in temporary)
             {
                 progress("Registering the task that ends the temporary rule…");
-                string expiryScript = WriteExpiryScript();
                 registeredExpiry.Add(rule.Id);
-                var (expExit, expOutput) = RunScript(set.Id + "-expiry", PowerShellWriter.RegisterExpiryScript(rule.Id, rule.ExpiresUtc!.Value, expiryScript), TimeSpan.FromMinutes(2));
-                if (expExit != 0 || !expOutput.Contains("DONE", StringComparison.Ordinal))
-                    throw new IOException($"The task that ends the temporary rule could not be registered, so nothing was changed. {expOutput.Trim()}");
+                // An update can fail or be rolled back: the task then still has to end the rule at its old time.
+                var times = new List<DateTime> { rule.ExpiresUtc!.Value };
+                if (RuleDraft.ExpiryFromDescription(fresh.Find(rule.RuleName)?.Description) is { } oldEnd) times.Add(oldEnd);
+                if (RegisterExpiry(rule.Id, times) is { } failure)
+                    throw new IOException($"The task that ends the temporary rule could not be registered, so nothing was changed. {failure}");
             }
 
             // Visible to the app and to other RuleHelper runs even if this process stops mid-change.
@@ -297,7 +299,8 @@ internal static class ChangeApplier
         }
         catch when (!scriptStarted && (rollbackTask is not null || registeredExpiry.Count > 0))
         {
-            // Only for rules that do not exist: an existing temporary rule (an update) still needs its task.
+            // Only for rules that do not exist. The task of an updated rule stays: it has the old time too, and ends
+            // itself if the rule was permanent.
             foreach (var id in registeredExpiry.Where(id => fresh.Find($"{ProductInfo.Name}-{id}") is null))
             {
                 try { RunScript(set.Id + "-expiry-cancel", PowerShellWriter.UnregisterExpiryScript(id), TimeSpan.FromMinutes(2)); }
@@ -334,8 +337,8 @@ internal static class ChangeApplier
             }
         }
 
-        // An old backup can hold a temporary rule whose time has passed since.
-        string? expiryProblem = exit == 0 && set.Operations.Any(o => o.Kind == ChangeKind.RestoreBackup) ? RemoveExpiredRules() : null;
+        // Whatever the exit code: the import may have happened before the script stopped.
+        string? expiryProblem = rolledBackDuringChange || set.Operations.Any(o => o.Kind == ChangeKind.RestoreBackup) ? ReconcileTemporaryRules() : null;
 
         progress("Reading the firewall back to verify…");
         IReadOnlyList<string> problems;
@@ -374,7 +377,9 @@ internal static class ChangeApplier
 
         var record = new ChangeRecord
         {
-            Applied = set, Undo = undo, BackupId = backupId, AppliedUtc = DateTime.UtcNow, Status = status,
+            Applied = set, Undo = undo, BackupId = backupId, AppliedUtc = DateTime.UtcNow,
+            // A temporary rule that may stay for good needs attention, even though the change itself is in place.
+            Status = expiryProblem is not null && status == ChangeStatus.Verified ? ChangeStatus.VerificationFailed : status,
             Problems = [.. problems], AppliedBy = WindowsIdentity.GetCurrent().Name,
             RollbackTask = rollbackTask, RollbackDueUtc = rollbackDue,
         };
@@ -431,19 +436,36 @@ internal static class ChangeApplier
         return file;
     }
 
-    /// <summary>Removes temporary rules whose time has passed. Returns a problem to report, or null.</summary>
-    private static string? RemoveExpiredRules()
+    /// <summary>Registers the task that ends a temporary rule. Returns the problem, or null.</summary>
+    private static string? RegisterExpiry(string ruleId, IReadOnlyCollection<DateTime> timesUtc)
     {
+        var (exit, output) = RunScript(ruleId + "-expiry", PowerShellWriter.RegisterExpiryScript(ruleId, timesUtc, WriteExpiryScript()), TimeSpan.FromMinutes(2));
+        return exit == 0 && output.Contains("DONE", StringComparison.Ordinal) ? null : output.Trim();
+    }
+
+    /// <summary>
+    /// After a backup was imported: it can hold temporary rules whose time has passed, or whose task is gone.
+    /// Removes the first and registers a task for each of the others. Returns a problem to report, or null.
+    /// </summary>
+    private static string? ReconcileTemporaryRules()
+    {
+        const string Problem = "Temporary rules in the restored backup may stay after their time; check them on the Firewall rules page. ";
         try
         {
             string file = WriteExpiryScript();
             var (exit, output) = Run(SystemTool("WindowsPowerShell", "v1.0", "powershell.exe"),
                 ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], TimeSpan.FromMinutes(2));
-            return exit == 0 ? null : "Temporary rules that have ended could not be removed again after the restore: " + output.Trim();
+            var failures = new List<string>();
+            if (exit != 0) failures.Add(output.Trim());
+            foreach (var rule in CimFirewallReader.ReadLocal().ToState().Rules)
+                if (RuleDraft.FromCreatedRule(rule) is { ExpiresUtc: { } end } draft && RegisterExpiry(draft.Id, [end]) is { } failure)
+                    failures.Add($"{draft.DisplayName}: {failure}");
+            return failures.Count == 0 ? null : Problem + string.Join(" ", failures);
         }
-        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+            or System.Management.ManagementException or System.Runtime.InteropServices.COMException)
         {
-            return "Temporary rules that have ended could not be removed again after the restore: " + e.Message;
+            return Problem + e.Message;
         }
     }
 
@@ -475,7 +497,7 @@ internal static class ChangeApplier
         if (result.ExitCode == 0)
         {
             var restored = record with { Status = ChangeStatus.RolledBack };
-            if (RemoveExpiredRules() is { } problem) { restored = restored with { Problems = restored.Problems.Add(problem) }; result.Output += Environment.NewLine + problem; }
+            if (ReconcileTemporaryRules() is { } problem) { restored = restored with { Problems = restored.Problems.Add(problem) }; result.Output += Environment.NewLine + problem; }
             SaveRecord(restored);
             // The backup is back: the pending rollback task has nothing left to do.
             if (record.RollbackTask is not null)

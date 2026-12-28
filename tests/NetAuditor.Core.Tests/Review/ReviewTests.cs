@@ -109,6 +109,22 @@ public class CleanupTests
     }
 
     [Fact]
+    public void A_redundant_rule_names_a_rule_that_stays()
+    {
+        // a = b, both inside the block rule "wide": the one that stays is "wide", not the other duplicate.
+        var plan = Build([Rule("a", action: RuleAction.Block), Rule("b", action: RuleAction.Block), Rule("wide", ports: "1-65535", action: RuleAction.Block)]);
+        Assert.Equal(["a", "b"], plan.Candidates.Select(c => c.RuleId).Order());
+        Assert.All(plan.Candidates, c => { Assert.True(c.Suggested); Assert.Equal("wide", c.ReliesOnRuleId); Assert.Contains("\"wide\"", c.Reason); Assert.Contains("stays on", c.Reason); });
+    }
+
+    [Fact]
+    public void When_the_other_duplicate_is_unused_too_the_reason_says_so()
+    {
+        var plan = Build([Rule("a"), Rule("b")], [Unused("a"), Unused("b")]);
+        Assert.Contains("suggested too", plan.Candidates.Single(c => c.Group == CleanupGroup.Redundant).Reason);
+    }
+
+    [Fact]
     public void Unused_rules_are_suggested_unless_they_belong_to_a_rare_event()
     {
         var plan = Build([Rule("a", ports: "1"), Rule("b", ports: "2")], [Unused("a"), Unused("b", "backup")]);

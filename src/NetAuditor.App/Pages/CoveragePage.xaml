@@ -22,6 +22,18 @@
                 </Button>
             </Grid>
             <InfoBar x:Name="ErrorBar" Severity="Error" IsClosable="False" IsOpen="False" Title="Coverage is not available" />
+            <InfoBar x:Name="AuditResult" IsClosable="True" IsOpen="False" />
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Name the program behind each block" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+                    <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Text="Windows can record every blocked connection with its program and rule, but does not by default. Turning it on changes one Windows audit setting, after a backup, and makes the Security log fill faster. RuleHelper asks for permission first." />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Turn on block auditing…" Click="OnAuditOnClick" />
+                        <Button Content="Put the earlier setting back…" Click="OnAuditOffClick" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
             <Border Style="{StaticResource CardStyle}" Background="{ThemeResource AccentSubtleBrush}" BorderThickness="0">
                 <Grid ColumnSpacing="14">
                     <Grid.ColumnDefinitions>

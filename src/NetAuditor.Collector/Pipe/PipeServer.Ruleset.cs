@@ -5,6 +5,7 @@ using NetAuditor.Core.Changes;
 using NetAuditor.Core.Firewall;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Core.Planning;
+using NetAuditor.Core.Review;
 using NetAuditor.Core.Ruleset;
 using NetAuditor.Platform.Firewall;
 
@@ -56,6 +57,24 @@ public sealed partial class PipeServer
         return new RulesetContextInfo(coverage, [.. apps.Take(MaxApplications)], apps.Count > MaxApplications, essentials, existing,
             ExistingRuleAdvisor.AdminChangeList(existing), RoutePlanner.Choose(management), management.Kind.ToString(),
             [.. view.Snapshot.Profiles], domain, rulesetRules, view.ReadUtc, problems);
+    }
+
+    private List<ProgramChange> ProgramChanges(Dictionary<string, string> args)
+    {
+        var view = RulesetView();
+        var changes = ProgramChangeDetector.Detect(_queries.FileVersions(), view.Snapshot.Rules, view.Environment, Since(args, TimeSpan.FromDays(30)));
+        return [.. changes.Take(Limit(args, 200))];
+    }
+
+    private CleanupPlan Cleanup()
+    {
+        var view = RulesetView();
+        var usage = UsageFacts();
+        var essentialIds = new HashSet<string>(WindowsEssentials.For(view.Snapshot.Evidence.DomainJoined == true)
+            .Select(e => WindowsEssentials.Resolve(e, view.Snapshot.Rules)).SelectMany(e => e.Item.PredefinedRuleIds), StringComparer.OrdinalIgnoreCase);
+        // A record that cannot be read only means that a rule of ours is treated like any other here.
+        var advice = ExistingRuleAdvisor.Advise(view.Snapshot.Rules, usage, essentialIds, view.Snapshot.Profiles, AppliedRules.From(ReadChangeRecords([])), view.Environment);
+        return CleanupPlanner.Build(view.Snapshot.Rules, usage, essentialIds, advice, view.Environment, view.ReadUtc);
     }
 
     private RulesetGenerateResult RulesetGenerate(Dictionary<string, string> args)

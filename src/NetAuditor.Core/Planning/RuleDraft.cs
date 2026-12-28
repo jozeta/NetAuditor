@@ -185,6 +185,10 @@ public static partial class RuleDraftValidator
         "RPC", "RPCEPMap", "IPHTTPSIn", "IPHTTPSOut", "Teredo", "PlayToDiscovery", "Ply2Disc", "mDNS",
     };
 
+    // Any white space: line breaks become spaces when the rule is written, and would complete the marker then.
+    [GeneratedRegex(@"\[expires\s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ExpiryLookalike();
+
     public static bool IsScriptHost(string? program) => program is not null && ScriptHosts.Contains(FileName(program));
 
     public static IReadOnlyList<DraftProblem> Validate(RuleDraft d)
@@ -198,7 +202,7 @@ public static partial class RuleDraftValidator
         else if (d.DisplayName.Length > MaxNameLength) Error("DisplayName", $"The name is longer than {MaxNameLength} characters.");
         if (d.DisplayName.Any(char.IsControl)) Error("DisplayName", "The name contains control characters.");
         if ((d.Description?.Length ?? 0) > MaxDescriptionLength) Error("Description", $"The description is longer than {MaxDescriptionLength} characters.");
-        if (d.Description?.Contains("[expires ", StringComparison.OrdinalIgnoreCase) == true) Error("Description", "The description cannot contain \"[expires \": temporary rules are marked that way.");
+        if (d.Description is { } text && ExpiryLookalike().IsMatch(text)) Error("Description", "The description cannot contain \"[expires \": temporary rules are marked that way.");
         if (d.ExpiresUtc is { } expires && (expires.Kind != DateTimeKind.Utc || expires.Ticks % TimeSpan.TicksPerMinute != 0)) Error("ExpiresUtc", "The end of a temporary rule must be a whole minute in UTC.");
         if (d.Action is not (RuleAction.Allow or RuleAction.Block)) Error("Action", "Only Allow and Block rules can be created here.");
         if (d.Direction is not (RuleDirection.Inbound or RuleDirection.Outbound)) Error("Direction", "Direction must be Inbound or Outbound.");

@@ -39,6 +39,17 @@ public sealed partial class CoveragePage : Page, IAppPage
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await App.Guard(RefreshAsync);
 
+    private async void OnAuditOnClick(object sender, RoutedEventArgs e) => await App.Guard(() => SetAuditAsync(true));
+    private async void OnAuditOffClick(object sender, RoutedEventArgs e) => await App.Guard(() => SetAuditAsync(false));
+
+    private async Task SetAuditAsync(bool on)
+    {
+        var result = await ChangeService.SetAuditAsync(on);
+        AuditResult.Severity = result.Outcome switch { HelperOutcome.Applied => InfoBarSeverity.Success, HelperOutcome.Unavailable => InfoBarSeverity.Error, _ => InfoBarSeverity.Informational };
+        AuditResult.Message = result.Message;
+        AuditResult.IsOpen = true;
+    }
+
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (Sources.SelectedItem is SourceItem s) App.Details.Show(Explainer.Source(s.Row));

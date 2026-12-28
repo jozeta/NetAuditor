@@ -46,9 +46,14 @@ public static class PipeVerbs
     /// <summary>Rules builder: replays history against a plan of builder rules (arg "plan": JSON). Read-only.</summary>
     public const string BuilderSimulate = "builder-simulate";
 
+    /// <summary>Programs with an allow rule whose file changed in a way a signed update does not. Read-only.</summary>
+    public const string ProgramChanges = "program-changes";
+    /// <summary>Local rules worth disabling, with reasons. Read-only.</summary>
+    public const string Cleanup = "cleanup";
+
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
         { Status, Connections, Top, Processes, Coverage, RuleUsage, RuleChanges, RuleTraffic, RuleApps, Blocked, Exposure, Assessment, Rules, NewSince, Traffic, DraftCheck,
-          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState, PackageVerify, BuilderContext, BuilderSimulate };
+          RulesetContext, RulesetGenerate, RulesetSimulate, DriftState, PackageVerify, BuilderContext, BuilderSimulate, ProgramChanges, Cleanup };
 }
 
 public sealed record PipeRequest(int Version, string Verb, Dictionary<string, string>? Args);

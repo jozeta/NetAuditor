@@ -18,6 +18,8 @@
 
             <TextBlock Text="Behaviour" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
             <ToggleSwitch x:Name="TrayToggle" Header="Keep running in the notification area when the window is closed" Toggled="OnTrayToggled" />
+            <ToggleSwitch x:Name="ProgramChangeToggle" Header="Notify when an allowed program's file is replaced suspiciously" Toggled="OnNotifyToggled" />
+            <ToggleSwitch x:Name="WeeklyToggle" Header="Notify once a week that the weekly summary is ready" Toggled="OnNotifyToggled" />
             <NumberBox x:Name="MaxConnectionsBox" Header="Most connections to load in the Connections list" Minimum="1000" Maximum="200000" SmallChange="1000"
                        LargeChange="10000" SpinButtonPlacementMode="Inline" ValueChanged="OnMaxChanged" HorizontalAlignment="Left" Width="280" />
 

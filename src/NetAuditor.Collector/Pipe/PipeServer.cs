@@ -163,6 +163,8 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.RulesetContext => OneAtATime(RulesetContext),
                 PipeVerbs.RulesetGenerate => OneAtATime(() => RulesetGenerate(args)),
                 PipeVerbs.RulesetSimulate => OneAtATime(() => RulesetSimulate(args)),
+                PipeVerbs.ProgramChanges => ProgramChanges(args),
+                PipeVerbs.Cleanup => OneAtATime(Cleanup),
                 PipeVerbs.DriftState => DriftState(),
                 PipeVerbs.PackageVerify => PackageVerify(args),
                 PipeVerbs.BuilderContext => BuilderContext(),

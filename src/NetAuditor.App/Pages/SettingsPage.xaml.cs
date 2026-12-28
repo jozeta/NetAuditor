@@ -16,6 +16,8 @@ public sealed partial class SettingsPage : Page, IAppPage
         InitializeComponent();
         ThemeButtons.SelectedIndex = App.Settings.Theme switch { "Light" => 1, "Dark" => 2, _ => 0 };
         TrayToggle.IsOn = App.Settings.KeepRunningInNotificationArea;
+        ProgramChangeToggle.IsOn = App.Settings.NotifyProgramChanges;
+        WeeklyToggle.IsOn = App.Settings.NotifyWeeklySummary;
         MaxConnectionsBox.Value = App.Settings.MaxConnections;
         ShowKnowledge();
         ShowLocation();
@@ -151,6 +153,16 @@ public sealed partial class SettingsPage : Page, IAppPage
     {
         if (!_ready) return;
         App.Settings.KeepRunningInNotificationArea = TrayToggle.IsOn;
+        Save();
+    }
+
+    private void OnNotifyToggled(object sender, RoutedEventArgs e)
+    {
+        if (!_ready) return;
+        App.Settings.NotifyProgramChanges = ProgramChangeToggle.IsOn;
+        // The first notification comes a week after it was turned on, not at once.
+        if (WeeklyToggle.IsOn && !App.Settings.NotifyWeeklySummary) App.Settings.LastWeeklySummaryUtc = DateTime.UtcNow;
+        App.Settings.NotifyWeeklySummary = WeeklyToggle.IsOn;
         Save();
     }
 

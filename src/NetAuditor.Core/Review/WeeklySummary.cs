@@ -10,7 +10,7 @@ public sealed record WeeklySummary(
     List<NewItem> NewPrograms, List<NewItem> NewDestinations, bool NewListsTruncated,
     List<RuleChangeRow> RuleChanges, List<ProgramChange> ProgramChanges, List<QuietRule> QuietRules, List<string> Limitations)
 {
-    public int Attention => ProgramChanges.Count + RuleChanges.Count(c => c.Kind is "Added" or "Changed" or "Enabled");
+    public int Attention => ProgramChanges.Count + RuleChanges.Count(c => c.Kind is "Added" or "Modified");
 }
 
 /// <summary>Puts one week on one page. It counts and sorts what other parts recorded; it judges nothing itself.</summary>

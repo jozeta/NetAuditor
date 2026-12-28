@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="NetAuditor.App.Pages.CleanupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:NetAuditor.App.ViewModels"
+    xmlns:controls="using:NetAuditor.App.Controls">
+    <Grid RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid>
+            <StackPanel Spacing="2" Padding="0,0,120,0">
+                <TextBlock Text="Clean up rules" Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                <TextBlock Style="{StaticResource PageSubtitleStyle}" Text="Local rules that are redundant, unused or broader than needed. Choose which to turn off, see the effect on recorded traffic, then apply them as one change you can undo. Rules are turned off, never deleted." />
+            </StackPanel>
+                <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnRefreshClick" AutomationProperties.Name="Refresh (F5)" ToolTipService.ToolTip="Refresh (F5)">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                        <TextBlock Text="Refresh" />
+                    </StackPanel>
+                </Button>
+        </Grid>
+        <InfoBar x:Name="MessageBar" Grid.Row="1" IsClosable="True" IsOpen="False" />
+        <Grid Grid.Row="2" ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <Button Content="Select suggested" Click="OnSelectSuggested" />
+            <Button Grid.Column="1" Content="Clear selection" Click="OnClearSelection" />
+            <TextBlock x:Name="CountText" Grid.Column="2" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Grid>
+        <Border Grid.Row="3" Style="{StaticResource CardStyle}" />
+        <ListView x:Name="List" Grid.Row="3" Margin="6,6" SelectionMode="None" AutomationProperties.Name="Rules to clean up">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="IsTabStop" Value="False" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:CleanupItem">
+                    <Grid ColumnSpacing="12" Padding="0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <CheckBox IsChecked="{x:Bind Selected, Mode=TwoWay}" MinWidth="0" VerticalAlignment="Top" Click="OnItemClick" AutomationProperties.Name="{x:Bind AccessibleName}" />
+                        <StackPanel Grid.Column="1" Spacing="2" Padding="0,4,0,0">
+                            <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Text}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <controls:StatusPill Grid.Column="2" VerticalAlignment="Top" Text="{x:Bind Group}" Status="{x:Bind GroupStatus}" Glyph="{x:Bind GroupGlyph}" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <TextBlock x:Name="EffectText" Grid.Row="4" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
+        <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="8">
+            <Button x:Name="SimulateButton" Content="Show the effect" IsEnabled="False" Click="OnSimulateClick" ToolTipService.ToolTip="Replays 30 days of recorded connections without the selected rules. Changes nothing." />
+            <Button x:Name="ApplyButton" Content="Turn off with RuleHelper…" Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="OnApplyClick" ToolTipService.ToolTip="RuleHelper asks for administrator permission, shows the exact change and backs up first." />
+            <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20" />
+        </StackPanel>
+    </Grid>
+</Page>

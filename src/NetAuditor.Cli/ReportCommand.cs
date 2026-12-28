@@ -63,6 +63,23 @@ internal static class ReportCommand
         return 0;
     }
 
+    /// <summary><c>compare --old file --new file</c>: reads two report.json files and prints how they differ.</summary>
+    public static int Compare(Dictionary<string, string> options, bool json)
+    {
+        if (!options.TryGetValue("old", out var oldPath) || !options.TryGetValue("new", out var newPath))
+        {
+            Console.Error.WriteLine("compare needs --old <report.json> and --new <report.json>.");
+            return 2;
+        }
+        var c = ReportComparer.Compare(JsonReportReader.Load(oldPath), JsonReportReader.Load(newPath));
+        if (json) { Console.WriteLine(JsonSerializer.Serialize(c, PipeJson.Options)); return 0; }
+        Console.WriteLine($"{Table.Clean(c.OldName)} {c.OldUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)} (score {c.OldScore}) -> {Table.Clean(c.NewName)} {c.NewUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)} (score {c.NewScore})");
+        foreach (var note in c.Notes) Console.WriteLine($"  ! {Table.Clean(note)}");
+        if (c.Differences.Count == 0) Console.WriteLine("No differences.");
+        else Table.Print(c.Differences.Select(d => new[] { d.Area, d.Kind.ToString(), d.Subject, d.Detail }), "AREA", "CHANGE", "WHAT", "DETAIL");
+        return 0;
+    }
+
     private static async Task<T?> Optional<T>(CollectorClient client, string verb, Dictionary<string, string> args, string what, List<string> unavailable) where T : class
     {
         try { return (await client.QueryAsync(verb, args, CancellationToken.None)).Deserialize<T>(PipeJson.Options); }

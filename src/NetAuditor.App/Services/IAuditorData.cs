@@ -32,6 +32,12 @@ public interface IAuditorData
     Task<RulesetContextInfo> RulesetContextAsync(CancellationToken ct);
     Task<RulesetGenerateResult> RulesetGenerateAsync(IReadOnlyCollection<string> appKeys, CancellationToken ct);
     Task<RulesetSimulateResult> RulesetSimulateAsync(NetAuditor.Core.Ruleset.RulesetSelection selection, CancellationToken ct);
+    /// <summary>Rule changes the collector noticed, newest first.</summary>
+    Task<IReadOnlyList<RuleChangeRow>> RuleChangesAsync(TimeSpan since, CancellationToken ct);
+    /// <summary>Allowed programs whose file changed in a way a signed update does not.</summary>
+    Task<IReadOnlyList<NetAuditor.Core.Review.ProgramChange>> ProgramChangesAsync(TimeSpan since, CancellationToken ct);
+    /// <summary>Local rules worth disabling. Changes nothing.</summary>
+    Task<NetAuditor.Core.Review.CleanupPlan> CleanupAsync(CancellationToken ct);
     Task<DriftStateInfo> DriftStateAsync(CancellationToken ct);
     Task<NetAuditor.Core.Ruleset.PackageVerification> PackageVerifyAsync(PackageVerifyRequest request, CancellationToken ct);
     /// <summary>Rules builder: the apps with recorded connections, split into internet and local network. Changes nothing.</summary>

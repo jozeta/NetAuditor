@@ -174,6 +174,25 @@ public sealed class SyntheticData : IAuditorData
     public Task<NetAuditor.Core.Ruleset.PackageVerification> PackageVerifyAsync(PackageVerifyRequest request, CancellationToken ct) => Task.Run(() =>
         NetAuditor.Core.Ruleset.PackageVerifier.Verify(request.Rules, new HashSet<string>(request.ChannelRuleIds, StringComparer.Ordinal), SyntheticRules(), Environment.GetEnvironmentVariable), ct);
 
+    public Task<IReadOnlyList<RuleChangeRow>> RuleChangesAsync(TimeSpan since, CancellationToken ct) => Task.FromResult<IReadOnlyList<RuleChangeRow>>([
+        new RuleChangeRow(_now.AddDays(-1), _now.AddDays(-1), "Added", "{synthetic-0012}", "Synthetic rule 12 – svchost", "New rule.", [], @"C:\Windows\System32\msiexec.exe", @"DEMO\demo", 2097, _now.AddDays(-1)),
+        new RuleChangeRow(_now.AddDays(-4), _now.AddDays(-4), "Modified", "{synthetic-0021}", "Synthetic rule 21 – msedge", "Remote ports: 443 → Any", ["RemotePorts"], null, null, null, null),
+    ]);
+
+    public Task<IReadOnlyList<NetAuditor.Core.Review.ProgramChange>> ProgramChangesAsync(TimeSpan since, CancellationToken ct) => Task.FromResult<IReadOnlyList<NetAuditor.Core.Review.ProgramChange>>([
+        new(NetAuditor.Core.Review.ProgramChangeKind.UnsignedReplaced, Apps[5].Path, _now.AddDays(-2),
+            "The file changed, and neither the old nor the new one is validly signed, so nothing shows that they come from the same maker.",
+            ["Synthetic rule 25 – synctool"], ["{synthetic-0025}"]),
+    ]);
+
+    public Task<NetAuditor.Core.Review.CleanupPlan> CleanupAsync(CancellationToken ct) => Task.Run(() =>
+    {
+        var rules = SyntheticRules();
+        var usage = SyntheticUsage();
+        return NetAuditor.Core.Review.CleanupPlanner.Build(rules, usage, new HashSet<string>(),
+            NetAuditor.Core.Ruleset.ExistingRuleAdvisor.Advise(rules, usage, new HashSet<string>(), SyntheticProfiles), Environment.GetEnvironmentVariable, _now);
+    }, ct);
+
     public Task<DriftStateInfo> DriftStateAsync(CancellationToken ct) => Task.Run(() =>
         new DriftStateInfo(NetAuditor.Core.Ruleset.DriftBaseline.Take(SyntheticRules(), SyntheticProfiles, [], _now), [.. SyntheticUsage().Values]), ct);
 

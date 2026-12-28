@@ -111,6 +111,7 @@ public sealed partial class BuilderPage : Page, IAppPage
         PrivateBox.IsChecked = d.Profiles.HasFlag(FirewallProfiles.Private);
         PublicBox.IsChecked = d.Profiles.HasFlag(FirewallProfiles.Public);
         DescriptionBox.Text = d.Description ?? "";
+        ShowLifetime();
         Invalidate();
     }
 
@@ -238,11 +239,31 @@ public sealed partial class BuilderPage : Page, IAppPage
         _ => kind.ToString(),
     };
 
+    /// <summary>Hours a new rule lasts; 0 = permanent. Set for new rules only: an edited rule keeps the end it has.</summary>
+    private int LifetimeHours => _editing ? 0 : int.Parse(TagOf(LifetimeBox) is { Length: > 0 } t ? t : "0", System.Globalization.CultureInfo.InvariantCulture);
+
+    private void OnLifetimeChanged(object sender, SelectionChangedEventArgs e) => ShowLifetime();
+
+    private void ShowLifetime()
+    {
+        if (LifetimeText is null) return; // while the page is being built
+        LifetimeBox.IsEnabled = !_editing;
+        LifetimeText.Text = _editing
+            ? _original?.ExpiresUtc is { } end ? $"This rule ends {Format.Time(end)}. Editing keeps that time." : ""
+            : LifetimeHours > 0 ? "A scheduled task removes the rule when the time is up. You approve both the rule and its end in RuleHelper. A temporary rule cannot be exported." : "";
+    }
+
     private async void OnApplyClick(object sender, RoutedEventArgs e) => await App.Guard(ApplyAsync);
 
     private async Task ApplyAsync()
     {
         if (_checked is not { } draft) return;
+        if (LifetimeHours is > 0 and var hours)
+        {
+            var end = DateTime.UtcNow.AddHours(hours);
+            // Whole minutes, rounded up.
+            draft = draft with { ExpiresUtc = new DateTime((end.Ticks / TimeSpan.TicksPerMinute + 1) * TimeSpan.TicksPerMinute, DateTimeKind.Utc) };
+        }
         var set = new ChangeSet
         {
             Id = RuleDraft.NewId(), Title = (_editing ? "Change rule: " : "Create rule: ") + draft.DisplayName, CreatedUtc = DateTime.UtcNow,
@@ -273,7 +294,8 @@ public sealed partial class BuilderPage : Page, IAppPage
             if (result.Outcome is HelperOutcome.Applied or HelperOutcome.AppliedWithProblems)
             {
                 _editing = true; // the rule exists now: a further apply edits it
-                _expected = draft;
+                _expected = _original = draft;
+                ShowLifetime();
                 App.Connections.Invalidate();
             }
         }

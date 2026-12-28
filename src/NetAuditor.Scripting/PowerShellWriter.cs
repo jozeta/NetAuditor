@@ -53,6 +53,9 @@ public static class PowerShellWriter
     {
         ArgumentNullException.ThrowIfNull(d);
         string description = OneLine(d.FullDescription + (extraDescription is null ? "" : " " + extraDescription));
+        // The text as written decides when the rule is removed, so check that and not only the draft.
+        if (RuleDraft.ExpiryFromDescription(description) != d.ExpiresUtc)
+            throw new ArgumentException($"{d.DisplayName}: the description does not say when the rule ends as intended.", nameof(d));
         var sb = new StringBuilder("New-NetFirewallRule");
         void Arg(string name, string value) => sb.Append(" -").Append(name).Append(' ').Append(PsEscaper.SingleQuoted(value));
         void List(string name, ImmutableArray<string> values) { if (!values.IsDefaultOrEmpty) sb.Append(" -").Append(name).Append(' ').Append(PsEscaper.Array(values)); }
@@ -223,8 +226,8 @@ public static class PowerShellWriter
     /// <summary>
     /// Removes local rules that this app created and marked with a time that has passed; nothing else. The time is
     /// read from the rule itself, so a task started too early (clock or time-zone change) removes nothing and tries
-    /// again an hour later. A task ends itself three hours after its rule's time, not at once: a pending automatic
-    /// rollback (at most an hour) could bring the rule back.
+    /// again an hour later. A task ends itself only when no marked rule needs it and no automatic rollback is pending,
+    /// because importing a backup can bring a rule back. The three hours protect a task whose rule is being created.
     /// </summary>
     public static string ExpiryScript()
     {
@@ -239,22 +242,35 @@ public static class PowerShellWriter
             $Now = [DateTime]::UtcNow
             $Invariant = [Globalization.CultureInfo]::InvariantCulture
             $Styles = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+            $Failed = $false
+            # Read before the rules: a rollback that runs in between brings rules back that this list would miss.
+            $RollbackPending = $false
+            foreach ($task in @(Get-ScheduledTask -TaskPath "\$Product\" -ErrorAction SilentlyContinue)) {
+                if ($task.TaskName -cnotlike 'Rollback-*') { continue }
+                $info = Get-ScheduledTaskInfo -TaskName $task.TaskName -TaskPath $task.TaskPath
+                # A task that never ran reports a last run time in 1999.
+                if (-not $info.LastRunTime -or $info.LastRunTime.Year -lt 2000) { $RollbackPending = $true }
+            }
+            $Needed = @{}
             foreach ($rule in @(Get-NetFirewallRule -PolicyStore PersistentStore)) {
                 # All three must agree that this app made the rule: its group, its exact name and the marker with the same ID.
                 if ($rule.Group -cne $RuleGroup -or $rule.Name -cnotmatch ('^' + $Product + '-([0-9a-f]{32})$')) { continue }
                 $id = $Matches[1]
                 if (-not $rule.Description -or $rule.Description -cnotmatch ('\[expires ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\] \[' + $Product + ' id=' + $id + '\]')) { continue }
-                $end = [DateTime]::ParseExact($Matches[1], "yyyy-MM-dd'T'HH:mm", $Invariant, $Styles)
-                if ($end -gt $Now) { continue }
-                $rule | Remove-NetFirewallRule
-                Write-Output "REMOVED $($rule.Name)"
+                $end = [DateTime]::MinValue
+                if (-not [DateTime]::TryParseExact($Matches[1], "yyyy-MM-dd'T'HH:mm", $Invariant, $Styles, [ref]$end)) { continue }
+                if ($end -gt $Now) { $Needed[$id] = $true; continue }
+                # One rule that cannot be removed must not keep the others.
+                try { $rule | Remove-NetFirewallRule; Write-Output "REMOVED $($rule.Name)" }
+                catch { $Failed = $true; $Needed[$id] = $true; Write-Output "FAILED $($rule.Name): $($_.Exception.Message)" }
             }
             foreach ($task in @(Get-ScheduledTask -TaskPath "\$Product\" -ErrorAction SilentlyContinue)) {
-                if ($task.TaskName -cnotmatch '^Expire-[0-9a-f]{32}$') { continue }
-                $start = @($task.Triggers)[0].StartBoundary
-                if ([DateTime]::Parse($start, $Invariant, $Styles).AddHours(3) -gt $Now) { continue }
+                if ($RollbackPending -or $task.TaskName -cnotmatch '^Expire-([0-9a-f]{32})$' -or $Needed.ContainsKey($Matches[1])) { continue }
+                $recent = @($task.Triggers | Where-Object { [DateTime]::Parse($_.StartBoundary, $Invariant, $Styles).AddHours(3) -gt $Now })
+                if ($recent.Count -gt 0) { continue }
                 Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Confirm:$false
             }
+            if ($Failed) { exit 1 }
             Write-Output 'DONE'
             """);
         return sb.ToString();
@@ -262,13 +278,16 @@ public static class PowerShellWriter
 
     /// <summary>
     /// Registers the SYSTEM task that ends one temporary rule: at its time, then hourly until the script ends it.
+    /// An update gives both the old and the new time, since the change may fail or be rolled back; the script reads
+    /// the time from the rule, so an extra start does no harm.
     /// It changes no rule itself; RuleHelper runs it before creating the rule and refuses the change if it fails.
     /// </summary>
-    public static string RegisterExpiryScript(string ruleId, DateTime expiresUtc, string scriptFile)
+    public static string RegisterExpiryScript(string ruleId, IReadOnlyCollection<DateTime> timesUtc, string scriptFile)
     {
         ArgumentNullException.ThrowIfNull(scriptFile);
+        ArgumentNullException.ThrowIfNull(timesUtc);
         if (scriptFile.Contains('"', StringComparison.Ordinal)) throw new ArgumentException("The script path cannot contain quotes.", nameof(scriptFile));
-        if (expiresUtc.Kind != DateTimeKind.Utc) throw new ArgumentException("The time must be in UTC.", nameof(expiresUtc));
+        if (timesUtc.Count == 0 || timesUtc.Any(t => t.Kind != DateTimeKind.Utc)) throw new ArgumentException("Give at least one time, in UTC.", nameof(timesUtc));
         var sb = new StringBuilder();
         sb.AppendLine("#Requires -RunAsAdministrator");
         sb.AppendLine("Set-StrictMode -Version 2.0");
@@ -278,15 +297,18 @@ public static class PowerShellWriter
         sb.Append("$TaskPath = ").AppendLine(PsEscaper.SingleQuoted($"\\{ProductInfo.Name}\\"));
         sb.Append("$ScriptFile = ").AppendLine(PsEscaper.SingleQuoted(scriptFile));
         // The trailing Z makes the task run at that moment whatever the time zone is by then.
-        sb.Append("$Start = ").AppendLine(PsEscaper.SingleQuoted(expiresUtc.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)));
+        sb.Append("$Starts = @(").AppendJoin(", ", timesUtc.Distinct().Order().Select(t => PsEscaper.SingleQuoted(t.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)))).AppendLine(")");
         sb.AppendLine("""
             $shell = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
             $action = New-ScheduledTaskAction -Execute $shell -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $ScriptFile)
-            $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
-            $trigger.StartBoundary = $Start
+            $triggers = @(foreach ($start in $Starts) {
+                $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
+                $trigger.StartBoundary = $start
+                $trigger
+            })
             $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
             $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
-            Register-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+            Register-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
             if (-not (Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue)) {
                 throw 'The task that ends the temporary rule could not be registered.'
             }

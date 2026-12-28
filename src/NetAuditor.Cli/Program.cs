@@ -28,6 +28,9 @@ var commands = new Dictionary<string, CommandOptions>(StringComparer.Ordinal)
     ["blocked"] = new([], ["since", "limit", "filter"]),
     ["exposure"] = new([], []),
     ["report"] = new([], ["out", "redact", "format"]),
+    ["compare"] = new([], ["old", "new"]),
+    ["program-changes"] = new([], ["since", "limit"]),
+    ["cleanup"] = new([], []),
 };
 var parsed = CommandLineParser.Parse(args, commands, new CommandOptions(["json"], ["pipe"]));
 if (parsed.Error is { } refused)
@@ -55,6 +58,9 @@ try
         case "sockets": Sockets(options.ContainsKey("compare-netstat")); break;
         case "audit": return FirewallCommands.Audit(options);
         case "rules": return FirewallCommands.Rules(options);
+        case "compare": return ReportCommand.Compare(options, json);
+        case "program-changes": await Query(PipeVerbs.ProgramChanges, Pick("since", "limit")); break;
+        case "cleanup": await Query(PipeVerbs.Cleanup, []); break;
         case "report": return await ReportCommand.RunAsync(options);
         default: Usage(); return 0;
     }
@@ -160,6 +166,16 @@ async Task Query(string verb, Dictionary<string, string> queryArgs)
                 c.ResponsibleApplication is null ? "not logged" : $"{c.ResponsibleApplication} ({c.ResponsibleUser}, event {c.ResponsibleEventId})",
             }), "DETECTED", "CHANGE", "RULE", "WHAT", "MADE BY (Windows Firewall log)");
             break;
+        case PipeVerbs.ProgramChanges:
+            Table.Print(data.Deserialize<List<NetAuditor.Core.Review.ProgramChange>>(PipeJson.Options)!.Select(c => new[]
+                { Local(c.SeenUtc), c.Kind.ToString(), c.Program, c.Explanation, string.Join(", ", c.Rules.Take(3)) }), "SEEN", "CHANGE", "PROGRAM", "WHAT", "ALLOWED BY");
+            break;
+        case PipeVerbs.Cleanup:
+            var plan = data.Deserialize<NetAuditor.Core.Review.CleanupPlan>(PipeJson.Options)!;
+            Table.Print(plan.Candidates.Select(c => new[] { c.Group.ToString(), c.Suggested ? "yes" : "", c.DisplayName, c.Direction == NetAuditor.Core.Firewall.RuleDirection.Inbound ? "in" : "out", c.Reason }),
+                "GROUP", "SUGGESTED", "RULE", "DIR", "WHY");
+            Console.WriteLine($"Nothing is changed. {plan.CentralCount} more rules come from central policy. Turn rules off on the Clean up rules page of the app.");
+            break;
         case PipeVerbs.RuleTraffic:
             Table.Print(data.Deserialize<List<RuleTrafficRow>>(PipeJson.Options)!.Select(t => new[]
             {
@@ -241,6 +257,10 @@ static void Usage() => Console.WriteLine($"""
       exposure                                listening ports against the inbound rules, per active profile
       report --out folder [--redact all|none|users,host,addresses] [--format html,csv,json]
                                               audit report (HTML, CSV, JSON) in a new subfolder
+      compare --old report.json --new report.json
+                                              differences between two exported reports (no collector needed)
+      program-changes [--since 30d]           allowed programs whose file was replaced suspiciously
+      cleanup                                 redundant, unused and broad local rules (read-only)
 
       --json                                  raw JSON output
     """);

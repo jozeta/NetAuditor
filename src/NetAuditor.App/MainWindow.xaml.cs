@@ -34,6 +34,9 @@ public sealed partial class MainWindow : Window
         ["ruleset"] = typeof(RulesetPage),
         ["rulesbuilder"] = typeof(RulesBuilderPage),
         ["changes"] = typeof(ChangesPage),
+        ["weekly"] = typeof(WeeklyPage),
+        ["cleanup"] = typeof(CleanupPage),
+        ["compare"] = typeof(ComparePage),
         ["settings"] = typeof(SettingsPage),
     };
 
@@ -66,7 +69,7 @@ public sealed partial class MainWindow : Window
             if (!App.IsSynthetic)
             {
                 _blockedTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
-                _blockedTimer.Tick += async (_, _) => await App.Guard(NotifyNewlyBlockedAsync);
+                _blockedTimer.Tick += async (_, _) => { await App.Guard(NotifyNewlyBlockedAsync); await App.Guard(NotifyReviewAsync); };
                 _blockedTimer.Start();
             }
         }
@@ -138,6 +141,43 @@ public sealed partial class MainWindow : Window
             _trayIcon.Notify("Blocked by the firewall", $"Traffic of {names} was blocked. See the Blocked page.");
         }
         catch (Exception e) when (e is Services.DataUnavailableException or IOException or UnauthorizedAccessException)
+        {
+            // The collector may be stopped; the Coverage page reports that. Try again at the next tick.
+        }
+    }
+
+    /// <summary>
+    /// Quiet notifications about the review pages: a suspicious change of an allowed program's file (once per change),
+    /// and, if the user turned it on, once a week that the summary is ready.
+    /// </summary>
+    private async Task NotifyReviewAsync()
+    {
+        if (_trayIcon is null) return;
+        try
+        {
+            if (App.Settings.NotifyProgramChanges)
+            {
+                var changes = await App.Data.ProgramChangesAsync(TimeSpan.FromDays(7), CancellationToken.None);
+                var last = App.Settings.LastProgramChangeNotifiedUtc ?? DateTime.MinValue;
+                var fresh = changes.Where(c => c.SeenUtc > last).ToList();
+                if (fresh.Count > 0)
+                {
+                    App.Settings.LastProgramChangeNotifiedUtc = fresh.Max(c => c.SeenUtc);
+                    App.Settings.Save();
+                    string names = string.Join(", ", fresh.Select(c => ViewModels.Format.FileName(c.Program)).Distinct(StringComparer.OrdinalIgnoreCase).Take(3));
+                    _trayIcon.Notify("An allowed program changed", $"The file of {names} was replaced in a way a normal update is not. See This week.");
+                    return; // one notification at a time
+                }
+            }
+            if (App.Settings.NotifyWeeklySummary && DateTime.UtcNow - (App.Settings.LastWeeklySummaryUtc ?? DateTime.MinValue) >= TimeSpan.FromDays(7))
+            {
+                var summary = await WeeklyPage.LoadAsync(CancellationToken.None);
+                App.Settings.LastWeeklySummaryUtc = DateTime.UtcNow;
+                App.Settings.Save();
+                _trayIcon.Notify("Your weekly summary", summary.Headline + ". See This week.");
+            }
+        }
+        catch (Services.DataUnavailableException)
         {
             // The collector may be stopped; the Coverage page reports that. Try again at the next tick.
         }

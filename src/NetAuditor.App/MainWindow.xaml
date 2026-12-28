@@ -81,6 +81,16 @@
                 <NavigationViewItem Content="Ruleset" Tag="ruleset" ToolTipService.ToolTip="Ruleset builder: move to default-deny">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE8FD;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItemSeparator />
+                <NavigationViewItem Content="This week" Tag="weekly" ToolTipService.ToolTip="What is new and what changed in the last seven days">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE787;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Clean up rules" Tag="cleanup" ToolTipService.ToolTip="Find redundant, unused and overly broad rules, and turn them off together">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE74D;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Compare reports" Tag="compare" ToolTipService.ToolTip="Compare two exported reports: two dates or two computers">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE8AB;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
 
             <Grid>
