@@ -132,6 +132,7 @@ public sealed record FirewallState(ImmutableArray<FirewallRule> Rules, Immutable
 public static partial class ChangeSetValidator
 {
     public const int MaxOperations = 500;
+    public const int MaxTitleLength = 200;
 
     /// <param name="environment">Resolves %VARIABLES% in program paths; without it paths are compared as written.</param>
     public static IReadOnlyList<string> Validate(ChangeSet set, FirewallState state, Func<string, string?>? environment = null)
@@ -156,7 +157,7 @@ public static partial class ChangeSetValidator
         }
         if (set.TightensDefaults && set.RollbackMinutes == 0)
             v.Add("Setting a default action to Block needs the automatic rollback, in case the computer loses its connection.");
-        if (string.IsNullOrWhiteSpace(set.Title) || set.Title.Length > 200 || set.Title.Any(char.IsControl)) v.Add("The title is missing, too long or contains control characters.");
+        if (string.IsNullOrWhiteSpace(set.Title) || set.Title.Length > MaxTitleLength || set.Title.Any(char.IsControl)) v.Add("The title is missing, too long or contains control characters.");
         if (set.Operations.IsDefaultOrEmpty) v.Add("The change set contains no changes.");
         else if (set.Operations.Length > MaxOperations) v.Add($"More than {MaxOperations} changes in one set.");
         if (set.Operations.IsDefaultOrEmpty) return v;
@@ -237,7 +238,7 @@ public static partial class ChangeSetValidator
     }
 
     /// <summary>Backups are named yyyyMMdd-HHmmss-&lt;first 8 characters of the change set ID&gt;.</summary>
-    [System.Text.RegularExpressions.GeneratedRegex("^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\z")]
     public static partial System.Text.RegularExpressions.Regex BackupIdPattern();
 }
 
@@ -285,11 +286,21 @@ public static class UndoPlanner
         }
         var undo = new ChangeSet
         {
-            Id = RuleDraft.NewId(), Title = $"Undo: {applied.Title}", CreatedUtc = DateTime.UtcNow, UndoOf = applied.Id,
+            Id = RuleDraft.NewId(), Title = UndoTitle(applied.Title), CreatedUtc = DateTime.UtcNow, UndoOf = applied.Id,
             Operations = needsBackup ? [ChangeOperation.Restore(backupId)] : [.. ops],
         };
         // An undo that tightens a default (it was Block before the change) gets the same safety net as any other.
         return undo.TightensDefaults ? undo with { RollbackMinutes = applied.RollbackMinutes > 0 ? applied.RollbackMinutes : 10 } : undo;
+    }
+
+    /// <summary>"Undo: …", cut to the longest title the validator accepts: a change must never be impossible to undo because of its name.</summary>
+    private static string UndoTitle(string title)
+    {
+        string text = "Undo: " + title;
+        if (text.Length <= ChangeSetValidator.MaxTitleLength) return text;
+        int length = ChangeSetValidator.MaxTitleLength - 1;
+        if (char.IsHighSurrogate(text[length - 1])) length--;
+        return text[..length] + "…";
     }
 }
 
@@ -304,6 +315,7 @@ public static class ChangeSetJson
         Converters = { new JsonStringEnumConverter() },
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 16,
+        RespectNullableAnnotations = true,
     };
 
     public static string Write(ChangeSet set) => JsonSerializer.Serialize(set, Options);
@@ -313,17 +325,48 @@ public static class ChangeSetJson
     {
         ArgumentNullException.ThrowIfNull(json);
         if (json.Length > MaxBytes) throw new InvalidDataException("The change set is larger than 4 MiB.");
-        try { return JsonSerializer.Deserialize<ChangeSet>(json, Options) ?? throw new InvalidDataException("The change set is empty."); }
+        ChangeSet set;
+        try { set = JsonSerializer.Deserialize<ChangeSet>(json, Options) ?? throw new InvalidDataException("The change set is empty."); }
         catch (JsonException e) { throw new InvalidDataException("The change set is not valid JSON: " + e.Message, e); }
+        // The serializer checks properties for null, but not the elements of a list.
+        if (!set.Operations.IsDefault && set.Operations.Any(o => o is null || HasNullEntry(o.Rule) || HasNullEntry(o.Expected)))
+            throw new InvalidDataException("The change set contains an empty (null) entry.");
+        return set;
     }
+
+    private static bool HasNullEntry(RuleDraft? d) =>
+        d is not null && new[] { d.LocalPorts, d.RemotePorts, d.LocalAddresses, d.RemoteAddresses, d.IcmpTypes }.Any(list => list.IsDefault || list.Any(v => v is null));
 }
 
 /// <summary>Plain-language description of each change, for the app's confirmation and RuleHelper's window.</summary>
 public static class ChangeDescriber
 {
+    /// <summary>
+    /// Text as it is, with characters that are invisible or reorder the text around them written out ("[U+202E]").
+    /// Rule names and paths are attacker-controlled: they must not be able to disguise what the user reviews.
+    /// </summary>
+    public static string Visible(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            bool hidden = char.IsControl(c) || c is '\u061C' or '\u200B' or '\u200E' or '\u200F' or '\u2028' or '\u2029' or '\uFEFF'
+                or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
+            if (hidden) sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"[U+{(int)c:X4}]");
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
     public static string Describe(ChangeOperation op, FirewallState? state = null)
     {
         ArgumentNullException.ThrowIfNull(op);
+        return Visible(DescribeRaw(op, state));
+    }
+
+    private static string DescribeRaw(ChangeOperation op, FirewallState? state)
+    {
         string Name(string? id) => id is null ? "(none)" : state?.Find(id) is { } r ? $"\"{r.DisplayName}\"" : id;
         return op.Kind switch
         {
@@ -342,18 +385,24 @@ public static class ChangeDescriber
     public static string Summary(RuleDraft d)
     {
         ArgumentNullException.ThrowIfNull(d);
-        string who = d.PackageSid is not null ? "the app package " + d.PackageSid
-            : d.Service is { Length: > 0 } s ? $"service {s}{(d.Program is null ? "" : $" in {d.Program}")}"
-            : d.Program ?? "any program";
-        string ports = d.Direction == RuleDirection.Outbound
-            ? (d.RemotePorts.Length > 0 ? $" port {string.Join(", ", d.RemotePorts)}" : "")
-            : (d.LocalPorts.Length > 0 ? $" on local port {string.Join(", ", d.LocalPorts)}" : "");
+        // Every condition the rule carries is named: what is left out here is what the user did not review.
+        string who = d.Program ?? "any program";
+        if (d.Service is { Length: > 0 } service) who = $"service {service}{(d.Program is null ? "" : $" in {d.Program}")}";
+        if (d.PackageSid is { Length: > 0 } package)
+            who = $"the app package {package}{(d.Program is null && string.IsNullOrEmpty(d.Service) ? "" : $" ({who})")}";
+        string List(string label, ImmutableArray<string> values) => values.IsDefaultOrEmpty ? "" : $"{label}{string.Join(", ", values)}";
+        bool isOutbound = d.Direction == RuleDirection.Outbound;
+        string ports = isOutbound ? List(" port ", d.RemotePorts) : List(" on local port ", d.LocalPorts);
+        string icmp = List(" type ", d.IcmpTypes);
+        string extra = (isOutbound ? List(", from local port ", d.LocalPorts) : List(", from remote port ", d.RemotePorts))
+            + List(", on local address ", d.LocalAddresses)
+            + (d.InterfaceTypes == InterfaceTypes.Any ? "" : $", only on {d.InterfaceTypes} interfaces");
         string addresses = d.RemoteAddresses.Length > 0 ? string.Join(", ", d.RemoteAddresses) : "any address";
         string profiles = d.Profiles == FirewallProfiles.All ? "all profiles" : string.Join(" and ", Enum.GetValues<FirewallProfiles>()
             .Where(p => p is FirewallProfiles.Domain or FirewallProfiles.Private or FirewallProfiles.Public && d.Profiles.HasFlag(p)));
         string tag = string.IsNullOrEmpty(d.PolicyAppId) ? "" : $", only for processes App Control tagged \"{d.PolicyAppId}\"";
-        return d.Direction == RuleDirection.Outbound
-            ? $"{d.Action} outbound {d.Protocol} to {addresses}{ports} for {who}{tag}, on {profiles}{(d.Enabled ? "" : " (disabled)")}."
-            : $"{d.Action} inbound {d.Protocol}{ports} from {addresses} for {who}{tag}, on {profiles}{(d.Enabled ? "" : " (disabled)")}.";
+        return Visible(isOutbound
+            ? $"{d.Action} outbound {d.Protocol}{icmp} to {addresses}{ports} for {who}{tag}{extra}, on {profiles}{(d.Enabled ? "" : " (disabled)")}."
+            : $"{d.Action} inbound {d.Protocol}{icmp}{ports} from {addresses} for {who}{tag}{extra}, on {profiles}{(d.Enabled ? "" : " (disabled)")}.");
     }
 }

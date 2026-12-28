@@ -38,7 +38,7 @@ The script does the following:
   - restarts after a failure (three times, one minute apart);
   - a quoted binary path;
   - a service SID (`sc sidtype unrestricted`).
-- It lets one user's unelevated app read the collector's pipe. By default that is the user who runs the script. Give `-AllowedUser` when an administrator installs for someone else, because with an over-the-shoulder UAC prompt the "current user" is the administrator.
+- It lets one user's unelevated app read the collector's pipe. Local, domain and Entra ID accounts are accepted. By default that is the user who runs the script. Give `-AllowedUser` when an administrator installs for someone else, because with an over-the-shoulder UAC prompt the "current user" is the administrator.
 - It adds a Start menu shortcut.
 
 The script refuses to run if the service or the install folder already exists.

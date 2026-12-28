@@ -22,6 +22,7 @@ internal sealed class ReviewForm : Form
     private readonly Button _keep = new() { Text = "Everything &works: keep it", AutoSize = true, Visible = false };
     private readonly System.Windows.Forms.Timer _countdown = new() { Interval = 1000 };
     private ApplyResult? _result;
+    private bool _applying;
 
     public int ExitCode { get; private set; } = 1;
 
@@ -38,7 +39,7 @@ internal sealed class ReviewForm : Form
 
         var heading = new Label
         {
-            Text = prepared.Set.Title, AutoSize = true, Font = new Font(Font.FontFamily, Font.Size * 1.4f, FontStyle.Bold), Padding = new Padding(0, 0, 0, 6),
+            Text = ChangeDescriber.Visible(prepared.Set.Title), UseMnemonic = false, AutoSize = true, Font = new Font(Font.FontFamily, Font.Size * 1.4f, FontStyle.Bold), Padding = new Padding(0, 0, 0, 6),
         };
         var tabs = new TabControl { Dock = DockStyle.Fill };
         var summary = new TabPage("What will change") { Padding = new Padding(6) };
@@ -69,6 +70,9 @@ internal sealed class ReviewForm : Form
         _countdown.Tick += (_, _) => ShowCountdown();
         FormClosing += (_, e) =>
         {
+            // The title bar's X still works while the buttons are disabled. Closing now would end this process in the
+            // middle of the change, before it is verified and recorded.
+            if (_applying && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; return; }
             // Closing without confirming is safe: the rollback still runs. Say so, once.
             if (_result?.Record.RollbackPending(DateTime.UtcNow) == true && e.CloseReason == CloseReason.UserClosing
                 && MessageBox.Show(this, "You have not confirmed that everything works, so the previous configuration returns automatically at "
@@ -130,6 +134,7 @@ internal sealed class ReviewForm : Form
     {
         _apply.Enabled = false;
         _close.Enabled = false;
+        _applying = true;
         UseWaitCursor = true;
         try
         {
@@ -137,7 +142,8 @@ internal sealed class ReviewForm : Form
             _result = await Task.Run(() => ChangeApplier.Apply(_prepared, ((IProgress<string>)progress).Report));
             ShowResult(_result);
         }
-        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or InvalidDataException
+            or System.ComponentModel.Win32Exception or System.Management.ManagementException or System.Runtime.InteropServices.COMException)
         {
             _status.Text = "Not applied: " + e.Message;
             _changes.AppendText(Environment.NewLine + "NOT APPLIED: " + e.Message + Environment.NewLine);
@@ -145,6 +151,7 @@ internal sealed class ReviewForm : Form
         }
         finally
         {
+            _applying = false;
             UseWaitCursor = false;
             _close.Enabled = true;
             _close.Text = "&Close";
@@ -206,6 +213,7 @@ internal sealed class ReviewForm : Form
             _result = _result with { Record = updated };
             _countdown.Stop();
             _keep.Enabled = false;
+            if (updated.Status == ChangeStatus.RolledBack) ExitCode = 1; // the previous configuration is back
             _status.Text = updated.Status == ChangeStatus.RolledBack
                 ? "Too late: the rollback had already run and the previous configuration is back."
                 : "Kept. The automatic rollback was removed. You can still undo this change from the app's Changes page.";
@@ -228,7 +236,14 @@ internal sealed class ReviewForm : Form
             var (exit, output) = ChangeApplier.RestoreBackup(_result.Record);
             _status.Text = exit == 0 ? "The backup was restored." : $"Restoring failed (netsh exit code {exit}).";
             _changes.AppendText(Environment.NewLine + "Restore: " + output.Trim() + Environment.NewLine);
-            if (exit == 0) { _restore.Enabled = false; _keep.Enabled = false; _countdown.Stop(); }
+            if (exit == 0)
+            {
+                _restore.Enabled = false;
+                _keep.Enabled = false;
+                _countdown.Stop();
+                _result = _result with { Record = _result.Record with { Status = ChangeStatus.RolledBack } };
+                ExitCode = 1; // nothing of the change remains
+            }
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or InvalidDataException)
         {

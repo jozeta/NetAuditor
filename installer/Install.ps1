@@ -49,7 +49,8 @@ if ($AllowedUser) {
 } else {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 }
-if ($sid -notmatch '^S-1-5-21-[0-9-]+$') { throw "The allowed user must be a local or domain user account (got $sid)." }
+# S-1-5-21-…: local and domain accounts. S-1-12-1-…: Entra ID accounts.
+if ($sid -notmatch '^S-1-(5-21|12-1)-[0-9-]+$') { throw "The allowed user must be a local, domain or Entra ID user account (got $sid)." }
 
 # Known folders, never $env: the elevated process inherits the user's environment, which the user can change,
 # and a service binary in a folder the user can write to would run their code as SYSTEM.

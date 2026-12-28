@@ -68,11 +68,6 @@ internal static class ChangeApplier
         return new PreparedChange(set, before, violations, [.. view.Problems.Select(p => $"{p.Source}: {p.Message}")], script, backups);
     }
 
-    /// <summary>
-    /// While a change waits for its "everything works" confirmation, its rollback would import the backup taken
-    /// before it, silently undoing anything applied meanwhile. So only the undo of that change is accepted until
-    /// it is confirmed or has rolled back.
-    /// </summary>
     /// <summary>Reads a record, retrying briefly when another program has the file open. Null when it stays unreadable.</summary>
     private static ChangeRecord? ReadRecordWithRetry(string file)
     {
@@ -98,12 +93,20 @@ internal static class ChangeApplier
         return list;
     }
 
+    /// <summary>
+    /// While a change waits for its "everything works" confirmation, its rollback would import the backup taken
+    /// before it, silently undoing anything applied meanwhile. So only the undo of that change is accepted until
+    /// it is confirmed or has rolled back.
+    /// </summary>
     internal static List<string> PendingRollbackConflicts(ChangeSet set, DateTime nowUtc)
     {
         var problems = new List<string>();
         if (set.UndoOf is { } undoOf && (VerifiedUndoTarget(set) is null))
             problems.Add($"This undo does not match the undo recorded for change {undoOf}, or that change was already undone.");
         if (!Directory.Exists(ProductInfo.ChangesDirectory)) return problems;
+        // A second run under the same ID would overwrite the record, and with it the undo, of the first one.
+        if (RuleDraftIdOk(set.Id) && File.Exists(Path.Combine(ProductInfo.ChangesDirectory, set.Id + ".json")))
+            problems.Add("This change set was applied before. Create the change again in the app.");
         foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
         {
             if (ReadRecordWithRetry(file) is not { } record)
@@ -117,6 +120,25 @@ internal static class ChangeApplier
             problems.Add($"\"{record.Applied.Title}\" is waiting for your confirmation that everything works (automatic rollback at "
                 + record.RollbackDueUtc!.Value.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)
                 + "). Confirm it or let it roll back first; until then only its undo can be applied.");
+        }
+        return problems;
+    }
+
+    /// <summary>
+    /// Changes whose rollback time has passed although the task has not run yet (the computer was asleep or off).
+    /// The task would import its old backup minutes after a new change and silently undo it.
+    /// </summary>
+    private static List<string> OverdueRollbackConflicts(ChangeSet set, DateTime nowUtc)
+    {
+        var problems = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
+        {
+            if (ReadRecordWithRetry(file) is not { } record || !record.RollbackProbablyRan(nowUtc)
+                || record.IsRecordedUndo(set) || !RollbackTaskExists(record.Applied.Id)) continue;
+            var (exit, output) = RunScript(record.Applied.Id + "-state", PowerShellWriter.RollbackStateScript(PowerShellWriter.RollbackTaskName(record.Applied.Id)), TimeSpan.FromMinutes(2));
+            if (exit != 0) problems.Add($"Whether the automatic rollback of \"{record.Applied.Title}\" has run could not be read: {output.Trim()}");
+            else if (output.Contains("STATE Pending", StringComparison.Ordinal))
+                problems.Add($"The automatic rollback of \"{record.Applied.Title}\" is overdue and runs in a few minutes. Wait for it, or undo that change first.");
         }
         return problems;
     }
@@ -201,6 +223,7 @@ internal static class ChangeApplier
         var stale = Staleness(set, prepared.Before, fresh);
         stale.AddRange(ChangeSetValidator.Validate(set, fresh, Environment.GetEnvironmentVariable));
         stale.AddRange(PendingRollbackConflicts(set, DateTime.UtcNow));
+        stale.AddRange(OverdueRollbackConflicts(set, DateTime.UtcNow));
         if (stale.Count > 0)
             throw new InvalidOperationException("The firewall changed while the change was being reviewed, so nothing was changed. Close this window and review the change again.\n"
                 + string.Join("\n", stale.Take(10)));
@@ -324,8 +347,20 @@ internal static class ChangeApplier
             Problems = [.. problems], AppliedBy = WindowsIdentity.GetCurrent().Name,
             RollbackTask = rollbackTask, RollbackDueUtc = rollbackDue,
         };
-        SaveRecord(record);
-        if (status == ChangeStatus.Verified && set.UndoOf is { } undone && VerifiedUndoTarget(set) is not null) MarkUndone(undone, set.Id);
+        try
+        {
+            SaveRecord(record);
+            if (status == ChangeStatus.Verified && set.UndoOf is { } undone && VerifiedUndoTarget(set) is not null) MarkUndone(undone, set.Id);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // The firewall was changed: reporting "not applied" here would be false. Show the result with this problem.
+            record = record with
+            {
+                Status = status == ChangeStatus.Verified ? ChangeStatus.VerificationFailed : status,
+                Problems = record.Problems.Add($"The change was made, but its record could not be completed: {e.Message}"),
+            };
+        }
         return new ApplyResult(record, output);
     }
 
@@ -398,7 +433,12 @@ internal static class ChangeApplier
         string file = Path.Combine(ProductInfo.ChangesDirectory, record.Applied.Id + ".json");
         string temp = file + ".tmp";
         File.WriteAllText(temp, record.ToJson(), new UTF8Encoding(false));
-        File.Move(temp, file, overwrite: true);
+        // Users may read the records, and an open reader (the app refreshing its list) blocks the replacement for a moment.
+        for (int attempt = 0; ; attempt++)
+        {
+            try { File.Move(temp, file, overwrite: true); return; }
+            catch (Exception e) when (attempt < 15 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(200); }
+        }
     }
 
     /// <summary>

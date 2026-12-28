@@ -128,7 +128,8 @@ public sealed partial record RuleDraft
     [GeneratedRegex(@"\[" + ProductInfo.Name + @" id=([0-9a-f]{32})\]")]
     private static partial Regex MarkerPattern();
 
-    [GeneratedRegex("^[0-9a-f]{32}$")]
+    // \z, not $: $ also matches before a trailing line break.
+    [GeneratedRegex(@"^[0-9a-f]{32}\z")]
     private static partial Regex IdPattern();
 }
 
@@ -172,6 +173,9 @@ public static partial class RuleDraftValidator
         if (d.Direction is not (RuleDirection.Inbound or RuleDirection.Outbound)) Error("Direction", "Direction must be Inbound or Outbound.");
         if ((d.Profiles & FirewallProfiles.All) == 0 || (d.Profiles & ~FirewallProfiles.All) != 0) Error("Profiles", "Choose at least one profile.");
 
+        const InterfaceTypes knownInterfaces = InterfaceTypes.Wired | InterfaceTypes.Wireless | InterfaceTypes.RemoteAccess;
+        if ((d.InterfaceTypes & ~knownInterfaces) != 0) Error("InterfaceTypes", "Interface types are wired, wireless and remote access.");
+
         IpProtocol protocol = IpProtocol.Any;
         try { protocol = IpProtocol.Parse(d.Protocol); }
         catch (FormatException e) { Error("Protocol", e.Message); }
@@ -190,7 +194,7 @@ public static partial class RuleDraftValidator
         catch (FormatException e) { Error("Ports", e.Message); }
         try { _ = AddressSet.Parse(d.LocalAddresses); _ = AddressSet.Parse(d.RemoteAddresses); }
         catch (FormatException e) { Error("Addresses", e.Message); }
-        if (d.IcmpTypes.Any(t => !IcmpPattern().IsMatch(t))) Error("IcmpTypes", "ICMP types are a number 0–255, optionally with \":code\".");
+        if (d.IcmpTypes.Any(t => !IsIcmpType(t))) Error("IcmpTypes", "ICMP types are a number 0–255, optionally with \":code\".");
 
         if (d.Program is { } program)
         {
@@ -252,6 +256,13 @@ public static partial class RuleDraftValidator
         return total;
     }
 
+    /// <summary>"Any", a type, "type:code" or "type:*", with type and code 0-255.</summary>
+    private static bool IsIcmpType(string text)
+    {
+        var m = IcmpPattern().Match(text);
+        return m.Success && m.Groups["n"].Captures.All(c => int.Parse(c.ValueSpan, System.Globalization.CultureInfo.InvariantCulture) <= 255);
+    }
+
     internal static string FileName(string path)
     {
         int i = path.LastIndexOfAny(['\\', '/']);
@@ -262,16 +273,16 @@ public static partial class RuleDraftValidator
     [GeneratedRegex(@"^([A-Za-z]:\\|\\\\[^\\]+\\|%[A-Za-z0-9_()]+%\\)")]
     private static partial Regex PathPattern();
 
-    [GeneratedRegex(@"^[A-Za-z0-9_.$-]{1,256}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9_.$-]{1,256}\z")]
     private static partial Regex ServicePattern();
 
     // Firewall CSP, PolicyAppId: "any alphanumeric character and any of the characters ':', '/', '.', and '_'".
-    [GeneratedRegex(@"^[A-Za-z0-9_.:/]{1,256}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9_.:/]{1,256}\z")]
     public static partial Regex TagPattern();
 
-    [GeneratedRegex(@"^S-1-15-2(-\d{1,10}){1,15}$")]
+    [GeneratedRegex(@"^S-1-15-2(-[0-9]{1,10}){1,15}\z")]
     private static partial Regex PackagePattern();
 
-    [GeneratedRegex(@"^(Any|\d{1,3}(:(\d{1,3}|\*))?)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(Any|(?<n>[0-9]{1,3})(:((?<n>[0-9]{1,3})|\*))?)\z", RegexOptions.IgnoreCase)]
     private static partial Regex IcmpPattern();
 }

@@ -81,6 +81,14 @@ public static class CentralPackageWriter
         sb.AppendLine(PowerShellWriter.SafeModules);
         sb.AppendLine("Import-Module ([IO.Path]::Combine($SystemModules, 'GroupPolicy')) -ErrorAction Stop");
         sb.Append("$Marker = ").AppendLine(PsEscaper.SingleQuoted(Marker(p, part)));
+        if (part == "B")
+            sb.AppendLine("""
+
+                # Checked before anything is created or backed up.
+                if (-not $PackageAVerified) {
+                    throw "Package B blocks everything package A does not allow, and automatic local rollback does not work under Group Policy. Run this only after the app reports every package-A rule as present on the test devices, then add -PackageAVerified."
+                }
+                """);
         sb.AppendLine("""
 
             # ---- the GPO: new and unlinked, or an existing one only with a backup
@@ -118,9 +126,10 @@ public static class CentralPackageWriter
         sb.AppendLine("$Created = 0; $Replaced = 0; $Removed = 0");
         sb.AppendLine("""
 
-            # Rules of this package in the GPO that are no longer planned are removed (only rules in this app's group).
+            # Rules of this package in the GPO that are no longer planned are removed. Only rules this app wrote: its group and its
+            # exact name pattern (which also keeps wildcards out of -Name below).
             foreach ($old in @(Get-NetFirewallRule -GPOSession $GpoSession -ErrorAction SilentlyContinue | Where-Object { $_.Group -eq
-            """.TrimEnd() + " " + PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup) + " -and $Planned -notcontains $_.Name })) {");
+            """.TrimEnd() + " " + PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup) + " -and $_.Name -cmatch '^" + ProductInfo.Name + "-[0-9a-f]{32}$' -and $Planned -notcontains $_.Name })) {");
         sb.AppendLine("    if ($PSCmdlet.ShouldProcess($old.DisplayName, 'Remove from the GPO (no longer planned)')) { Remove-NetFirewallRule -GPOSession $GpoSession -Name $old.Name; $Removed++ }");
         sb.AppendLine("}");
         int i = 0;
@@ -163,11 +172,6 @@ public static class CentralPackageWriter
         if (p.Defaults.Any(d => d.Action != DefaultAction.Block)) throw new ArgumentException("Package B only ever sets Block.", nameof(p));
         var sb = new StringBuilder();
         GpoHeader(sb, p, "B", $"{p.Title}: package B, default-deny settings through Group Policy. Deploy only after package A is confirmed on the devices.", p.Title + " - B default-deny");
-        sb.AppendLine("""
-            if (-not $PackageAVerified) {
-                throw "Package B blocks everything package A does not allow, and automatic local rollback does not work under Group Policy. Run this only after the app reports every package-A rule as present on the test devices, then add -PackageAVerified."
-            }
-            """);
         foreach (var profile in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public })
         {
             bool outbound = p.Defaults.Any(d => d.Profile == profile && d.Direction == RuleDirection.Outbound);
@@ -314,7 +318,7 @@ public static class CentralPackageWriter
                 switch -Wildcard ($type) {
                     '*ChoiceSettingCollectionDefinition' {
                         $base['@odata.type'] = '#microsoft.graph.deviceManagementConfigurationChoiceSettingCollectionInstance'
-                        $base.choiceSettingCollectionValue = @(@($Value) | ForEach-Object { @{ value = (Find-Option $Definition @("$_")).itemId; children = @() } })
+                        $base.choiceSettingCollectionValue = @(@($Value | ForEach-Object { "$_".Split(',') }) | ForEach-Object { @{ value = (Find-Option $Definition @("$_")).itemId; children = @() } })
                     }
                     '*ChoiceSettingDefinition' {
                         $base['@odata.type'] = '#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance'
@@ -354,11 +358,11 @@ public static class CentralPackageWriter
             function New-RuleChildren($T, $Rule) {
                 $children = @()
                 foreach ($key in $RuleNodes.Keys) {
-                    $value = $Rule.PSObject.Properties[$key.Substring(0,1).ToLower() + $key.Substring(1)]
+                    $value = $Rule.PSObject.Properties[$key.Substring(0,1).ToLowerInvariant() + $key.Substring(1)]
                     if (-not $value -or $null -eq $value.Value) { continue }
                     $v = $value.Value
                     $def = Find-Definition $T ('firewallrules_{firewallrulename}_' + $RuleNodes[$key])
-                    if ($key -eq 'Direction') { $v = "$v".ToLower() }
+                    if ($key -eq 'Direction') { $v = "$v".ToLowerInvariant() }
                     if ($key -eq 'Profiles' -and $def.'@odata.type' -like '*Collection*') {
                         $v = if ($v -eq 2147483647) { @(1, 2, 4) } else { @(1, 2, 4 | Where-Object { $v -band $_ }) }
                     }
@@ -405,7 +409,7 @@ public static class CentralPackageWriter
                         if (-not $settingsT) { $settingsT = Find-Template 'Windows Firewall' $Expected.Settings }
                         $settings = @()
                         foreach ($s in @($policy.settings)) {
-                            $prefix = 'mdmstore_' + $s.profile.ToLower() + 'profile_'
+                            $prefix = 'mdmstore_' + $s.profile.ToLowerInvariant() + 'profile_'
                             $children = @()
                             if ($null -ne $s.defaultOutboundAction) { $children += New-Instance (Find-Definition $settingsT ($prefix + 'defaultoutboundaction')) $s.defaultOutboundAction }
                             if ($null -ne $s.defaultInboundAction) {

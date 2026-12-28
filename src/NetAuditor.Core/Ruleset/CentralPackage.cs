@@ -189,8 +189,8 @@ public static partial class IntuneExport
     public const int MaxRulesPerPolicy = 150;
 
     // CSP: LocalPortRanges/RemotePortRanges ^[0-9,-]+$ ; rule name ^[^|/]*$ ; PolicyAppId ^[A-Za-z0-9_.:/]+$
-    [GeneratedRegex(@"^[0-9,-]+$")] private static partial Regex PortPattern();
-    [GeneratedRegex(@"^[A-Za-z0-9_.:/]+$")] private static partial Regex AppIdPattern();
+    [GeneratedRegex(@"^[0-9,-]+\z")] private static partial Regex PortPattern();
+    [GeneratedRegex(@"^[A-Za-z0-9_.:/]+\z")] private static partial Regex AppIdPattern();
 
     /// <summary>RemoteAddressRanges keywords the Firewall CSP documents (case-insensitive).</summary>
     public static readonly ImmutableHashSet<string> CspKeywords = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase,

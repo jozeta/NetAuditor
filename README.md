@@ -1,0 +1,104 @@
+# NetAuditor
+
+NetAuditor is a network and firewall auditor for Windows 11. It shows which programs use the network, explains what
+Windows Firewall does about it, and helps you move to **default deny**, inbound and outbound, with narrow rules you
+understand.
+
+It never blocks, delays or changes traffic itself: Windows Firewall does all the enforcement. It never creates a rule
+on its own. You review and confirm every change, a backup is made first, and every change can be undone.
+
+## What it does
+
+- **Observe**: connections per program and service, DNS names, listening ports, blocked traffic, and a map of
+  destinations if you import a location database.
+- **Explain**: all effective firewall rules with their origin (local, Group Policy, MDM), which rule applies to a
+  connection, how much each rule is used, and an assessment with evidence and suggested fixes.
+- **Plan**: build single rules or a whole ruleset from observed traffic, and simulate the effect on recorded traffic
+  before anything changes.
+- **Apply**: through a separate, short-lived administrator helper that shows the exact change and script, backs up,
+  applies and verifies. Setting a default to Block always comes with an automatic timed rollback.
+- **Export**: PowerShell scripts, packages for Group Policy or Intune, and an audit report (HTML, CSV, JSON) with
+  optional redaction.
+
+Statements about locations, host names and rule matches say how certain they are: *Observed*, *Evaluated* or *Unknown*.
+
+## Privacy
+
+Everything stays on the computer. There is no telemetry. Command lines are not stored, and URL query strings and
+headers are removed as they are collected. Details are in the [user guide](docs/user-guide.md#privacy).
+
+## Requirements
+
+- Windows 11, x64. ARM64 packages build but have never been run.
+- To build: the .NET 10 SDK.
+
+## Build, test and try it
+
+```powershell
+dotnet build NetAuditor.slnx -c Debug
+dotnet test  NetAuditor.slnx
+```
+
+To look at the app on made-up data, without installing anything or needing administrator rights:
+
+```powershell
+dotnet build src/NetAuditor.App -p:Platform=x64
+src\NetAuditor.App\bin\x64\Debug\net10.0-windows10.0.22621.0\NetAuditor.exe --synthetic 50000
+```
+
+Tests that write to the firewall are skipped by default. They run only elevated, in a disposable virtual machine, with
+`NETAUDITOR_ALLOW_FIREWALL_WRITES=1`. A Debug build of the helper refuses to change the firewall without that variable.
+
+## Install
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\Build-Package.ps1
+
+# then, as administrator:
+powershell -NoProfile -ExecutionPolicy Bypass -File artifacts\package-x64\Install.ps1
+```
+
+[docs/install.md](docs/install.md) lists exactly what the installer changes, and how to uninstall.
+
+## Command line
+
+`netauditor.exe` reads the collector's history and audits the firewall without the app:
+
+```powershell
+netauditor audit                                  # check the firewall configuration
+netauditor connections --limit 50                 # recent connections (needs the collector)
+netauditor report --out <folder> --redact all     # audit report with names and addresses redacted
+netauditor help
+```
+
+## How it is built
+
+| Project | Role | Runs as |
+|---|---|---|
+| `NetAuditor.Core` | Models, rule matching, assessment, simulation, reports. No Windows API calls | – |
+| `NetAuditor.Scripting` | Generates PowerShell and packages as text | – |
+| `NetAuditor.Platform` | Reads from Windows: ETW, sockets, firewall configuration, event logs | – |
+| `NetAuditor.Collector` | Windows service: observes and keeps the history. Contains no code that can change the firewall | service |
+| `NetAuditor.App` | WinUI 3 app; reads the collector through a read-only named pipe | user |
+| `NetAuditor.RuleHelper` | The only part that changes the firewall, after your confirmation | administrator, short-lived |
+| `NetAuditor.Cli` | Command-line audit and export | user or administrator |
+
+## Status
+
+- The installer, uninstaller, history clearing and the rules-builder export were
+  [checked](docs/vm-validation-install.md) in a [virtual machine](docs/vm-validation-rules-builder.md) on 2026-12-22.
+  Later changes to these scripts and to RuleHelper have automated tests but have not been run in the virtual machine.
+- The Group Policy and Intune packages are **untested**: they were made without a test domain or tenant. Try them on a
+  test device first.
+
+## Documentation
+
+- [User guide](docs/user-guide.md)
+- [Installing and removing](docs/install.md), [packaging and signing](docs/packaging.md)
+- [Threat model](docs/threat-model.md)
+- [Dependencies and their licences](docs/DEPENDENCIES.md)
+- [Framework mappings](docs/framework-mappings.md)
+
+## Licence
+
+[MIT](LICENSE). Third-party components keep their own licences; see [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).

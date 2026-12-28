@@ -224,7 +224,7 @@ public static class PowerShellWriter
                     if ($Cmdlet.ShouldProcess($d.Profile, ('Restore the {0} default to {1}' -f $d.Direction, $d.Previous))) {
                         if ($d.Direction -eq 'Outbound') { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultOutboundAction $d.Previous }
                         else { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultInboundAction $d.Previous }
-                    }
+                    } else { $Incomplete = $true }
                 }
                 # A rollback still pending would later import the old backup and undo whatever changed after -Remove.
                 if ((Get-FirewallRollbackState $RollbackTask) -ne 'None' -and $Cmdlet.ShouldProcess($RollbackTask, 'Cancel the timed rollback')) {
@@ -329,6 +329,18 @@ public static class PowerShellWriter
             function Save-ExportState($State) {
                 $State | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $script:StateFile -Encoding UTF8
             }
+
+            # Records the rule before switching it off, so that -Remove can switch it on again even if the script
+            # stops half-way. Called only after ShouldProcess, so never under -WhatIf.
+            function Disable-RecordedRule($Rule) {
+                $state = Get-ExportState
+                $names = @(@($state.DisabledRules) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+                if ($names -cnotcontains $Rule.Name) {
+                    $state.DisabledRules = @($names + [string]$Rule.Name)
+                    Save-ExportState $state
+                }
+                $Rule | Disable-NetFirewallRule
+            }
             """);
 
         if (defaults)
@@ -381,24 +393,31 @@ public static class PowerShellWriter
             if ($Remove) {
                 if (-not $WhatIfPreference) { $StateFile = Join-Path (Initialize-StateFolder 'exports') ($ExportId + '.json') }
                 $state = Get-ExportState
+                $Incomplete = $false   # something was declined or failed: the record is kept, so -Remove can run again
                 $ours = @(Get-NetFirewallRule -Group $RuleGroup -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
                           Where-Object { $_.Description -and $_.Description.Contains($ExportMarker) })
                 foreach ($rule in $ours) {
                     if ($Cmdlet.ShouldProcess($rule.DisplayName, 'Remove firewall rule')) {
-                        try { Remove-NetFirewallRule -Name $rule.Name -PolicyStore PersistentStore; $Created.Add($rule.DisplayName) }
+                        try { $rule | Remove-NetFirewallRule; $Created.Add($rule.DisplayName) }
                         catch { $Failed.Add($rule.DisplayName); Write-Warning ("Could not remove {0}: {1}" -f $rule.DisplayName, $_) }
-                    }
+                    } else { $Incomplete = $true }
                 }
                 foreach ($name in @($state.DisabledRules)) {
                     if ($Cmdlet.ShouldProcess($name, 'Enable the rule this export disabled')) {
-                        try { Get-LocalRuleExact $name | Enable-NetFirewallRule } catch { Write-Warning ("Could not enable {0}: {1}" -f $name, $_) }
-                    }
+                        try { Get-LocalRuleExact $name | Enable-NetFirewallRule }
+                        catch { $Failed.Add($name); Write-Warning ("Could not enable {0}: {1}" -f $name, $_) }
+                    } else { $Incomplete = $true }
                 }
             """);
         if (defaults) sb.Append(RemoveDefaultsPart);
         sb.AppendLine("""
-                if (-not $WhatIfPreference -and $StateFile -and (Test-Path -LiteralPath $StateFile)) { Remove-Item -LiteralPath $StateFile }
                 Write-Host ("Removed: {0}   Failed: {1}" -f $Created.Count, $Failed.Count)
+                if ($WhatIfPreference) { return }
+                if ($Failed.Count -gt 0 -or $Incomplete) {
+                    Write-Warning 'Not everything was undone. The record of this export is kept: run the script with -Remove again.'
+                    exit 1
+                }
+                if ($StateFile -and (Test-Path -LiteralPath $StateFile)) { Remove-Item -LiteralPath $StateFile }
                 return
             }
             """);
@@ -469,16 +488,12 @@ public static class PowerShellWriter
                 Write-Host 'These enabled rules would weaken the ruleset:'
                 $weak | ForEach-Object { Write-Host ('  - {0} ({1})' -f $_.DisplayName, $_.Name) }
                 if ($DisableWeakeningRules) {
-                    $state = Get-ExportState
-                    $disabled = New-Object Collections.Generic.List[string]
-                    foreach ($x in @($state.DisabledRules)) { $disabled.Add([string]$x) }
                     foreach ($rule in $weak) {
                         if ($Cmdlet.ShouldProcess($rule.DisplayName, 'Disable firewall rule')) {
-                            $rule | Disable-NetFirewallRule
-                            if (-not $disabled.Contains($rule.Name)) { $disabled.Add($rule.Name) }
+                            try { Disable-RecordedRule $rule }
+                            catch { $Failed.Add($rule.DisplayName); Write-Warning ("Could not disable {0}: {1}" -f $rule.DisplayName, $_) }
                         }
                     }
-                    if (-not $WhatIfPreference) { $state.DisabledRules = $disabled.ToArray(); Save-ExportState $state }
                 } else {
                     Write-Host 'They were left enabled. Run again with -DisableWeakeningRules to disable them (-Remove enables them again).'
                 }
@@ -501,18 +516,12 @@ public static class PowerShellWriter
                     Write-Warning 'Some rules of this export failed or are not present and enabled, so no existing rule was switched off. Fix that and run the script again.'
                     $DisableSkipped = $true
                 } elseif ($off.Count -gt 0) {
-                    $state = Get-ExportState
-                    $disabled = New-Object Collections.Generic.List[string]
-                    foreach ($x in @($state.DisabledRules)) { $disabled.Add([string]$x) }
                     foreach ($rule in $off) {
                         if ($Cmdlet.ShouldProcess($rule.DisplayName, 'Disable firewall rule')) {
-                            try {
-                                $rule | Disable-NetFirewallRule
-                                if (-not $disabled.Contains($rule.Name)) { $disabled.Add($rule.Name) }
-                            } catch { $Failed.Add($rule.DisplayName); Write-Warning ("Could not disable {0}: {1}" -f $rule.DisplayName, $_) }
+                            try { Disable-RecordedRule $rule }
+                            catch { $Failed.Add($rule.DisplayName); Write-Warning ("Could not disable {0}: {1}" -f $rule.DisplayName, $_) }
                         }
                     }
-                    if (-not $WhatIfPreference) { $state.DisabledRules = $disabled.ToArray(); Save-ExportState $state }
                 }
 
                 """);
@@ -541,17 +550,20 @@ public static class PowerShellWriter
                     if (-not $state.Backup) { $state.Backup = $Backup }
                     $previous = New-Object Collections.Generic.List[object]
                     foreach ($x in @($state.Defaults)) { $previous.Add($x) }
+                    # The previous defaults are recorded before any is changed, so -Remove can restore them after a failure.
                     foreach ($d in $Defaults) {
                         $profile = Get-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore
                         $old = if ($d.Direction -eq 'Outbound') { [string]$profile.DefaultOutboundAction } else { [string]$profile.DefaultInboundAction }
                         if (-not ($previous | Where-Object { $_.Profile -eq $d.Profile -and $_.Direction -eq $d.Direction })) {
                             $previous.Add([pscustomobject]@{ Profile = $d.Profile; Direction = $d.Direction; Previous = $old })
                         }
+                    }
+                    $state.Defaults = $previous.ToArray()
+                    Save-ExportState $state
+                    foreach ($d in $Defaults) {
                         if ($d.Direction -eq 'Outbound') { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultOutboundAction Block }
                         else { Set-NetFirewallProfile -Profile $d.Profile -PolicyStore PersistentStore -DefaultInboundAction Block }
                     }
-                    $state.Defaults = $previous.ToArray()
-                    if (-not $WhatIfPreference) { Save-ExportState $state }
                     Write-Host ''
                     Write-Host ("The default action is now Block. The previous configuration is restored automatically in {0} minutes." -f $RollbackMinutes) -ForegroundColor Yellow
                     Write-Host 'Check that everything you need still works, then run this script again with -ConfirmWorking to keep the change.' -ForegroundColor Yellow
@@ -702,6 +714,24 @@ public static class PowerShellWriter
                 default   { Write-Output 'NONE' }
             }
             """);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Read-only: prints STATE Pending, STATE Ran or STATE None. The due time alone does not tell: a computer that
+    /// was asleep or off at that time runs the task some minutes after it is back.
+    /// </summary>
+    public static string RollbackStateScript(string taskName)
+    {
+        ArgumentNullException.ThrowIfNull(taskName);
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
+        sb.AppendLine("$Netsh = Join-Path ([Environment]::SystemDirectory) 'netsh.exe'");
+        RollbackFunctions(sb);
+        sb.Append("Write-Output ('STATE ' + (Get-FirewallRollbackState ").Append(PsEscaper.SingleQuoted(taskName)).AppendLine("))");
         return sb.ToString();
     }
 

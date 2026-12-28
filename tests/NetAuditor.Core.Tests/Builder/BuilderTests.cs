@@ -233,7 +233,7 @@ public class BuilderPlannerTests
         });
         int section = script.IndexOf("# ---- Existing local rules this export turns off", StringComparison.Ordinal);
         int gate = script.IndexOf("if ($off.Count -gt 0 -and ($Failed.Count -gt 0 -or $missing.Count -gt 0))", StringComparison.Ordinal);
-        int disable = script.IndexOf("$rule | Disable-NetFirewallRule", section, StringComparison.Ordinal);
+        int disable = script.IndexOf("Disable-RecordedRule $rule", section, StringComparison.Ordinal);
         Assert.True(section > 0 && section < gate && gate < disable);
     }
 
@@ -400,7 +400,7 @@ public class BuilderSimulatorTests
         });
         Assert.Contains("$DisableRules = @('Rule with ''quote''')", script, StringComparison.Ordinal);
         Assert.Contains("$local = @(Get-NetFirewallRule -PolicyStore PersistentStore", script, StringComparison.Ordinal);
-        Assert.Contains("$rule | Disable-NetFirewallRule", script, StringComparison.Ordinal);
+        Assert.Contains("Disable-RecordedRule $rule", script, StringComparison.Ordinal);
     }
 
     [Fact]

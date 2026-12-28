@@ -109,7 +109,7 @@ public static class AppIdTaggingWriter
     public static string DeploymentScript(string cipFileName)
     {
         ArgumentNullException.ThrowIfNull(cipFileName);
-        if (!System.Text.RegularExpressions.Regex.IsMatch(cipFileName, @"^\{[0-9A-Fa-f-]{36}\}\.cip$"))
+        if (!System.Text.RegularExpressions.Regex.IsMatch(cipFileName, @"^\{[0-9A-Fa-f-]{36}\}\.cip\z"))
             throw new ArgumentException("The policy file is named {PolicyID}.cip.", nameof(cipFileName));
 
         var sb = new StringBuilder();

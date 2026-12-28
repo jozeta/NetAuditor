@@ -34,7 +34,7 @@ public class ScriptParseTests
         "Get-GPO", "New-GPO", "Backup-GPO", "Open-NetGPO", "Save-NetGPO", "Connect-MgGraph", "Get-MgContext", "Disconnect-MgGraph",
         "Invoke-MgGraphRequest", "Read-Host", "Get-ChildItem", "Sort-Object", "Get-All", "Find-Template", "Find-Definition", "Find-Option",
         "New-Instance", "Get-InstanceTemplateId", "New-RuleChildren",
-        "Test-RuleTarget", "Add-ExportRule", "Get-MissingExportRules", "Register-FirewallRollback", "Unregister-FirewallRollback", "Get-FirewallRollbackState", "Test-DefaultsApplied", "Assert-CreatedByThisApp",
+        "Test-RuleTarget", "Add-ExportRule", "Get-MissingExportRules", "Disable-RecordedRule", "Register-FirewallRollback", "Unregister-FirewallRollback", "Get-FirewallRollbackState", "Test-DefaultsApplied", "Assert-CreatedByThisApp",
     };
 
     private static RuleDraft Hostile(string id) => new()
@@ -47,7 +47,7 @@ public class ScriptParseTests
 
     public static TheoryData<string> Scripts()
     {
-        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback", "gpo-a", "gpo-b", "intune-import" };
+        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback", "rollback-state", "gpo-a", "gpo-b", "intune-import" };
     }
 
     private static string Build(string kind)
@@ -78,6 +78,7 @@ public class ScriptParseTests
             "appid-author" => AppIdTaggingWriter.AuthoringScript(EvilLine, [new AppIdTagTarget(@"C:\" + EvilLine.Replace("\"", "", StringComparison.Ordinal), "NetAuditor", "Browser")]),
             "rearm-rollback" => PowerShellWriter.RearmRollbackScript(PowerShellWriter.RollbackTaskName("0123456789abcdef0123456789abcdef"), @"C:\ProgramData\x\" + EvilLine.Replace("\"", "", StringComparison.Ordinal) + ".wfw", 10),
             "confirm-rollback" => PowerShellWriter.ConfirmRollbackScript(PowerShellWriter.RollbackTaskName("0123456789abcdef0123456789abcdef")),
+            "rollback-state" => PowerShellWriter.RollbackStateScript(Evil),
             "appid-deploy" => AppIdTaggingWriter.DeploymentScript("{BF61FE40-8929-4FDF-9EC2-F7A767717F0B}.cip"),
             "appid-rules" => AppIdTaggingWriter.RulesScript([rule with { PolicyAppId = "NetAuditor" }], "abcdef0123456789abcdef0123456789"),
             "gpo-a" => CentralPackageWriter.GroupPolicyRulesScript(HostilePackage(rule)),

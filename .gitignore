@@ -1,8 +1,42 @@
+# Build output
 bin/
 obj/
-*.user
-.vs/
-TestResults/
-spikes/**/bin/
-spikes/**/obj/
 artifacts/
+*.binlog
+
+# Test output
+TestResults/
+*.trx
+*.coverage
+coverage*.xml
+
+# IDE and per-user files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+.claude/settings.local.json
+
+# Python (tools/)
+__pycache__/
+
+# Signing keys and secrets: never commit
+*.pfx
+*.p12
+*.snk
+.env
+
+# Data the collector, app or RuleHelper writes, and imported location databases
+history.db*
+*.wfw
+*.mmdb
+*.etl
+*.evtx
+
+# Logs, editor and system leftovers
+*.log
+*~
+Thumbs.db
+Desktop.ini
