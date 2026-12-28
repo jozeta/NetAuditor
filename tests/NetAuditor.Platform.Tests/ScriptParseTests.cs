@@ -47,7 +47,7 @@ public class ScriptParseTests
 
     public static TheoryData<string> Scripts()
     {
-        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback", "rollback-state", "gpo-a", "gpo-b", "intune-import" };
+        return new TheoryData<string> { "export", "export-defaults", "changeset", "rollback", "appid-author", "appid-deploy", "appid-rules", "confirm-rollback", "rearm-rollback", "rollback-state", "gpo-a", "gpo-b", "intune-import", "expiry", "expiry-register", "expiry-unregister" };
     }
 
     private static string Build(string kind)
@@ -84,6 +84,9 @@ public class ScriptParseTests
             "gpo-a" => CentralPackageWriter.GroupPolicyRulesScript(HostilePackage(rule)),
             "gpo-b" => CentralPackageWriter.GroupPolicyDefaultsScript(HostilePackage(rule)),
             "intune-import" => CentralPackageWriter.IntuneImportScript(HostilePackage(rule)),
+            "expiry" => PowerShellWriter.ExpiryScript(),
+            "expiry-register" => PowerShellWriter.RegisterExpiryScript(rule.Id, new DateTime(2026, 12, 28, 13, 0, 0, DateTimeKind.Utc), @"C:\ProgramData\x\" + EvilLine.Replace("\"", "", StringComparison.Ordinal)),
+            "expiry-unregister" => PowerShellWriter.UnregisterExpiryScript(rule.Id),
             _ => throw new ArgumentException(kind),
         };
     }

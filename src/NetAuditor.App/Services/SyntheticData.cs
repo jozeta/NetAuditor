@@ -325,6 +325,12 @@ public sealed class SyntheticData : IAuditorData
     public Task<IReadOnlyList<BlockedRow>> BlockedAsync(TimeSpan since, CancellationToken ct) => Task.FromResult<IReadOnlyList<BlockedRow>>([
         new BlockedRow(_now.AddMinutes(-3), "WfpNetEvent", "Inbound", 17, "192.168.1.20:5351", "192.168.1.1:50621", null, "Query User", null, "FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4",
             "ObservedDefault", [], [], "Observed: blocked by the default inbound action (filter \"Query User\").", "Private"),
+        new BlockedRow(_now.AddMinutes(-9), "Security5157", "Outbound", 6, "192.168.1.20:50911", "203.0.113.77:8443", Apps[5].Path, null, "Default Outbound", "Connect",
+            "ObservedDefault", [], [], "Observed: Windows reports filter origin \"Default Outbound\" (not a current rule ID: a default filter, or a rule that no longer exists).", "Private"),
+        new BlockedRow(_now.AddMinutes(-26), "Security5157", "Outbound", 6, "192.168.1.20:51302", "198.51.100.20:443", Apps[1].Path, null, "{synthetic-0011}", "Connect",
+            "ObservedRule", ["{synthetic-0011}"], ["{synthetic-0011}"], "Observed: Windows reports rule \"Synthetic rule 11 – msedge\" ({synthetic-0011}).", "Private"),
+        new BlockedRow(_now.AddHours(-2), "Security5152", "Inbound", 6, "192.168.1.20:3389", "198.51.100.44:40112", null, null, "Port Scanning Prevention Filter", "Transport",
+            "ObservedDefault", [], [], "Observed: Windows reports filter origin \"Port Scanning Prevention Filter\" (not a current rule ID: a default filter, or a rule that no longer exists).", "Public"),
     ]);
 
     public Task<CoverageInfo> CoverageAsync(CancellationToken ct) => Task.FromResult(new CoverageInfo(_now.AddDays(-30), TimeSpan.FromDays(29),

@@ -34,6 +34,17 @@ public sealed partial class RulesPage : Page, IAppPage
 
     private bool _left;
 
+    protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        // Another page asked for one rule: show it whatever the filters were.
+        if (e.Parameter is string name)
+        {
+            EnabledOnly.IsChecked = false;
+            SearchBox.Text = name;
+        }
+    }
+
     public async Task RefreshAsync()
     {
         int version = ++_load;

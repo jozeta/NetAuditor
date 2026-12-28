@@ -135,11 +135,12 @@ public static partial class ChangeSetValidator
     public const int MaxTitleLength = 200;
 
     /// <param name="environment">Resolves %VARIABLES% in program paths; without it paths are compared as written.</param>
-    public static IReadOnlyList<string> Validate(ChangeSet set, FirewallState state, Func<string, string?>? environment = null)
+    public static IReadOnlyList<string> Validate(ChangeSet set, FirewallState state, Func<string, string?>? environment = null, DateTime? nowUtc = null)
     {
         ArgumentNullException.ThrowIfNull(set);
         ArgumentNullException.ThrowIfNull(state);
         environment ??= _ => null;
+        var now = nowUtc ?? DateTime.UtcNow;
         var v = new List<string>();
         if (set.Version != 1) v.Add($"Unsupported change set version {set.Version}.");
         if (!RuleDraft.IsValidId(set.Id)) v.Add("The change set ID is not valid.");
@@ -175,11 +176,13 @@ public static partial class ChangeSetValidator
                     if (state.Find(op.Rule.RuleName) is not null || !newNames.Add(op.Rule.RuleName))
                         v.Add($"{at}: a rule named {op.Rule.RuleName} already exists.");
                     RequireLocalRulesApply(op.Rule, state, at, v);
+                    RequireValidExpiry(op.Rule, now, at, v);
                     break;
                 case ChangeKind.UpdateCreatedRule:
                     if (op.Rule is null) { v.Add($"{at}: no rule given."); break; }
                     v.AddRange(RuleDraftValidator.Validate(op.Rule).Where(p => p.IsError).Select(p => $"{at} ({op.Rule.DisplayName}): {p.Text}"));
                     RequireOurs(op.Rule.RuleName, state, at, v);
+                    RequireValidExpiry(op.Rule, now, at, v);
                     if (op.RuleId is not null && !string.Equals(op.RuleId, op.Rule.RuleName, StringComparison.Ordinal)) v.Add($"{at}: the rule ID does not match the rule.");
                     if (op.Expected is null)
                         v.Add($"{at}: an update must say which version of the rule it replaces. Open the rule again.");
@@ -221,6 +224,13 @@ public static partial class ChangeSetValidator
             }
         }
         return v;
+    }
+
+    private static void RequireValidExpiry(RuleDraft rule, DateTime now, string at, List<string> v)
+    {
+        if (rule.ExpiresUtc is not { } expires) return;
+        if (expires <= now) v.Add($"{at}: the temporary rule \"{rule.DisplayName}\" has already ended. Choose a new time.");
+        else if (expires - now > RuleDraft.MaxLifetime) v.Add($"{at}: a temporary rule lasts at most {RuleDraft.MaxLifetime.TotalDays:0} days.");
     }
 
     private static void RequireLocalRulesApply(RuleDraft rule, FirewallState state, string at, List<string> v)
@@ -380,8 +390,8 @@ public static class ChangeDescriber
         string Name(string? id) => id is null ? "(none)" : state?.Find(id) is { } r ? $"\"{r.DisplayName}\"" : id;
         return op.Kind switch
         {
-            ChangeKind.CreateRule => $"Create rule \"{op.Rule!.DisplayName}\": {Summary(op.Rule)}",
-            ChangeKind.UpdateCreatedRule => $"Change rule \"{op.Rule!.DisplayName}\" to: {Summary(op.Rule)}",
+            ChangeKind.CreateRule => $"Create rule \"{op.Rule!.DisplayName}\": {Summary(op.Rule)}{Expiry(op.Rule)}",
+            ChangeKind.UpdateCreatedRule => $"Change rule \"{op.Rule!.DisplayName}\" to: {Summary(op.Rule)}{Expiry(op.Rule)}",
             ChangeKind.RemoveCreatedRule => $"Remove rule {Name(op.RuleId)} (created by {ProductInfo.Name})",
             ChangeKind.DisableRule => $"Disable rule {Name(op.RuleId)}",
             ChangeKind.EnableRule => $"Enable rule {Name(op.RuleId)}",
@@ -390,6 +400,9 @@ public static class ChangeDescriber
             _ => "Unknown change",
         };
     }
+
+    private static string Expiry(RuleDraft d) => d.ExpiresUtc is { } t
+        ? $" TEMPORARY: a scheduled task removes the rule after {t.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}; it is removed automatically, also if the app is closed or uninstalled." : "";
 
     /// <summary>"Allow outbound TCP to 203.0.113.5 port 443 for app.exe, on Private and Public."</summary>
     public static string Summary(RuleDraft d)

@@ -28,7 +28,7 @@ internal static class ChangeApplier
 {
     public static readonly TimeSpan ScriptTimeout = TimeSpan.FromMinutes(5);
 
-    private static string SystemTool(params string[] parts) => Path.Combine([Environment.SystemDirectory, .. parts]);
+    internal static string SystemTool(params string[] parts) => Path.Combine([Environment.SystemDirectory, .. parts]);
 
     /// <summary>Reads the change set file once (the app wrote it to a folder the user controls), with a size cap.</summary>
     /// <exception cref="InvalidDataException">Too large or malformed.</exception>
@@ -196,7 +196,7 @@ internal static class ChangeApplier
     /// One change, confirmation or restore at a time on this computer. The lock is a file in the admin-only
     /// scripts folder, opened without sharing: a standard user can neither create it nor hold it.
     /// </summary>
-    private static FileStream AcquireChangeLock()
+    internal static FileStream AcquireChangeLock()
     {
         AdminFolders.Ensure(ProductInfo.ScriptsDirectory);
         string file = Path.Combine(ProductInfo.ScriptsDirectory, "change.lock");
@@ -245,6 +245,8 @@ internal static class ChangeApplier
         int exit;
         string output;
         bool scriptStarted = false;
+        var temporary = set.Operations.Where(o => o.Kind is ChangeKind.CreateRule or ChangeKind.UpdateCreatedRule && o.Rule!.ExpiresUtc is not null).Select(o => o.Rule!).ToList();
+        var registeredExpiry = new List<string>();
         try
         {
             if (set.RollbackMinutes > 0)
@@ -256,6 +258,17 @@ internal static class ChangeApplier
                 var (rollExit, rollOutput) = RunScript(set.Id + "-rollback", PowerShellWriter.RegisterRollbackScript(rollbackTask, backupFile, set.RollbackMinutes), TimeSpan.FromMinutes(2));
                 if (rollExit != 0 || !rollOutput.Contains("DONE", StringComparison.Ordinal))
                     throw new IOException($"The automatic rollback could not be registered, so nothing was changed. {rollOutput.Trim()}");
+            }
+
+            // A temporary rule never exists without the task that ends it.
+            foreach (var rule in temporary)
+            {
+                progress("Registering the task that ends the temporary rule…");
+                string expiryScript = WriteExpiryScript();
+                registeredExpiry.Add(rule.Id);
+                var (expExit, expOutput) = RunScript(set.Id + "-expiry", PowerShellWriter.RegisterExpiryScript(rule.Id, rule.ExpiresUtc!.Value, expiryScript), TimeSpan.FromMinutes(2));
+                if (expExit != 0 || !expOutput.Contains("DONE", StringComparison.Ordinal))
+                    throw new IOException($"The task that ends the temporary rule could not be registered, so nothing was changed. {expOutput.Trim()}");
             }
 
             // Visible to the app and to other RuleHelper runs even if this process stops mid-change.
@@ -282,8 +295,15 @@ internal static class ChangeApplier
                 (exit, output) = (-1, e.Message);
             }
         }
-        catch when (!scriptStarted && rollbackTask is not null)
+        catch when (!scriptStarted && (rollbackTask is not null || registeredExpiry.Count > 0))
         {
+            // Only for rules that do not exist: an existing temporary rule (an update) still needs its task.
+            foreach (var id in registeredExpiry.Where(id => fresh.Find($"{ProductInfo.Name}-{id}") is null))
+            {
+                try { RunScript(set.Id + "-expiry-cancel", PowerShellWriter.UnregisterExpiryScript(id), TimeSpan.FromMinutes(2)); }
+                catch (Exception e) when (e is IOException or TimeoutException or System.ComponentModel.Win32Exception) { /* harmless: the task finds no rule and ends itself */ }
+            }
+            if (rollbackTask is null) throw;
             // Nothing was changed: do not leave a task behind that would import the backup later.
             try { RunScript(set.Id + "-cancel", PowerShellWriter.ConfirmRollbackScript(rollbackTask), TimeSpan.FromMinutes(2)); }
             catch (Exception e) when (e is IOException or TimeoutException or System.ComponentModel.Win32Exception) { /* reported by the rethrow below */ }
@@ -314,6 +334,9 @@ internal static class ChangeApplier
             }
         }
 
+        // An old backup can hold a temporary rule whose time has passed since.
+        string? expiryProblem = exit == 0 && set.Operations.Any(o => o.Kind == ChangeKind.RestoreBackup) ? RemoveExpiredRules() : null;
+
         progress("Reading the firewall back to verify…");
         IReadOnlyList<string> problems;
         ChangeStatus status;
@@ -332,6 +355,7 @@ internal static class ChangeApplier
         }
         if (rolledBackDuringChange) problems = [.. problems.Prepend("The automatic rollback ran before the change finished; the backup was restored.")];
         if (restoreFailure is not null) { problems = [.. problems.Prepend(restoreFailure)]; status = ChangeStatus.Failed; }
+        if (expiryProblem is not null) problems = [.. problems, expiryProblem];
         if (exit != 0) problems = [.. problems.Prepend($"The script stopped with exit code {exit}.")];
 
         // Undoing a change that still waits for confirmation: its rollback task has nothing left to do.
@@ -399,6 +423,30 @@ internal static class ChangeApplier
         return ChangeRecord.Parse(File.ReadAllText(Path.Combine(ProductInfo.ChangesDirectory, changeSetId + ".json")));
     }
 
+    private static string WriteExpiryScript()
+    {
+        AdminFolders.Ensure(ProductInfo.ScriptsDirectory);
+        string file = Path.Combine(ProductInfo.ScriptsDirectory, PowerShellWriter.ExpiryScriptFileName);
+        File.WriteAllText(file, PowerShellWriter.ExpiryScript(), PowerShellWriter.FileEncoding);
+        return file;
+    }
+
+    /// <summary>Removes temporary rules whose time has passed. Returns a problem to report, or null.</summary>
+    private static string? RemoveExpiredRules()
+    {
+        try
+        {
+            string file = WriteExpiryScript();
+            var (exit, output) = Run(SystemTool("WindowsPowerShell", "v1.0", "powershell.exe"),
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], TimeSpan.FromMinutes(2));
+            return exit == 0 ? null : "Temporary rules that have ended could not be removed again after the restore: " + output.Trim();
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return "Temporary rules that have ended could not be removed again after the restore: " + e.Message;
+        }
+    }
+
     /// <summary>Writes a generated script into the admin-only scripts folder and runs it with Windows PowerShell.</summary>
     private static (int ExitCode, string Output) RunScript(string name, string script, TimeSpan timeout)
     {
@@ -426,7 +474,9 @@ internal static class ChangeApplier
         var result = Run(SystemTool("netsh.exe"), ["advfirewall", "import", file], TimeSpan.FromMinutes(2));
         if (result.ExitCode == 0)
         {
-            SaveRecord(record with { Status = ChangeStatus.RolledBack });
+            var restored = record with { Status = ChangeStatus.RolledBack };
+            if (RemoveExpiredRules() is { } problem) { restored = restored with { Problems = restored.Problems.Add(problem) }; result.Output += Environment.NewLine + problem; }
+            SaveRecord(restored);
             // The backup is back: the pending rollback task has nothing left to do.
             if (record.RollbackTask is not null)
                 RunScript(record.Applied.Id + "-confirm", PowerShellWriter.ConfirmRollbackScript(PowerShellWriter.RollbackTaskName(record.Applied.Id)), TimeSpan.FromMinutes(2));
@@ -533,7 +583,7 @@ internal static class ChangeApplier
     }
 
     /// <summary>Starts a system tool by absolute path, never through PATH or the current directory (CWE-426).</summary>
-    private static (int ExitCode, string Output) Run(string exe, string[] arguments, TimeSpan timeout)
+    internal static (int ExitCode, string Output) Run(string exe, string[] arguments, TimeSpan timeout)
     {
         var psi = new ProcessStartInfo(exe)
         {

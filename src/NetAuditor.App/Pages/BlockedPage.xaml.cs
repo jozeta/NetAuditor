@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using NetAuditor.App.Services;
 using NetAuditor.App.ViewModels;
+using NetAuditor.Core.Usage;
 
 namespace NetAuditor.App.Pages;
 
@@ -10,6 +11,8 @@ public sealed partial class BlockedPage : Page, IAppPage
 {
     private List<BlockedItem> _all = [];
     private bool _loaded;
+    // The rules at the last refresh, to say whether a named rule is local, central or gone. Null when they could not be read.
+    private IReadOnlyList<NetAuditor.Core.Pipe.RuleRow>? _rules;
 
     public BlockedPage()
     {
@@ -36,6 +39,11 @@ public sealed partial class BlockedPage : Page, IAppPage
                 .Select(g => new BlockedItem(g.MaxBy(b => b.TimeUtc)!, g.Count(), intended.Contains(g.Key)))
                 .OrderByDescending(b => b.Row.TimeUtc)];
             ApplyFilter();
+            _rules = null;
+            var rules = await App.Data.RulesAsync(CancellationToken.None);
+            if (version != _load) return;
+            _rules = rules;
+            if (List.SelectedItem is BlockedItem selected) ShowDetails(selected);
         }
         catch (DataUnavailableException ex)
         {
@@ -59,12 +67,21 @@ public sealed partial class BlockedPage : Page, IAppPage
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (List.SelectedItem is not BlockedItem b) return;
-        var model = Explainer.Blocked(b.Row);
+        if (List.SelectedItem is BlockedItem b) ShowDetails(b);
+    }
+
+    private void ShowDetails(BlockedItem b)
+    {
+        var advice = _rules is null ? null : BlockAdvisor.Explain(b.Row, _rules);
+        var model = Explainer.Blocked(b.Row, advice);
         var actions = new List<DetailAction>();
-        if (Subject(b.Row) is { } subject)
-            actions.Add(new DetailAction("Create a rule…", () => MainWindow.Instance?.Navigate("builder", subject),
+        // A new allow rule helps only when no block rule or other filter stopped the traffic.
+        if (advice is null or { Remedy: BlockRemedy.AllowRule or BlockRemedy.Unknown } && Subject(b.Row) is { } subject)
+            actions.Add(new DetailAction("Prepare a narrow rule…", () => MainWindow.Instance?.Navigate("builder", subject),
                 "Opens the rule builder for this program and destination. Nothing changes until you apply it in RuleHelper."));
+        if (advice is { Remedy: BlockRemedy.ChangeBlockRule or BlockRemedy.AskAdministrator, RuleIds: [var ruleId, ..] }
+            && _rules!.FirstOrDefault(r => string.Equals(r.Id, ruleId, StringComparison.OrdinalIgnoreCase)) is { } rule)
+            actions.Add(new DetailAction("Show the block rule", () => MainWindow.Instance?.Navigate("rules", rule.DisplayName), "Opens Firewall rules with this rule."));
         actions.Add(b.Intended
             ? new DetailAction("Unmark as intentionally blocked", () => _ = App.Guard(() => MarkAsync(b, false)))
             : new DetailAction("Mark as intentionally blocked", () => _ = App.Guard(() => MarkAsync(b, true)),

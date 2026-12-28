@@ -212,6 +212,103 @@ public static class PowerShellWriter
             """);
     }
 
+    // ---------------------------------------------------------------- temporary rules
+
+    /// <summary>One script for every temporary rule; it is not specific to a rule, so it can stay in the scripts folder.</summary>
+    public const string ExpiryScriptFileName = "Expire-TemporaryRules.ps1";
+
+    public static string ExpiryTaskName(string ruleId) =>
+        RuleDraft.IsValidId(ruleId) ? "Expire-" + ruleId : throw new ArgumentException("Not a rule ID.", nameof(ruleId));
+
+    /// <summary>
+    /// Removes local rules that this app created and marked with a time that has passed; nothing else. The time is
+    /// read from the rule itself, so a task started too early (clock or time-zone change) removes nothing and tries
+    /// again an hour later. A task ends itself three hours after its rule's time, not at once: a pending automatic
+    /// rollback (at most an hour) could bring the rule back.
+    /// </summary>
+    public static string ExpiryScript()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
+        sb.Append("$RuleGroup = ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.FirewallRuleGroup));
+        sb.Append("$Product = ").AppendLine(PsEscaper.SingleQuoted(ProductInfo.Name));
+        sb.AppendLine("""
+            $Now = [DateTime]::UtcNow
+            $Invariant = [Globalization.CultureInfo]::InvariantCulture
+            $Styles = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+            foreach ($rule in @(Get-NetFirewallRule -PolicyStore PersistentStore)) {
+                # All three must agree that this app made the rule: its group, its exact name and the marker with the same ID.
+                if ($rule.Group -cne $RuleGroup -or $rule.Name -cnotmatch ('^' + $Product + '-([0-9a-f]{32})$')) { continue }
+                $id = $Matches[1]
+                if (-not $rule.Description -or $rule.Description -cnotmatch ('\[expires ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\] \[' + $Product + ' id=' + $id + '\]')) { continue }
+                $end = [DateTime]::ParseExact($Matches[1], "yyyy-MM-dd'T'HH:mm", $Invariant, $Styles)
+                if ($end -gt $Now) { continue }
+                $rule | Remove-NetFirewallRule
+                Write-Output "REMOVED $($rule.Name)"
+            }
+            foreach ($task in @(Get-ScheduledTask -TaskPath "\$Product\" -ErrorAction SilentlyContinue)) {
+                if ($task.TaskName -cnotmatch '^Expire-[0-9a-f]{32}$') { continue }
+                $start = @($task.Triggers)[0].StartBoundary
+                if ([DateTime]::Parse($start, $Invariant, $Styles).AddHours(3) -gt $Now) { continue }
+                Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Confirm:$false
+            }
+            Write-Output 'DONE'
+            """);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Registers the SYSTEM task that ends one temporary rule: at its time, then hourly until the script ends it.
+    /// It changes no rule itself; RuleHelper runs it before creating the rule and refuses the change if it fails.
+    /// </summary>
+    public static string RegisterExpiryScript(string ruleId, DateTime expiresUtc, string scriptFile)
+    {
+        ArgumentNullException.ThrowIfNull(scriptFile);
+        if (scriptFile.Contains('"', StringComparison.Ordinal)) throw new ArgumentException("The script path cannot contain quotes.", nameof(scriptFile));
+        if (expiresUtc.Kind != DateTimeKind.Utc) throw new ArgumentException("The time must be in UTC.", nameof(expiresUtc));
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
+        sb.Append("$TaskName = ").AppendLine(PsEscaper.SingleQuoted(ExpiryTaskName(ruleId)));
+        sb.Append("$TaskPath = ").AppendLine(PsEscaper.SingleQuoted($"\\{ProductInfo.Name}\\"));
+        sb.Append("$ScriptFile = ").AppendLine(PsEscaper.SingleQuoted(scriptFile));
+        // The trailing Z makes the task run at that moment whatever the time zone is by then.
+        sb.Append("$Start = ").AppendLine(PsEscaper.SingleQuoted(expiresUtc.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)));
+        sb.AppendLine("""
+            $shell = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+            $action = New-ScheduledTaskAction -Execute $shell -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $ScriptFile)
+            $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
+            $trigger.StartBoundary = $Start
+            $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+            $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+            Register-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+            if (-not (Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue)) {
+                throw 'The task that ends the temporary rule could not be registered.'
+            }
+            Write-Output 'DONE'
+            """);
+        return sb.ToString();
+    }
+
+    /// <summary>Removes the task of a temporary rule that was never created.</summary>
+    public static string UnregisterExpiryScript(string ruleId)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("#Requires -RunAsAdministrator");
+        sb.AppendLine("Set-StrictMode -Version 2.0");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine(SafeModules);
+        sb.Append("Unregister-ScheduledTask -TaskName ").Append(PsEscaper.SingleQuoted(ExpiryTaskName(ruleId))).Append(" -TaskPath ")
+          .Append(PsEscaper.SingleQuoted($"\\{ProductInfo.Name}\\")).AppendLine(" -Confirm:$false -ErrorAction SilentlyContinue");
+        sb.AppendLine("Write-Output 'DONE'");
+        return sb.ToString();
+    }
+
     // ---------------------------------------------------------------- standalone export (§9)
 
     // Part of -Remove: restores the defaults this export changed (outbound only; inbound never back to Allow).
@@ -237,6 +334,8 @@ public static class PowerShellWriter
         ArgumentNullException.ThrowIfNull(r);
         if (!RuleDraft.IsValidId(r.ExportId)) throw new ArgumentException("The export ID must be 32 lowercase hex characters.", nameof(r));
         var problems = r.Rules.SelectMany(d => RuleDraftValidator.Validate(d).Where(p => p.IsError).Select(p => $"{d.DisplayName}: {p.Text}")).ToList();
+        // Only RuleHelper registers the task that ends a temporary rule: exported, the rule would stay for good.
+        problems.AddRange(r.Rules.Where(d => d.ExpiresUtc is not null).Select(d => $"{d.DisplayName}: a temporary rule can only be applied with RuleHelper, not exported."));
         if (problems.Count > 0) throw new ArgumentException("The ruleset contains invalid rules:\n" + string.Join("\n", problems), nameof(r));
 
         bool defaults = r.DefaultDenyOutbound != FirewallProfiles.None || r.DefaultDenyInbound != FirewallProfiles.None;

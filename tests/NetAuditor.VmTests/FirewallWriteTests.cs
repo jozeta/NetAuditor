@@ -13,6 +13,15 @@ namespace NetAuditor.VmTests;
 public class WriteGateTests
 {
     [Fact]
+    public void Without_the_variable_the_audit_policy_is_not_touched()
+    {
+        if (!WriteGate.IsDevelopmentBuild) Assert.Skip("Release build: the gate is for development builds.");
+        if (Environment.GetEnvironmentVariable(ProductInfo.AllowFirewallWritesVariable) == "1") Assert.Skip("The variable is set (test VM).");
+        Assert.Contains(ProductInfo.AllowFirewallWritesVariable, Assert.Throws<InvalidOperationException>(() => AuditPolicyChanger.TurnOn()).Message, StringComparison.Ordinal);
+        Assert.Contains(ProductInfo.AllowFirewallWritesVariable, Assert.Throws<InvalidOperationException>(() => AuditPolicyChanger.Restore()).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Without_the_variable_a_development_build_throws_before_touching_anything()
     {
         if (!WriteGate.IsDevelopmentBuild) Assert.Skip("Release build: the gate is for development builds.");
@@ -85,6 +94,36 @@ public class FirewallWriteTests
         Assert.NotNull(CimFirewallReader.ReadLocal().ToState().Find(draft.RuleName));
         ApplyVerified(record.Undo!);
         Assert.Null(CimFirewallReader.ReadLocal().ToState().Find(draft.RuleName));
+    }
+
+    [Fact]
+    public void A_temporary_rule_is_removed_when_its_time_has_passed_and_others_stay()
+    {
+        RequireVm();
+        var now = DateTime.UtcNow;
+        var soon = new DateTime(now.Ticks / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute, DateTimeKind.Utc).AddMinutes(2);
+        var temporary = Rule("temporary") with { ExpiresUtc = soon };
+        var permanent = Rule("permanent");
+        ApplyVerified(Set("temporary", ChangeOperation.Create(temporary)));
+        var kept = ApplyVerified(Set("permanent", ChangeOperation.Create(permanent)));
+        var deadline = soon.AddMinutes(4);
+        while (DateTime.UtcNow < deadline && CimFirewallReader.ReadLocal().ToState().Find(temporary.RuleName) is not null) Thread.Sleep(5000);
+        var state = CimFirewallReader.ReadLocal().ToState();
+        Assert.Null(state.Find(temporary.RuleName));
+        Assert.NotNull(state.Find(permanent.RuleName));
+        ApplyVerified(kept.Undo!);
+    }
+
+    [Fact]
+    public void Block_auditing_is_turned_on_and_put_back()
+    {
+        RequireVm();
+        var before = FirewallEventLogReader.QueryAudit(FirewallEventLogReader.FilteringPlatformConnection);
+        if (before.Failure) Assert.Skip("Auditing is already on in this VM.");
+        AuditPolicyChanger.TurnOn();
+        Assert.True(FirewallEventLogReader.QueryAudit(FirewallEventLogReader.FilteringPlatformConnection).Failure);
+        AuditPolicyChanger.Restore();
+        Assert.Equal(before, FirewallEventLogReader.QueryAudit(FirewallEventLogReader.FilteringPlatformConnection));
     }
 
     [Fact]

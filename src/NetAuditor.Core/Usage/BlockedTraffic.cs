@@ -53,6 +53,9 @@ public sealed record BlockAttribution(BlockBasis Basis, ImmutableArray<string> R
 
 public static class BlockAttributor
 {
+    /// <summary>How the evaluated explanations start; <see cref="BlockAdvisor"/> recognises them in stored records.</summary>
+    public const string EvaluatedDefault = "Evaluated: blocked by the default ", EvaluatedAllow = "Evaluated: the current rules would allow this";
+
     public static BlockAttribution Attribute(BlockedEvent e, IReadOnlyCollection<FirewallRule> rules, RuleEvaluator evaluator, FirewallProfiles profile)
     {
         ArgumentNullException.ThrowIfNull(e);
@@ -99,8 +102,8 @@ public static class BlockAttributor
         {
             Decision.Block when verdict.DecidingRules.Length > 0 =>
                 ([.. verdict.DecidingRules.Select(r => r.Id)], $"Evaluated: blocked by rule \"{verdict.DecidingRules[0].DisplayName}\"{(verdict.DecidingRules.Length > 1 ? $" and {verdict.DecidingRules.Length - 1} more" : "")}."),
-            Decision.Block => ([], $"Evaluated: blocked by the default {(direction == RuleDirection.Inbound ? "inbound" : "outbound")} action."),
-            Decision.Allow => ([], "Evaluated: the current rules would allow this; the rules may have changed, or another filter blocked it."),
+            Decision.Block => ([], $"{EvaluatedDefault}{(direction == RuleDirection.Inbound ? "inbound" : "outbound")} action."),
+            Decision.Allow => ([], EvaluatedAllow + "; the rules may have changed, or another filter blocked it."),
             _ => ([], "Unknown: " + string.Join(" ", verdict.Reasons)),
         };
     }

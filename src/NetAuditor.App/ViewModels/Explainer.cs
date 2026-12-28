@@ -248,7 +248,8 @@ public static class Explainer
         return "Listens on an address other computers can reach, if the firewall allows it.";
     }
 
-    public static DetailsModel Blocked(BlockedRow b) => new()
+    /// <param name="advice">Null when the rules could not be read; then only the record itself is shown.</param>
+    public static DetailsModel Blocked(BlockedRow b, NetAuditor.Core.Usage.BlockAdvice? advice) => new()
     {
         Title = $"Blocked {b.Direction ?? ""} {b.RemoteEndpoint ?? ""}".Trim(),
         Subtitle = Format.Time(b.TimeUtc),
@@ -256,7 +257,12 @@ public static class Explainer
         [
             new("Traffic", $"Local {b.LocalEndpoint ?? "?"} · remote {b.RemoteEndpoint ?? "?"}\nProtocol {b.Protocol?.ToString(CultureInfo.InvariantCulture) ?? "?"}\nProgram: {b.AppPath ?? "not reported"}\nProfile: {b.Profile ?? "not known"}",
                 $"Observed ({b.Source})."),
-            new("Why", b.Explanation + (b.FilterName is { } fn ? $"\nWFP filter: {fn}" : "") + (b.Layer is { } l ? $"\nLayer: {l}" : ""),
+            .. advice is null ? Array.Empty<DetailSection>() :
+            [
+                new("What stopped it", advice.StoppedBy),
+                new("What would allow it", advice.WhatWouldAllow, "Advice only. Many blocks are wanted: allow traffic only when something you use needs it."),
+            ],
+            new("What Windows recorded", b.Explanation + (b.FilterName is { } fn ? $"\nWFP filter: {fn}" : "") + (b.Layer is { } l ? $"\nLayer: {l}" : ""),
                 $"Basis: {b.Basis}. ObservedRule = Windows named the rule; ObservedNameOnly = matched by filter name (all candidates listed); Evaluated = our evaluation; Unknown = not known."),
             .. b.RuleIds.Count > 0 ? [new DetailSection("Rules", string.Join("\n", b.RuleIds))] : Array.Empty<DetailSection>(),
         ],

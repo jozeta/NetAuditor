@@ -127,6 +127,30 @@ public sealed class ChangeService
         }
     }
 
+    /// <summary>Asks RuleHelper to turn auditing of blocked connections on, or to put the earlier audit policy back.</summary>
+    public static async Task<HelperResult> SetAuditAsync(bool on)
+    {
+        if (App.IsSynthetic) return new HelperResult(HelperOutcome.Applied, "Simulated (synthetic data): nothing was changed.");
+        if (!File.Exists(HelperPath)) return new HelperResult(HelperOutcome.Unavailable, $"RuleHelper is not installed next to the app ({HelperPath}).");
+        try
+        {
+            var psi = new ProcessStartInfo(HelperPath) { UseShellExecute = true, Verb = "runas", Arguments = on ? "--audit on" : "--audit off", WorkingDirectory = Path.GetDirectoryName(HelperPath)! };
+            using var process = Process.Start(psi) ?? throw new Win32Exception("RuleHelper did not start.");
+            await process.WaitForExitAsync();
+            return process.ExitCode == 0
+                ? new HelperResult(HelperOutcome.Applied, on ? "Windows now records blocked connections. The collector notices within ten minutes." : "The audit policy was put back.")
+                : new HelperResult(HelperOutcome.NotApplied, "The audit policy was not changed.");
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            return new HelperResult(HelperOutcome.Cancelled, "Administrator permission was not given. Nothing was changed.");
+        }
+        catch (Win32Exception e)
+        {
+            return new HelperResult(HelperOutcome.Unavailable, $"RuleHelper could not be started: {e.Message}");
+        }
+    }
+
     /// <summary>Change records, newest first. Unreadable records are counted in <paramref name="unreadable"/>.</summary>
     public IReadOnlyList<ChangeRecord> Records(out int unreadable)
     {

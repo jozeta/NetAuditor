@@ -35,13 +35,30 @@ public sealed partial record RuleDraft
     public FirewallProfiles Profiles { get; init; } = FirewallProfiles.All;
     public InterfaceTypes InterfaceTypes { get; init; } = InterfaceTypes.Any;
 
+    /// <summary>
+    /// A temporary rule: RuleHelper registers a task that removes it after this time (UTC, whole minutes).
+    /// It is part of the description, so whoever reads the rule sees it and the task can check it.
+    /// </summary>
+    public DateTime? ExpiresUtc { get; init; }
+
+    public static readonly TimeSpan MaxLifetime = TimeSpan.FromDays(31);
+
     /// <summary>The rule's Name (instance ID): product name plus the ID, so undo finds exactly this rule.</summary>
     public string RuleName => $"{ProductInfo.Name}-{Id}";
 
     /// <summary>The marker appended to the description: "[NetAuditor id=…]".</summary>
     public string Marker => $"[{ProductInfo.Name} id={Id}]";
 
-    public string FullDescription => string.IsNullOrWhiteSpace(Description) ? Marker : $"{Description.Trim()} {Marker}";
+    /// <summary>"[expires 2026-12-28T13:00Z]", directly before the marker, or null for a permanent rule.</summary>
+    private string? ExpiryMarker => ExpiresUtc is { } t ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"[expires {t:yyyy-MM-dd'T'HH:mm}Z]") : null;
+
+    public string FullDescription => string.Join(' ', new[] { string.IsNullOrWhiteSpace(Description) ? null : Description.Trim(), ExpiryMarker, Marker }.OfType<string>());
+
+    /// <summary>The expiry in the description of a rule this app created, or null.</summary>
+    public static DateTime? ExpiryFromDescription(string? description) =>
+        description is not null && ExpiryPattern().Match(description) is { Success: true } m
+        && DateTime.TryParseExact(m.Groups[1].Value, "yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var t) ? t : null;
 
     /// <summary>The ID in a description's marker, or null when there is no well-formed marker.</summary>
     public static string? IdFromDescription(string? description)
@@ -107,10 +124,13 @@ public sealed partial record RuleDraft
             || !rule.SecurityConditions.IsDefaultOrEmpty || !rule.RemoteDynamicKeywords.IsDefaultOrEmpty
             || rule.EdgeTraversal != EdgeTraversal.Block || rule.Action is not (RuleAction.Allow or RuleAction.Block))
             return null;
-        string description = rule.Description!.Replace($"[{ProductInfo.Name} id={id}]", "", StringComparison.Ordinal).Trim();
+        var expires = ExpiryFromDescription(rule.Description);
+        string description = rule.Description!;
+        if (expires is not null) description = ExpiryPattern().Replace(description, "[" + ProductInfo.Name + " id=");
+        description = description.Replace($"[{ProductInfo.Name} id={id}]", "", StringComparison.Ordinal).Trim();
         return new RuleDraft
         {
-            Id = id, DisplayName = rule.DisplayName, Description = description.Length == 0 ? null : description,
+            Id = id, DisplayName = rule.DisplayName, Description = description.Length == 0 ? null : description, ExpiresUtc = expires,
             Direction = rule.Direction, Action = rule.Action, Enabled = rule.Enabled, Program = rule.Program, Service = rule.Service,
             PackageSid = rule.Package, PolicyAppId = rule.PolicyAppId, Protocol = rule.Protocol.ToString(),
             LocalPorts = Values(rule.LocalPorts.IsAny, rule.LocalPorts.ToString()), RemotePorts = Values(rule.RemotePorts.IsAny, rule.RemotePorts.ToString()),
@@ -127,6 +147,9 @@ public sealed partial record RuleDraft
 
     [GeneratedRegex(@"\[" + ProductInfo.Name + @" id=([0-9a-f]{32})\]")]
     private static partial Regex MarkerPattern();
+
+    [GeneratedRegex(@"\[expires ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\] \[" + ProductInfo.Name + " id=")]
+    private static partial Regex ExpiryPattern();
 
     // \z, not $: $ also matches before a trailing line break.
     [GeneratedRegex(@"^[0-9a-f]{32}\z")]
@@ -175,6 +198,8 @@ public static partial class RuleDraftValidator
         else if (d.DisplayName.Length > MaxNameLength) Error("DisplayName", $"The name is longer than {MaxNameLength} characters.");
         if (d.DisplayName.Any(char.IsControl)) Error("DisplayName", "The name contains control characters.");
         if ((d.Description?.Length ?? 0) > MaxDescriptionLength) Error("Description", $"The description is longer than {MaxDescriptionLength} characters.");
+        if (d.Description?.Contains("[expires ", StringComparison.OrdinalIgnoreCase) == true) Error("Description", "The description cannot contain \"[expires \": temporary rules are marked that way.");
+        if (d.ExpiresUtc is { } expires && (expires.Kind != DateTimeKind.Utc || expires.Ticks % TimeSpan.TicksPerMinute != 0)) Error("ExpiresUtc", "The end of a temporary rule must be a whole minute in UTC.");
         if (d.Action is not (RuleAction.Allow or RuleAction.Block)) Error("Action", "Only Allow and Block rules can be created here.");
         if (d.Direction is not (RuleDirection.Inbound or RuleDirection.Outbound)) Error("Direction", "Direction must be Inbound or Outbound.");
         if ((d.Profiles & FirewallProfiles.All) == 0 || (d.Profiles & ~FirewallProfiles.All) != 0) Error("Profiles", "Choose at least one profile.");

@@ -71,6 +71,7 @@ public static class ChangeVerifier
         if (actual.Profiles != want.Profiles) d.Add($"profiles are {actual.Profiles}, expected {want.Profiles}.");
         if (!string.Equals(actual.Group, want.Group, StringComparison.Ordinal)) d.Add($"group is \"{actual.Group}\", expected \"{want.Group}\".");
         if (RuleDraft.IdFromDescription(actual.Description) != expected.Id) d.Add("the description lost its marker.");
+        if (RuleDraft.ExpiryFromDescription(actual.Description) != expected.ExpiresUtc) d.Add("the time the temporary rule expires is not the expected one.");
         if (actual.Protocol != want.Protocol) d.Add($"protocol is {actual.Protocol}, expected {want.Protocol}.");
         if (!actual.LocalPorts.Equals(want.LocalPorts)) d.Add($"local ports are {actual.LocalPorts}, expected {want.LocalPorts}.");
         if (!actual.RemotePorts.Equals(want.RemotePorts)) d.Add($"remote ports are {actual.RemotePorts}, expected {want.RemotePorts}.");

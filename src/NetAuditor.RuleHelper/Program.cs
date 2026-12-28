@@ -22,8 +22,10 @@ internal static class Program
             return Fail("RuleHelper must run as administrator. Start it from the app, which asks Windows for permission.");
         if (args.Length == 2 && args[0] == "--confirm")
             return Confirm(args[1]);
+        if (args.Length == 2 && args[0] == "--audit" && args[1] is "on" or "off")
+            return Audit(turnOn: args[1] == "on");
         if (args.Length != 2 || args[0] != "--change-set")
-            return Fail("Usage: --change-set <file> or --confirm <change id>. Start RuleHelper from the app.");
+            return Fail("Usage: --change-set <file>, --confirm <change id> or --audit on|off. Start RuleHelper from the app.");
 
         Core.Changes.ChangeSet set;
         try { set = ChangeApplier.ReadChangeSet(args[1]); }
@@ -66,6 +68,30 @@ internal static class Program
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or InvalidDataException)
         {
             return Fail("Could not confirm: " + e.Message + " The rollback is still scheduled.");
+        }
+    }
+
+    /// <summary>Turns Windows' auditing of blocked connections on, or puts back what was there before.</summary>
+    private static int Audit(bool turnOn)
+    {
+        string title = $"{ProductInfo.Name} RuleHelper";
+        try
+        {
+            if (AuditPolicyChanger.WhyNot(turnOn) is { } why) return Fail(why);
+            string text = turnOn
+                ? "Let Windows record every blocked connection in the Security event log?\n\n"
+                  + $"This turns on failure auditing for one subcategory, Filtering Platform Connection. {ProductInfo.Name} can then name the program and the rule for each block.\n\n"
+                  + "The audit policy is backed up first, and you can put it back from the Coverage page. The Security log fills faster, so older events in it are overwritten sooner."
+                : "Put the audit policy back as it was before?\n\nWindows then stops recording blocked connections, unless it already did so before.";
+            if (MessageBox.Show(text, title, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return 1;
+            string result = turnOn ? AuditPolicyChanger.TurnOn() : AuditPolicyChanger.Restore();
+            MessageBox.Show(result, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 0;
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException or InvalidDataException
+            or System.ComponentModel.Win32Exception or System.Management.ManagementException or System.Runtime.InteropServices.COMException or System.Text.Json.JsonException)
+        {
+            return Fail("The audit policy was not changed as intended: " + e.Message);
         }
     }
 
