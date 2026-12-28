@@ -40,10 +40,21 @@ jobs:
         with:
           dotnet-version: 10.0.x
       # Unsigned. To sign, run the script on a computer that has the certificate: see docs/packaging.md.
-      - run: installer/Build-Package.ps1 -Platform x64 -Output "$env:RUNNER_TEMP\package-x64" -Setup
-        shell: powershell
+      - shell: powershell
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).SelectSingleNode('//Version').InnerText
+          $out = New-Item -ItemType Directory "$env:RUNNER_TEMP\release"
+          installer/Build-Package.ps1 -Platform x64 -Output "$env:RUNNER_TEMP\release\NetAuditor-$version-x64" -Setup
+          $sums = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(), $_.Name }
+          [IO.File]::WriteAllText("$out\SHA256SUMS.txt", ($sums -join "`n") + "`n")
+          $sums
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NetAuditor-x64-unsigned
-          path: ${{ runner.temp }}/package-x64-Setup.exe
+          path: |
+            ${{ runner.temp }}/release/*.exe
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/SHA256SUMS.txt
+          # Both are compressed already.
+          compression-level: 0
           retention-days: 14

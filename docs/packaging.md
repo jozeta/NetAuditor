@@ -13,7 +13,7 @@ CLI and three scripts: `Install.ps1`, `Uninstall.ps1`, `Clear-History.ps1`. All 
 
 `-Setup` also writes the `.zip` and `<package>-Setup.exe`, the one-file download (`src/NetAuditor.Setup`, .NET Framework 4.8). It carries the package and runs its `Install.ps1`, so there is still only one installation procedure. Verified on 2026-12-28 on the development computer: "Try it" unpacks, runs and cleans up. Its Install button has not been run yet.
 
-The GitHub workflow (`.github/workflows/build.yml`) builds, tests and packages every commit. It has read-only permissions and no secrets, so what it builds is unsigned.
+The GitHub workflow (`.github/workflows/build.yml`) builds, tests and packages every commit. It has read-only permissions and no secrets, so what it builds is unsigned. Releases are the files of such a run, so they carry the runner's current .NET runtime and can be traced to a commit.
 
 ## Signing
 
