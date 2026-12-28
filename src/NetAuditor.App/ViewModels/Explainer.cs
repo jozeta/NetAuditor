@@ -24,7 +24,7 @@ public static class Explainer
         var program = knowledge.ExplainProgram(r.ProcessPath, r.Publisher, r.SignatureStatus, string.IsNullOrEmpty(r.Service) ? null : r.Service, verified);
         sections.Add(new("Program",
             $"{r.ProcessPath ?? "Not known."}{(r.PathUnverified ? "\nThe path came only from an event and could not be read from the running process: it is not verified." : "")}" +
-            $"{(string.IsNullOrEmpty(r.Service) ? "" : $"\nService: {r.Service}")}" +
+            $"{(!string.IsNullOrEmpty(r.Service) ? $"\nService: {r.Service}" : r.ServiceKnown == false ? "\nService: not known (the services of the process could not be read)" : "")}" +
             $"\nSignature: {Signature(r)}\nProcess ID {r.Pid}, started {Format.Time(r.ProcessStartUtc)}",
             "Observed (process events and the file on disk)."));
         sections.Add(new("What the program probably is", program.What + (program.IfBlocked is { } pb ? $"\nIf blocked: {pb}" : "\nIf blocked: not known."), program.Basis));

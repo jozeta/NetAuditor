@@ -6,6 +6,7 @@ using NetAuditor.Core.Firewall;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Core.Planning;
 using NetAuditor.Core.Ruleset;
+using NetAuditor.Platform.Firewall;
 
 namespace NetAuditor.Collector.Pipe;
 
@@ -66,7 +67,7 @@ public sealed partial class PipeServer
         var problems = new List<GenerationProblem>();
         foreach (var app in apps)
         {
-            var (r, p) = RulesetGenerator.Generate(app, flows);
+            var (r, p) = RulesetGenerator.Generate(app, flows, SystemFolders.Current);
             rules.AddRange(r);
             problems.AddRange(p);
         }
@@ -85,7 +86,7 @@ public sealed partial class PipeServer
         var flows = RulesetFlows();
         var approved = new HashSet<string>(selection.ApprovedApps, StringComparer.Ordinal);
         var generated = ApplicationReview.Build(flows, IdentityLookup()).Where(a => approved.Contains(a.Key))
-            .SelectMany(a => RulesetGenerator.Generate(a, flows).Rules).ToList();
+            .SelectMany(a => RulesetGenerator.Generate(a, flows, SystemFolders.Current).Rules).ToList();
         bool domain = view.Snapshot.Evidence.DomainJoined == true;
         var essentials = WindowsEssentials.For(domain).Select(e => WindowsEssentials.Resolve(e, view.Snapshot.Rules)).ToList();
         var essentialIds = new HashSet<string>(essentials.SelectMany(e => e.Item.PredefinedRuleIds), StringComparer.OrdinalIgnoreCase);

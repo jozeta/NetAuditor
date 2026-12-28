@@ -17,7 +17,8 @@ public interface IAuditorData
     Task<IReadOnlyList<TrafficPoint>> TrafficAsync(TimeSpan since, CancellationToken ct);
     Task<IReadOnlyList<TopRow>> TopAsync(string by, TimeSpan since, int limit, CancellationToken ct);
     Task<NewSinceInfo> NewSinceAsync(DateTime afterUtc, CancellationToken ct);
-    Task<AssessmentInfo> AssessmentAsync(CancellationToken ct);
+    /// <param name="complete">Wait until every program file is checked. Otherwise the answer comes at once and may have FileChecksPending set.</param>
+    Task<AssessmentInfo> AssessmentAsync(bool complete, CancellationToken ct);
     Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct);
     /// <summary>Connections credited to a rule (newest first, last 30 days), optionally of one program only.</summary>
     Task<IReadOnlyList<RuleTrafficRow>> RuleTrafficAsync(string ruleId, RuleAppRow? program, CancellationToken ct);

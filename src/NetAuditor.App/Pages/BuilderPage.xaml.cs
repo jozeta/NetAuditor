@@ -192,7 +192,7 @@ public sealed partial class BuilderPage : Page, IAppPage
             };
             foreach (var a in BuilderAdvice.For(draft, context))
                 advice.Add(new AdviceItem(a.Title, a.Text, a.Severity switch { AdviceSeverity.Error => InfoBarSeverity.Error, AdviceSeverity.Warning => InfoBarSeverity.Warning, _ => InfoBarSeverity.Informational }));
-            var portable = Portability.Analyze(draft);
+            var portable = Portability.Analyze(draft, NetAuditor.Platform.Firewall.SystemFolders.Current);
             foreach (var flag in portable.Flags) advice.Add(new AdviceItem("When exported to another computer", flag, InfoBarSeverity.Informational));
             AdviceList.ItemsSource = advice.ToList();
 
@@ -289,7 +289,7 @@ public sealed partial class BuilderPage : Page, IAppPage
     private async Task ExportAsync()
     {
         if (_checked is not { } draft) return;
-        var portable = Portability.Analyze(draft).Rule;
+        var portable = Portability.Analyze(draft, NetAuditor.Platform.Firewall.SystemFolders.Current).Rule;
         string script = PowerShellWriter.StandaloneExport(new ExportRequest { ExportId = RuleDraft.NewId(), Title = draft.DisplayName, Rules = [portable] });
         var file = await Pickers.SaveFileAsync($"{NetAuditor.Core.ProductInfo.Name}-rule", "PowerShell script", ".ps1");
         if (file is null) return;

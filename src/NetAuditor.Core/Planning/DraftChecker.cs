@@ -10,13 +10,18 @@ public sealed record HistoryFlow(
     string? Hostname = null, DateTime? FirstSeenUtc = null, DateTime? LastSeenUtc = null)
 {
     /// <summary>
-    /// The service as the evaluator needs it: a name, "" for a program that is not a service, or null when not known. The
-    /// collector attributes services to every service process, so no service on a svchost connection means the
-    /// attribution failed, and on any other program that it is not a service. Several candidates are not a name either.
+    /// Whether the collector could read which services the process hosted. Null for connections recorded before this was
+    /// stored: then the program decides (a service host always hosts a service; another program was taken for none).
+    /// </summary>
+    public bool? ServiceKnown { get; init; }
+
+    /// <summary>
+    /// The service as the evaluator needs it: a name, "" for a program that is not a service, or null when not known.
+    /// Several candidates are not a name either.
     /// </summary>
     public string? EvaluatedService =>
         Service is { Length: > 0 } s ? s.StartsWith(Processes.ServiceAttribution.AmbiguousPrefix, StringComparison.Ordinal) ? null : s
-        : Program is null || Processes.ProcessServices.IsServiceHost(Program) ? null : "";
+        : ServiceKnown == false || (Program is null && ServiceKnown is null) || Processes.ProcessServices.IsServiceHost(Program) ? null : "";
 }
 
 public enum DraftRelationKind

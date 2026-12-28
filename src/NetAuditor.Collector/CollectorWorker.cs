@@ -429,6 +429,7 @@ public sealed class CollectorWorker(
                     service.Display, host.Candidates.Count > 0 ? host.Display : null, host.Source)
                 {
                     Evaluation = Evaluate(flow, record, service, known, appLabel, view, now),
+                    ServiceKnown = known is not null,
                 });
             }
             CreditBytes(_uncredited);

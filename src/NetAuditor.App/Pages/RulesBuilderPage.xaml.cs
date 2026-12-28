@@ -617,7 +617,7 @@ public sealed partial class RulesBuilderPage : Page, IAppPage
             Show(InfoBarSeverity.Error, "Not exported", $"\"{BuilderPlanner.Describe(bad)}\" has an error. Remove or fix it first.");
             return;
         }
-        var drafts = rules.SelectMany(BuilderPlanner.ToDrafts).Select(d => Portability.Analyze(d).Rule).ToImmutableArray();
+        var drafts = rules.SelectMany(BuilderPlanner.ToDrafts).Select(d => Portability.Analyze(d, NetAuditor.Platform.Firewall.SystemFolders.Current).Rule).ToImmutableArray();
         var turnOff = _plan.TurnOffRuleIds
             .Select(id => new WeakeningRule(id, _existing.GetValueOrDefault(id)?.DisplayName ?? id, "turned off in the rules builder")).ToImmutableArray();
         var summary = new StackPanel { Spacing = 8 };

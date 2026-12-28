@@ -231,6 +231,34 @@ public class CheckTests
         Assert.Contains("100 − 12 = 88", score.Calculation);
     }
 
+    private static Finding Scored(string id, Severity severity) => new() { CheckId = id, Title = id, Severity = severity, Impact = "", RootCause = "", Remediation = "" };
+
+    [Fact]
+    public void Many_findings_of_one_kind_cost_at_most_twice_the_first()
+    {
+        int Value(int n) => Assessor.ComputeScore([.. Enumerable.Range(0, n).Select(_ => Scored("RUL-01", Severity.High))]).Value;
+        Assert.Equal((90, 89, 80, 80), (Value(1), Value(2), Value(11), Value(500)));
+        // A second kind of problem always counts on its own, so fixing one kind always shows.
+        var both = Assessor.ComputeScore([.. Enumerable.Range(0, 500).Select(_ => Scored("RUL-01", Severity.High)), Scored("CFG-03", Severity.Medium)]);
+        Assert.Equal(76, both.Value);
+    }
+
+    [Fact]
+    public void The_worst_finding_of_a_kind_sets_its_cost()
+    {
+        var score = Assessor.ComputeScore([Scored("RUL-04", Severity.Low), Scored("RUL-04", Severity.Medium)]);
+        Assert.Equal(96, score.Value); // 4 × 1.1 = 4.4
+    }
+
+    [Fact]
+    public void A_critical_finding_keeps_the_score_poor()
+    {
+        var score = Assessor.ComputeScore([Scored("CFG-01", Severity.Critical)]);
+        Assert.Equal(Assessor.CriticalCeiling, score.Value);
+        Assert.Equal("Poor", NetAuditor.Core.Reports.ScoreRating.For(score.Value));
+        Assert.Contains(score.Calculation, l => l.Contains("critical", StringComparison.OrdinalIgnoreCase) && l.Contains("39", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void A_failing_check_is_reported_not_hidden()
     {

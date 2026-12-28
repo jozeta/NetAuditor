@@ -275,11 +275,42 @@ public sealed class UsageStoreTests : IDisposable
             cmd.CommandText = """
                 DROP TABLE flow_rule; DROP TABLE rule_version; DROP TABLE rule_change; DROP TABLE rule_usage_daily; DROP TABLE blocked_event; DROP TABLE observation_day;
                 ALTER TABLE flow DROP COLUMN profile; ALTER TABLE flow DROP COLUMN rule_outcome; ALTER TABLE flow DROP COLUMN rule_explanation;
+                ALTER TABLE flow DROP COLUMN service_known;
                 DELETE FROM schema_version; INSERT INTO schema_version VALUES (1);
                 """;
             cmd.ExecuteNonQuery();
         }
         using (var store = HistoryStore.Open(Db, secureDirectory: false)) Assert.False(store.HasRuleVersions());
+    }
+
+    [Fact]
+    public void Whether_the_service_was_known_is_stored_and_stays_not_recorded_for_older_connections()
+    {
+        FlowRow Row(HistoryStore store, long id, bool known, string service = "")
+        {
+            var key = new ProcessKey((int)id, T0.AddDays(-1));
+            long process = store.UpsertProcess(new ProcessRecord { Key = key, ImagePath = $@"C:\app\{id}.exe" }, "", T0);
+            var flow = new FlowSnapshot(id, key, new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.5"), 50000, IPAddress.Parse("203.0.113.5"), 443),
+                FlowDirection.Outbound, DirectionBasis.ObservedHandshake, T0, T0, 1, 1, true, false);
+            return new FlowRow(flow, process, "x", service, null, NetAuditor.Core.Dns.HostnameSource.Unknown)
+            { ServiceKnown = known, Evaluation = new FlowEvaluation(FirewallProfiles.Private, new FlowMatch(MatchOutcome.AllowedByDefault, [], "", null)) };
+        }
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+            store.WriteBatch([Row(store, 1, known: true), Row(store, 2, known: false), Row(store, 3, known: false)], [], []);
+        using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Db};Pooling=False"))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "UPDATE flow SET service_known = NULL WHERE id = 3;"; // as after upgrading an older database
+            cmd.ExecuteNonQuery();
+        }
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+            store.WriteBatch([Row(store, 2, known: true, "Dnscache"), Row(store, 1, known: false)], [], []); // found later; and never forgotten
+        var q = new HistoryQueries(Db);
+        var flows = q.DraftFlows(T0.AddDays(-1), 10).ToDictionary(f => f.Program!);
+        Assert.Equal((true, true, (bool?)null), (flows[@"C:\app\1.exe"].ServiceKnown, flows[@"C:\app\2.exe"].ServiceKnown, flows[@"C:\app\3.exe"].ServiceKnown));
+        Assert.Equal("Dnscache", flows[@"C:\app\2.exe"].EvaluatedService);
+        Assert.Equal([null, true, true], q.Connections(T0.AddDays(-1), 10, null).Select(r => r.ServiceKnown));
     }
 
     public void Dispose()

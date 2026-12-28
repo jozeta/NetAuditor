@@ -76,11 +76,29 @@ public sealed partial class OverviewPage : Page, IAppPage
 
     private async Task LoadAssessmentAsync()
     {
-        var a = await App.Data.AssessmentAsync(CancellationToken.None);
-        Score.SetScore(a.Score, a.Incomplete);
+        var a = await App.Data.AssessmentAsync(complete: false, CancellationToken.None);
+        ShowAssessment(a);
+        if (a.FileChecksPending) _ = App.Guard(CompleteAssessmentAsync);
+    }
+
+    private bool _completing;
+
+    /// <summary>Waits for the file checks without holding up the rest of the page.</summary>
+    private async Task CompleteAssessmentAsync()
+    {
+        if (_completing) return;
+        _completing = true;
+        try { ShowAssessment(await App.Data.AssessmentAsync(complete: true, CancellationToken.None)); }
+        catch (DataUnavailableException) { HeroDetail.Text += " The program files could not be checked; refresh to try again."; }
+        finally { _completing = false; }
+    }
+
+    private void ShowAssessment(AssessmentInfo a)
+    {
+        Score.SetScore(a.Score, a.Incomplete || a.FileChecksPending);
         var (rating, _) = ScoreRing.Rate(a.Score);
         int serious = a.Findings.Count(f => f.Severity is "Critical" or "High");
-        HeroTitle.Text = $"{rating} · {a.Score} of 100{(a.Incomplete ? " (incomplete)" : "")}";
+        HeroTitle.Text = $"{rating} · {a.Score} of 100{(a.FileChecksPending ? " (checking program files…)" : a.Incomplete ? " (incomplete)" : "")}";
         HeroDetail.Text = (serious > 0 ? $"{serious} high or critical finding{(serious == 1 ? "" : "s")} to address. " : "No high or critical findings. ")
                           + DefaultDenySummary(a.Profiles);
 

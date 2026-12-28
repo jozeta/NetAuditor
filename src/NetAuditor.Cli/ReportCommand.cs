@@ -37,7 +37,7 @@ internal static class ReportCommand
         using var client = CollectorClient.Connect(options.GetValueOrDefault("pipe", ProductInfo.PipeName), TimeSpan.FromSeconds(3));
         var unavailable = new List<string>();
         // The assessment is the core of the report; without it there is nothing to report on.
-        var assessment = (await client.QueryAsync(PipeVerbs.Assessment, [], CancellationToken.None)).Deserialize<AssessmentInfo>(PipeJson.Options)
+        var assessment = (await client.QueryAsync(PipeVerbs.Assessment, new() { ["wait"] = "1" }, CancellationToken.None)).Deserialize<AssessmentInfo>(PipeJson.Options)
                          ?? throw new InvalidOperationException("The collector returned no assessment.");
         var coverage = await Optional<CoverageInfo>(client, PipeVerbs.Coverage, [], "Coverage", unavailable);
         var exposure = await Optional<ExposureInfo>(client, PipeVerbs.Exposure, [], "Exposure", unavailable);

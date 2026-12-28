@@ -526,6 +526,30 @@ public class PowerShellTests
         Assert.Contains(user.Flags, f => f.Contains("local address", StringComparison.Ordinal));
         Assert.Contains(Portability.Analyze(Draft with { Program = @"C:\Apps\App 2.1.3\app.exe" }).Flags, f => f.Contains("version", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Portability_uses_the_folders_of_this_computer_not_drive_C()
+    {
+        var onD = new MachineFolders(@"D:\Windows", @"E:\Programs", @"E:\Programs (x86)", @"D:\ProgramData");
+        string? Move(string program) => Portability.Analyze(Draft with { Program = program }, onD).Rule.Program;
+        Assert.Equal(@"%SystemRoot%\System32\svchost.exe", Move(@"d:\windows\System32\svchost.exe"));
+        Assert.Equal(@"%ProgramFiles%\App\app.exe", Move(@"E:\Programs\App\app.exe"));
+        Assert.Equal(@"%ProgramFiles(x86)%\App\app.exe", Move(@"E:\Programs (x86)\App\app.exe"));
+        // The standard location on another computer is not this computer's Program Files: left alone and flagged.
+        var other = Portability.Analyze(Draft with { Program = @"C:\Program Files\App\app.exe" }, onD);
+        Assert.Equal(@"C:\Program Files\App\app.exe", other.Rule.Program);
+        Assert.Contains(other.Flags, f => f.Contains("drive C:", StringComparison.Ordinal));
+        Assert.Contains(Portability.Analyze(Draft with { Program = @"E:\Users\demo\app.exe" }, onD).Flags, f => f.Contains("user profile", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Machine_folders_ignore_missing_and_relative_values()
+    {
+        var f = MachineFolders.From(n => n switch { "SystemRoot" => @"D:\Windows\", "ProgramFiles" => "relative", _ => null });
+        Assert.Equal(@"D:\Windows", f.Windows);
+        Assert.Null(f.ProgramFiles);
+        Assert.Equal(@"E:\x\a.exe", Portability.Analyze(Draft with { Program = @"E:\x\a.exe" }, f).Rule.Program);
+    }
 }
 
 public class VerificationTests

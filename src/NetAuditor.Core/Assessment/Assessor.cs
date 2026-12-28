@@ -26,7 +26,7 @@ public sealed record AssessmentResult(
 
 public static class Assessor
 {
-    /// <summary>Deduction per finding. Informational findings do not count; Unknown findings count half.</summary>
+    /// <summary>Deduction for the first finding of a kind. Informational findings do not count; Unknown findings count half.</summary>
     public static readonly ImmutableDictionary<Severity, int> Weights = new Dictionary<Severity, int>
     {
         [Severity.Critical] = 25, [Severity.High] = 10, [Severity.Medium] = 4, [Severity.Low] = 1, [Severity.Informational] = 0,
@@ -58,22 +58,39 @@ public static class Assessor
         return new AssessmentResult(ordered, ComputeScore(ordered, errors.Count, problems.Length), context.Management, Exposure(context), errors.ToImmutable(), problems);
     }
 
+    /// <summary>With an evaluated critical finding the score is never above this, so it reads as poor whatever else is fine.</summary>
+    public const int CriticalCeiling = 39;
+
+    /// <summary>Findings of one kind beyond this many no longer lower the score.</summary>
+    private const int CountedPerKind = 11;
+
+    /// <summary>
+    /// The score counts kinds of problems (checks), not single findings: a computer with 200 rules that share one weakness
+    /// has one thing to fix, and fixing it must show. The first finding of a kind costs its weight, each further one a
+    /// tenth more, up to double.
+    /// </summary>
     public static Score ComputeScore(IReadOnlyCollection<Finding> findings, int failedChecks = 0, int sourceProblems = 0)
     {
         ArgumentNullException.ThrowIfNull(findings);
         var lines = ImmutableArray.CreateBuilder<string>();
-        lines.Add("Score = 100 − Σ deductions, not below 0. Deduction per finding: Critical 25, High 10, Medium 4, Low 1, Informational 0; findings whose confidence is Unknown count half.");
-        double total = 0;
-        foreach (var group in findings.GroupBy(f => (f.Severity, f.Confidence)).OrderByDescending(g => g.Key.Severity))
-        {
-            double each = Weights[group.Key.Severity] * (group.Key.Confidence == Confidence.Unknown ? 0.5 : 1);
-            if (each == 0) continue;
-            double sum = each * group.Count();
-            total += sum;
-            lines.Add(string.Create(CultureInfo.InvariantCulture, $"{group.Count()} × {group.Key.Severity}{(group.Key.Confidence == Confidence.Unknown ? " (unknown)" : "")} × {each:0.#} = {sum:0.#}"));
-        }
+        lines.Add("Score = 100 − Σ deductions per kind of problem, not below 0. The first finding of a kind costs Critical 25, High 10, Medium 4, Low 1, Informational 0 "
+            + "(half when its confidence is Unknown); each further one adds a tenth of that, up to double.");
+        var kinds = findings.Select(f => (f.CheckId, f.Severity, f.Confidence, Weight: Weights[f.Severity] * (f.Confidence == Confidence.Unknown ? 0.5 : 1)))
+            .Where(f => f.Weight > 0).GroupBy(f => f.CheckId, StringComparer.Ordinal)
+            .Select(g => (Worst: g.MaxBy(f => f.Weight), Count: g.Count()))
+            .Select(k => (k.Worst, k.Count, Deduction: k.Worst.Weight * (1 + (Math.Min(k.Count, CountedPerKind) - 1) / 10.0)))
+            .OrderByDescending(k => k.Deduction).ThenBy(k => k.Worst.CheckId, StringComparer.Ordinal).ToList();
+        foreach (var (worst, count, deduction) in kinds)
+            lines.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{worst.CheckId}: {count} finding{(count == 1 ? "" : "s")}, worst {worst.Severity}{(worst.Confidence == Confidence.Unknown ? " (unknown)" : "")}: −{deduction:0.#}"));
+        double total = kinds.Sum(k => k.Deduction);
         int value = (int)Math.Max(0, Math.Round(100 - total, MidpointRounding.AwayFromZero));
         lines.Add(string.Create(CultureInfo.InvariantCulture, $"100 − {total:0.#} = {value}"));
+        if (value > CriticalCeiling && findings.Any(f => f.Severity == Severity.Critical && f.Confidence == Confidence.Evaluated))
+        {
+            value = CriticalCeiling;
+            lines.Add(string.Create(CultureInfo.InvariantCulture, $"A critical finding is open, so the score is at most {CriticalCeiling}."));
+        }
         if (failedChecks > 0) lines.Add($"{failedChecks} check(s) failed to run; the score does not include them.");
         if (sourceProblems > 0) lines.Add($"Incomplete: {sourceProblems} source(s) could not be read fully, so problems in them may be missing from this score.");
         return new Score(value, lines.ToImmutable());

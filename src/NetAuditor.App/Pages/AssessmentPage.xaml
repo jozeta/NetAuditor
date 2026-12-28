@@ -37,6 +37,8 @@
         </Grid>
         <StackPanel Grid.Row="1" Spacing="8">
             <InfoBar x:Name="ExportBar" IsClosable="True" IsOpen="False" />
+            <InfoBar x:Name="PendingBar" IsClosable="False" IsOpen="False" Title="Program files are still being checked"
+                     Message="The configuration findings are shown. Findings about missing, unsigned or writable programs, and the final score, follow when every program named by a rule has been checked." />
             <InfoBar x:Name="IncompleteBar" Severity="Warning" IsClosable="False" IsOpen="False" Title="The assessment is incomplete"
                      Message="Some input could not be read or a check failed. A missing finding is not a pass." />
         </StackPanel>

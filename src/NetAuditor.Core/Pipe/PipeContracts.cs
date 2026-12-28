@@ -21,6 +21,10 @@ public static class PipeVerbs
     public const string RuleApps = "rule-apps";
     public const string Blocked = "blocked";
     public const string Exposure = "exposure";
+    /// <summary>
+    /// The assessment. Without arguments it answers at once, with FileChecksPending while program files are still being
+    /// checked; with wait=1 it answers when it is complete.
+    /// </summary>
     public const string Assessment = "assessment";
     public const string Rules = "rules";
     public const string NewSince = "new-since";
@@ -91,7 +95,9 @@ public sealed record ConnectionRow(
     // Signature of the program file at its path (see ProcessRow for what that does and does not prove).
     string? SignatureStatus = null,
     string? Publisher = null,
-    string? UserSid = null);
+    string? UserSid = null,
+    // False: which services the process hosted could not be read, so an empty Service is not "no service". Null: not recorded.
+    bool? ServiceKnown = null);
 
 public sealed record TopRow(string Key, long Flows, long BytesSent, long BytesReceived);
 
@@ -275,7 +281,9 @@ public sealed record AssessmentInfo(
     IReadOnlyList<FindingRow> Findings,
     IReadOnlyList<string> CheckErrors,
     IReadOnlyList<string> SourceProblems,
-    bool Incomplete);
+    bool Incomplete,
+    // True: the configuration checks are done, and the checks that open program files are still running (see PipeVerbs.Assessment).
+    bool FileChecksPending = false);
 
 /// <summary>One effective rule for the Firewall rules page: what it allows, how narrowly, and how it was used.</summary>
 public sealed record RuleRow(

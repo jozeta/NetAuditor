@@ -54,7 +54,8 @@ public sealed class CollectorData(string pipeName) : IAuditorData
         // The highest limit the server allows: the list is also the "first-time destination" set for highlights.
         Query<NewSinceInfo>(PipeVerbs.NewSince, new() { ["after"] = new DateTimeOffset(afterUtc).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), ["limit"] = "5000" }, ct);
 
-    public Task<AssessmentInfo> AssessmentAsync(CancellationToken ct) => Query<AssessmentInfo>(PipeVerbs.Assessment, [], ct);
+    public Task<AssessmentInfo> AssessmentAsync(bool complete, CancellationToken ct) =>
+        Query<AssessmentInfo>(PipeVerbs.Assessment, complete ? new() { ["wait"] = "1" } : [], ct);
 
     public async Task<IReadOnlyList<RuleRow>> RulesAsync(CancellationToken ct) => await Query<List<RuleRow>>(PipeVerbs.Rules, [], ct);
 

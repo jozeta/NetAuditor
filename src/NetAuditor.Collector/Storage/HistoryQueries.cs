@@ -43,7 +43,7 @@ public sealed partial class HistoryQueries(string databasePath)
                    f.bytes_sent, f.bytes_recv, f.closed, p.path_unverified,
                    f.profile, f.rule_outcome,
                    (SELECT group_concat(fr.rule_id || char(31) || fr.credit, char(30)) FROM flow_rule fr WHERE fr.flow_id = f.id),
-                   fi.sig_status, fi.publisher, p.user_sid, p.path_matches_running
+                   fi.sig_status, fi.publisher, p.user_sid, p.path_matches_running, f.service_known
             FROM flow f JOIN process p ON p.id = f.process_id
             LEFT JOIN file_identity fi ON fi.path = p.path AND fi.sha256 = p.sha256
             WHERE f.last_seen_ms >= $since
@@ -70,7 +70,7 @@ public sealed partial class HistoryQueries(string databasePath)
                 // The file's signature is passed on only when the same process instance still reported
                 // that path while the file was pinned; otherwise it is not this process's identity.
                 SignatureFor(r, 23), SignatureFor(r, 24),
-                r.IsDBNull(25) ? null : r.GetString(25)));
+                r.IsDBNull(25) ? null : r.GetString(25), r.IsDBNull(27) ? null : r.GetInt64(27) != 0));
         }
         return rows;
     }

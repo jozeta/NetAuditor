@@ -16,25 +16,71 @@ public sealed partial class PipeServer
     // Shared: its cache is keyed by path and content hash, so a replaced file is read again.
     private readonly FileIdentityReader _identities = new();
     private readonly Lock _assessmentLock = new();
-    // File facts (write access, signature) are cached per provider; a new provider per assessment
-    // keeps them no older than the assessment that shows them.
-    private (long Version, DateTime Utc, AssessmentResult Result, AssessmentContext Context, IFileFacts Files)? _assessment;
 
-    /// <summary>The assessment of the collector's own firewall read, recomputed when the rules change or after 5 minutes.</summary>
-    private (AssessmentResult Result, AssessmentContext Context, DateTime Utc, IFileFacts Files) CurrentAssessment()
+    /// <param name="Files">Cached per assessment: file facts (write access, signature) are never older than the assessment that shows them.</param>
+    private sealed record AssessmentRun(long Version, DateTime Utc, AssessmentResult Result, AssessmentContext Context, IFileFacts? Files);
+
+    private AssessmentRun? _complete;
+    /// <summary>The configuration checks of a ruleset whose files are still being read.</summary>
+    private AssessmentRun? _configurationOnly;
+    private Task<AssessmentRun>? _running;
+
+    private static bool IsFresh(AssessmentRun? run, FirewallView view) =>
+        run is not null && run.Version == view.Version && DateTime.UtcNow - run.Utc < AssessmentMaxAge;
+
+    private FirewallView AssessedView() => state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
+
+    /// <summary>
+    /// The complete assessment of the collector's own firewall read. It is recomputed when the rules change or after five
+    /// minutes; opening every program the rules name can take tens of seconds the first time.
+    /// </summary>
+    private AssessmentRun CompleteAssessment()
     {
-        var fw = state.Firewall;
-        var view = fw?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
+        var view = AssessedView();
+        Task<AssessmentRun> run;
         lock (_assessmentLock)
         {
-            if (_assessment is { } a && a.Version == view.Version && DateTime.UtcNow - a.Utc < AssessmentMaxAge) return (a.Result, a.Context, a.Utc, a.Files);
+            if (IsFresh(_complete, view)) return _complete!;
+            run = StartOrJoin(view);
+        }
+        // A run that began just before the rules changed is still correct for the time it states.
+        return run.GetAwaiter().GetResult();
+    }
+
+    /// <summary>Call with the lock held. One run at a time: a second request joins it.</summary>
+    private Task<AssessmentRun> StartOrJoin(FirewallView view)
+    {
+        if (_running is { IsCompleted: false }) return _running;
+        var listeners = state.Firewall?.Listeners;
+        return _running = Task.Run(() =>
+        {
             var files = new FileFactsProvider(_identities);
-            var classified = Classifications(view);
-            var context = new AssessmentContext(view.Snapshot, view.Environment, files, fw.Listeners, classified);
-            var result = Assessor.Assess(context);
-            var now = DateTime.UtcNow;
-            _assessment = (view.Version, now, result, context, files);
-            return (result, context, now, files);
+            files.Prefetch(view.Snapshot.Rules.Where(r => r.Enabled).Select(r => r.Program).OfType<string>());
+            var context = new AssessmentContext(view.Snapshot, view.Environment, files, listeners, Classifications(view));
+            var done = new AssessmentRun(view.Version, DateTime.UtcNow, Assessor.Assess(context), context, files);
+            lock (_assessmentLock) { _complete = done; _configurationOnly = null; }
+            return done;
+        });
+    }
+
+    /// <summary>
+    /// What is known now: the complete assessment, the previous one while the same rules are checked again, or only the
+    /// configuration checks while the program files are read for the first time (or after the rules changed).
+    /// </summary>
+    private (AssessmentRun Run, bool FilesPending) AssessmentSoFar()
+    {
+        var view = AssessedView();
+        lock (_assessmentLock)
+        {
+            if (IsFresh(_complete, view)) return (_complete!, false);
+            // A failed run is reported once, then tried again by the next request.
+            if (_running is { IsFaulted: true } failed) { _running = null; failed.GetAwaiter().GetResult(); }
+            StartOrJoin(view);
+            if (_complete is { } previous && previous.Version == view.Version) return (previous, false);
+            if (_configurationOnly is { } partial && partial.Version == view.Version) return (partial, true);
+            var context = new AssessmentContext(view.Snapshot, view.Environment, null, state.Firewall?.Listeners, Classifications(view));
+            _configurationOnly = new AssessmentRun(view.Version, DateTime.UtcNow, Assessor.Assess(context), context, null);
+            return (_configurationOnly, true);
         }
     }
 
@@ -53,9 +99,10 @@ public sealed partial class PipeServer
         return result;
     }
 
-    private AssessmentInfo Assessment()
+    private AssessmentInfo Assessment(Dictionary<string, string> args)
     {
-        var (result, context, utc, _) = CurrentAssessment();
+        var (run, filesPending) = args.GetValueOrDefault("wait") == "1" ? (CompleteAssessment(), false) : AssessmentSoFar();
+        var (result, context, utc) = (run.Result, run.Context, run.Utc);
         var snapshot = context.Snapshot;
         var active = state.Firewall?.View?.Network.ActiveProfiles ?? FirewallProfiles.None;
         var profiles = snapshot.Profiles.Select(p => new ProfileStateRow(p.Profile.ToString(), p.EffectiveEnabled ? "True" : "False",
@@ -63,7 +110,7 @@ public sealed partial class PipeServer
             p.EffectiveInbound.ToString(), p.EffectiveOutbound.ToString(), (active & p.Profile) != 0)).ToList();
         return new AssessmentInfo(utc, snapshot.ReadAt.UtcDateTime, result.Score.Value, result.Score.Calculation,
             result.Management.Kind.ToString() + (result.Management.Conflict ? " (conflict)" : ""), result.Management.Evidence, profiles,
-            [.. result.Findings.Select(ToRow)], result.CheckErrors, [.. result.SourceProblems.Select(p => p.ToString())], result.Incomplete);
+            [.. result.Findings.Select(ToRow)], result.CheckErrors, [.. result.SourceProblems.Select(p => p.ToString())], result.Incomplete, filesPending);
     }
 
     private static FindingRow ToRow(Finding f) => new(f.CheckId, f.Title, f.Severity.ToString(),
@@ -74,7 +121,8 @@ public sealed partial class PipeServer
     private List<RuleRow> Rules()
     {
         var view = state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
-        var (result, _, _, files) = CurrentAssessment();
+        var run = CompleteAssessment();
+        var (result, files) = (run.Result, run.Files);
         var usage = RuleUsage([]).DistinctBy(r => r.RuleId, StringComparer.OrdinalIgnoreCase).ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
         var findingsByRule = new Dictionary<string, List<Finding>>(StringComparer.OrdinalIgnoreCase);
         foreach (var f in result.Findings)

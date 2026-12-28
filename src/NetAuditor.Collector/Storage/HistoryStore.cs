@@ -20,6 +20,9 @@ public sealed record FlowRow(
 {
     /// <summary>Set only on the flush in which the flow was first evaluated against the rules.</summary>
     public FlowEvaluation? Evaluation { get; init; }
+
+    /// <summary>False when the services of the process could not be read: an empty <see cref="Service"/> then does not mean "no service".</summary>
+    public bool ServiceKnown { get; init; } = true;
 }
 
 /// <summary>The rule evaluation of one flow, stored once: profile, outcome and the rules credited.</summary>
@@ -33,7 +36,7 @@ public sealed record HealthRow(string Source, string State, DateTime? LastEventU
 /// </summary>
 public sealed partial class HistoryStore : IDisposable
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private readonly SqliteConnection _db;
 
     public string Path { get; }
@@ -190,7 +193,7 @@ public sealed partial class HistoryStore : IDisposable
         {
             ["process"] = ["sha256", "path_matches_running", "path_unverified"],
             ["file_identity"] = ["sha256", "checked_ms"],
-            ["flow"] = ["process_id", "profile", "rule_outcome"],
+            ["flow"] = ["process_id", "profile", "rule_outcome", "service_known"],
             ["rule_version"] = ["fields"],
         };
         foreach (var (table, columns) in required)
@@ -260,6 +263,8 @@ public sealed partial class HistoryStore : IDisposable
                     $"The history database {Path} was written by an incompatible development build and cannot be upgraded ({ex.Message}). Move it aside to start a new history.", ex);
             }
         }
+        // NULL = recorded before version 3: whether "no service" was known is itself not known.
+        if (current < 3) Exec(_db, "ALTER TABLE flow ADD COLUMN service_known INTEGER;", tx);
         Exec(_db, $"INSERT INTO schema_version(version) VALUES ({SchemaVersion});", tx);
         tx.Commit();
     }
@@ -374,17 +379,18 @@ public sealed partial class HistoryStore : IDisposable
         using var tx = _db.BeginTransaction();
         using (var cmd = Cmd("""
             INSERT INTO flow(id, process_id, protocol, local_addr, local_port, remote_addr, remote_port, direction, direction_basis,
-                             first_seen_ms, last_seen_ms, bytes_sent, bytes_recv, closed, preexisting, service, hostname, hostname_source)
-            VALUES ($id, $pr, $proto, $la, $lp, $ra, $rp, $dir, $basis, $first, $last, $sent, $recv, $closed, $pre, $svc, $host, $hs)
+                             first_seen_ms, last_seen_ms, bytes_sent, bytes_recv, closed, preexisting, service, hostname, hostname_source, service_known)
+            VALUES ($id, $pr, $proto, $la, $lp, $ra, $rp, $dir, $basis, $first, $last, $sent, $recv, $closed, $pre, $svc, $host, $hs, $sk)
             ON CONFLICT(id) DO UPDATE SET
                 direction = excluded.direction, direction_basis = excluded.direction_basis, last_seen_ms = excluded.last_seen_ms,
                 bytes_sent = excluded.bytes_sent, bytes_recv = excluded.bytes_recv, closed = excluded.closed,
                 service = CASE WHEN excluded.service <> '' THEN excluded.service ELSE service END,
+                service_known = MAX(COALESCE(service_known, 0), excluded.service_known),
                 hostname = COALESCE(hostname, excluded.hostname),
                 hostname_source = CASE WHEN hostname IS NULL THEN excluded.hostname_source ELSE hostname_source END;
             """, tx))
         {
-            var p = Params(cmd, "$id", "$pr", "$proto", "$la", "$lp", "$ra", "$rp", "$dir", "$basis", "$first", "$last", "$sent", "$recv", "$closed", "$pre", "$svc", "$host", "$hs");
+            var p = Params(cmd, "$id", "$pr", "$proto", "$la", "$lp", "$ra", "$rp", "$dir", "$basis", "$first", "$last", "$sent", "$recv", "$closed", "$pre", "$svc", "$host", "$hs", "$sk");
             foreach (var row in flows)
             {
                 var f = row.Flow;
@@ -395,7 +401,7 @@ public sealed partial class HistoryStore : IDisposable
                 p[9].Value = Ms(f.FirstSeenUtc); p[10].Value = Ms(f.LastSeenUtc);
                 p[11].Value = f.BytesSent; p[12].Value = f.BytesReceived; p[13].Value = f.Closed ? 1 : 0;
                 p[14].Value = f.StartedBeforeObservation ? 1 : 0; p[15].Value = row.Service;
-                p[16].Value = (object?)row.Hostname ?? DBNull.Value; p[17].Value = (int)row.HostnameSource;
+                p[16].Value = (object?)row.Hostname ?? DBNull.Value; p[17].Value = (int)row.HostnameSource; p[18].Value = row.ServiceKnown ? 1 : 0;
                 cmd.ExecuteNonQuery();
             }
         }

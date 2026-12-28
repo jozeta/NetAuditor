@@ -258,8 +258,8 @@ public sealed class SyntheticData : IAuditorData
     public Task<NewSinceInfo> NewSinceAsync(DateTime afterUtc, CancellationToken ct) => Task.FromResult(new NewSinceInfo(afterUtc,
         [new NewItem(Apps[5].Path, _now.AddHours(-3), 2000)], [new NewItem(Hosts[7].Host, _now.AddHours(-3), 2000)]));
 
-    public Task<AssessmentInfo> AssessmentAsync(CancellationToken ct) => Task.FromResult(new AssessmentInfo(_now, _now, 62,
-        ["Start at 100.", "−25: FW-03 Default inbound action is Allow (Critical).", "−10: RUL-01 (High).", "−3: three Low findings."],
+    public Task<AssessmentInfo> AssessmentAsync(bool complete, CancellationToken ct) => Task.FromResult(new AssessmentInfo(_now, _now, 39,
+        ["FW-03: 1 finding, worst Critical: −25", "RUL-01: 1 finding, worst High: −10", "RUL-11: 1 finding, worst Low: −1", "100 − 36 = 64", "A critical finding is open, so the score is at most 39."],
         "Standalone", ["No Group Policy or MDM rules or settings were found (synthetic)."],
         [new ProfileStateRow("Domain", "True", "Block", "Allow", false), new ProfileStateRow("Private", "True", "Block", "Allow", true), new ProfileStateRow("Public", "True", "Allow", "Allow", false)],
         [

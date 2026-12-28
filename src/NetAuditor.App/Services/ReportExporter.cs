@@ -16,7 +16,7 @@ public static class ReportExporter
     {
         var data = App.Data;
         // The assessment is required: without it there is nothing to report on.
-        var assessment = await data.AssessmentAsync(ct);
+        var assessment = await data.AssessmentAsync(complete: true, ct);
         var unavailable = new List<string>();
         var coverage = await Optional(() => data.CoverageAsync(ct), "Coverage", unavailable);
         var exposure = await Optional(() => data.ExposureAsync(ct), "Exposure", unavailable);

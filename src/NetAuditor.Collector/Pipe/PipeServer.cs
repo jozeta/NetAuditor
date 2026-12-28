@@ -155,7 +155,7 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.RuleApps => _queries.RuleApplications(RuleId(args), Since(args, TimeSpan.FromDays(30)), Limit(args, 500)),
                 PipeVerbs.Blocked => _queries.Blocked(Since(args, TimeSpan.FromHours(24)), Limit(args, 200), Filter(args)),
                 PipeVerbs.Exposure => Exposure(),
-                PipeVerbs.Assessment => Assessment(),
+                PipeVerbs.Assessment => Assessment(args),
                 PipeVerbs.Rules => Rules(),
                 PipeVerbs.NewSince => NewSince(args),
                 PipeVerbs.Traffic => _queries.Traffic(Since(args, TimeSpan.FromHours(24))),

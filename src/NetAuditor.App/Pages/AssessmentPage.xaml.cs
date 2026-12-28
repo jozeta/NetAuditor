@@ -25,26 +25,40 @@ public sealed partial class AssessmentPage : Page, IAppPage
         ErrorBar.IsOpen = false;
         try
         {
-            var a = await App.Data.AssessmentAsync(CancellationToken.None);
-            Score.SetScore(a.Score, a.Incomplete);
-            int Count(string sev) => a.Findings.Count(f => f.Severity == sev);
-            SeverityDonut.SetData([
-                new Controls.ChartSlice("Critical", Count("Critical"), "StatusCritical", "\uEA39"),
-                new Controls.ChartSlice("High", Count("High"), "StatusSerious", "\uE7BA"),
-                new Controls.ChartSlice("Medium", Count("Medium"), "StatusWarning", "\uE7BA"),
-                new Controls.ChartSlice("Low and info", Count("Low") + Count("Informational"), "StatusNeutral", "\uE946"),
-            ], a.Findings.Count.ToString(CultureInfo.CurrentCulture), a.Findings.Count == 1 ? "finding" : "findings", "Findings by severity");
-            CalculationText.Text = string.Join("\n", a.ScoreCalculation) + $"\nManagement: {a.Management}. Rules read {Format.Time(a.RulesReadUtc)}.";
-            IncompleteBar.IsOpen = a.Incomplete;
-            if (a.Incomplete) IncompleteBar.Message = "Some input could not be read or a check failed. A missing finding is not a pass.\n" + string.Join("\n", a.CheckErrors.Concat(a.SourceProblems));
-            _all = [.. a.Findings.Select(f => new FindingItem(f))];
-            ApplyFilter();
+            int load = ++_load;
+            var a = await App.Data.AssessmentAsync(complete: false, CancellationToken.None);
+            if (load != _load) return; // a newer refresh is on its way
+            Show(a);
+            if (!a.FileChecksPending) return;
+            a = await App.Data.AssessmentAsync(complete: true, CancellationToken.None);
+            if (load == _load) Show(a);
         }
         catch (DataUnavailableException ex)
         {
+            PendingBar.IsOpen = false;
             ErrorBar.Message = ex.Message;
             ErrorBar.IsOpen = true;
         }
+    }
+
+    private int _load;
+
+    private void Show(NetAuditor.Core.Pipe.AssessmentInfo a)
+    {
+        PendingBar.IsOpen = a.FileChecksPending;
+        Score.SetScore(a.Score, a.Incomplete || a.FileChecksPending);
+        int Count(string sev) => a.Findings.Count(f => f.Severity == sev);
+        SeverityDonut.SetData([
+            new Controls.ChartSlice("Critical", Count("Critical"), "StatusCritical", "\uEA39"),
+            new Controls.ChartSlice("High", Count("High"), "StatusSerious", "\uE7BA"),
+            new Controls.ChartSlice("Medium", Count("Medium"), "StatusWarning", "\uE7BA"),
+            new Controls.ChartSlice("Low and info", Count("Low") + Count("Informational"), "StatusNeutral", "\uE946"),
+        ], a.Findings.Count.ToString(CultureInfo.CurrentCulture), a.Findings.Count == 1 ? "finding" : "findings", "Findings by severity");
+        CalculationText.Text = string.Join("\n", a.ScoreCalculation) + $"\nManagement: {a.Management}. Rules read {Format.Time(a.RulesReadUtc)}.";
+        IncompleteBar.IsOpen = a.Incomplete;
+        if (a.Incomplete) IncompleteBar.Message = "Some input could not be read or a check failed. A missing finding is not a pass.\n" + string.Join("\n", a.CheckErrors.Concat(a.SourceProblems));
+        _all = [.. a.Findings.Select(f => new FindingItem(f))];
+        ApplyFilter();
     }
 
     private void ApplyFilter()

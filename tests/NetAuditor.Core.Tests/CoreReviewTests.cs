@@ -105,6 +105,10 @@ public class CoreReviewTests
         Assert.Null(Hist.Out(Svchost, "203.0.113.5", 443).EvaluatedService);
         Assert.Equal("", Hist.Out(Hist.Browser, "203.0.113.5", 443).EvaluatedService);
 
+        // The collector says whether it knew: a program whose services could not be read is not "no service".
+        Assert.Null((Hist.Out(Hist.Browser, "203.0.113.5", 443) with { ServiceKnown = false }).EvaluatedService);
+        Assert.Equal("", (Hist.Out(Hist.Browser, "203.0.113.5", 443) with { ServiceKnown = true }).EvaluatedService);
+
         var rule = AllowOut("r") with { Service = "RpcSs" };
         var result = RulesetSimulator.Simulate([rule], Profiles(DefaultAction.Block), new RulesetPlan(), [flow], Hist.Env);
         Assert.Equal((0, 1), (result.BlockedNow, result.UnknownNow));

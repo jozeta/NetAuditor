@@ -28,6 +28,15 @@ public sealed class FileFactsProvider(FileIdentityReader identities) : IFileFact
         return _cache.GetOrAdd(path, Inspect);
     }
 
+    /// <summary>
+    /// Looks up many programs, a few at a time: most of the work is reading files. The rest of the computer stays usable,
+    /// so at most half of the processors (and never more than four) are used.
+    /// </summary>
+    public void Prefetch(IEnumerable<string> paths, CancellationToken ct = default) =>
+        Parallel.ForEach(paths.Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase),
+            new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4), CancellationToken = ct },
+            path => Lookup(path));
+
     private FileFacts? Inspect(string rulePath)
     {
         // Canonicalise first, then accept only local drive paths: nothing below touches a path by
