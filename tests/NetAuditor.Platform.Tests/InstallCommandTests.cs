@@ -79,6 +79,14 @@ public sealed class InstallCommandTests : IDisposable
     }
 
     [Theory]
+    [InlineData("COR_PROFILER", true)]
+    [InlineData("cor_profiler_path_arm64", true)]
+    [InlineData("COMPlus_AltJitName", true)]
+    [InlineData("DOTNET_ROOT", false)]
+    [InlineData("CORPORATE", false)]
+    public void Variables_that_steer_Windows_PowerShell_are_recognised(string name, bool expected) => Assert.Equal(expected, InstallCommand.ControlsRuntime(name));
+
+    [Theory]
     [InlineData("Net'Auditor", Sid)]
     [InlineData("NetAuditor", "S-1-5-18")]
     [InlineData("NetAuditor", "S-1-5-21-1'; x")]

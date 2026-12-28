@@ -56,10 +56,11 @@ internal static class Program
     /// <summary>Hands the package to an elevated Windows PowerShell; see <see cref="InstallCommand"/>.</summary>
     internal static int StartInstall()
     {
-        // These make .NET load a library named in the environment before anything else runs, PowerShell included.
-        foreach (string name in new[] { "COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_64" })
-            if (Environment.GetEnvironmentVariable(name) is not null)
-                throw new InvalidOperationException($"The environment variable {name} is set. It would load another program's library with administrator rights. Remove it and start Setup again.");
+        // An elevated process gets its variables from the user's and the computer's settings, not from this process.
+        foreach (var target in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine })
+            foreach (string name in Environment.GetEnvironmentVariables(target).Keys)
+                if (InstallCommand.ControlsRuntime(name))
+                    throw new InvalidOperationException($"The environment variable {name} is set. It can make Windows PowerShell load another program's library with administrator rights. Remove it and start Setup again.");
         using var identity = WindowsIdentity.GetCurrent();
         string file = Path.Combine(Path.GetTempPath(), $"{ProductInfo.Name}-package-{Guid.NewGuid():N}.zip");
         try

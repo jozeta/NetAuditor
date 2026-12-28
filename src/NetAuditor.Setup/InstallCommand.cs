@@ -15,6 +15,13 @@ internal static class InstallCommand
 {
     public const string ProgramFiles = "[Environment]::GetFolderPath('ProgramFiles')";
 
+    /// <summary>
+    /// Variables that steer .NET Framework, and so Windows PowerShell, before any script runs: a profiler, for example,
+    /// is a library it loads. CORECLR_ and DOTNET_ are for the newer .NET, which PowerShell 5.1 does not use.
+    /// </summary>
+    public static bool ControlsRuntime(string variable) =>
+        variable.StartsWith("COR_", StringComparison.OrdinalIgnoreCase) || variable.StartsWith("COMPLUS_", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>One line without double quotes, so it is a single argument. Exit code 0 = installed.</summary>
     public static string Build(string product, string packageZip, string sha256, string userSid)
     {
