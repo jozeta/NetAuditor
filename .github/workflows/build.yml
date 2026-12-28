@@ -1,0 +1,49 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only: the workflow publishes nothing and uses no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build NetAuditor.slnx -c Debug
+      # NETAUDITOR_ALLOW_FIREWALL_WRITES is not set: the tests that write to the firewall skip themselves.
+      - run: dotnet test --solution NetAuditor.slnx -c Debug --no-build
+
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      # Unsigned. To sign, run the script on a computer that has the certificate: see docs/packaging.md.
+      - run: installer/Build-Package.ps1 -Platform x64 -Output "$env:RUNNER_TEMP\package-x64" -Setup
+        shell: powershell
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NetAuditor-x64-unsigned
+          path: ${{ runner.temp }}/package-x64-Setup.exe
+          retention-days: 14

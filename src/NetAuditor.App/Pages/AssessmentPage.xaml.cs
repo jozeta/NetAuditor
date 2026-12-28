@@ -15,6 +15,7 @@ public sealed partial class AssessmentPage : Page, IAppPage
     public AssessmentPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         Loaded += async (_, _) => { if (!_loaded) { _loaded = true; await App.Guard(RefreshAsync); } };
     }
 

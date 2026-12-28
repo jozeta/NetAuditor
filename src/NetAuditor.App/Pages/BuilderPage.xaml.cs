@@ -41,6 +41,7 @@ public sealed partial class BuilderPage : Page, IAppPage
     public BuilderPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         foreach (var box in new[] { NameBox, ProgramBox, ServiceBox, RemotePortsBox, RemoteAddressesBox, LocalPortsBox, DescriptionBox })
             box.TextChanged += (_, _) => Invalidate();
         foreach (var combo in new[] { DirectionBox, ActionBox, ProtocolBox }) combo.SelectionChanged += (_, _) => Invalidate();

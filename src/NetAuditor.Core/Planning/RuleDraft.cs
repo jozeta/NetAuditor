@@ -54,6 +54,9 @@ public sealed partial record RuleDraft
 
     public string FullDescription => string.Join(' ', new[] { string.IsNullOrWhiteSpace(Description) ? null : Description.Trim(), ExpiryMarker, Marker }.OfType<string>());
 
+    /// <summary>A rule that ends by itself. It never makes a permanent rule redundant.</summary>
+    public static bool IsTemporary(FirewallRule rule) => ExpiryFromDescription(rule?.Description) is not null;
+
     /// <summary>The expiry in the description of a rule this app created, or null.</summary>
     public static DateTime? ExpiryFromDescription(string? description) =>
         description is not null && ExpiryPattern().Match(description) is { Success: true } m

@@ -64,7 +64,7 @@ public sealed class AssessmentContext
         Files = files;
         Listeners = listeners;
         Management = ManagementDetector.Detect(snapshot);
-        _relations = new(() => RuleSetAnalyzer.Analyze(snapshot.Rules, environment));
+        _relations = new(() => RuleSetAnalyzer.Analyze([.. snapshot.Rules.Where(r => !Planning.RuleDraft.IsTemporary(r))], environment));
     }
 
     public FirewallSnapshot Snapshot { get; }

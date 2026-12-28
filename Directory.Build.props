@@ -1,6 +1,10 @@
 <Project>
   <!-- Shared build settings for all NetAuditor projects. -->
   <PropertyGroup>
+    <Version>0.9.0</Version>
+    <!-- The commit ID and local paths stay out of the binaries. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildThisFileDirectory)=/_/</PathMap>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

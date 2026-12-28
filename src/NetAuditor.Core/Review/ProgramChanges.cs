@@ -43,7 +43,9 @@ public static class ProgramChangeDetector
             var allowedBy = rulesByProgram[file.Key].ToList();
             if (allowedBy.Count == 0) continue;
             FileVersionSeen? old = null;
-            foreach (var now in file.OrderBy(v => v.CheckedUtc))
+            // A version whose signature could not be checked is no evidence and no baseline either: otherwise one failed
+            // check between a signed file and its replacement would hide the change.
+            foreach (var now in file.Where(v => IsConclusive(v.SignatureStatus)).OrderBy(v => v.CheckedUtc))
             {
                 if (old is not null && now.CheckedUtc >= sinceUtc && Compare(old, now) is var (kind, text))
                     changes.Add(new(kind, now.Program, now.CheckedUtc, text,
@@ -54,11 +56,11 @@ public static class ProgramChangeDetector
         return [.. changes.OrderByDescending(c => c.SeenUtc)];
     }
 
+    public static bool IsConclusive(string? signatureStatus) => signatureStatus is "Valid" or "NotSigned" or "Invalid";
+
     private static (ProgramChangeKind, string)? Compare(FileVersionSeen old, FileVersionSeen now)
     {
         if (string.Equals(old.Sha256, now.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
-        // A signature that could not be checked is not evidence of anything.
-        if (old.SignatureStatus is not ("Valid" or "NotSigned" or "Invalid") || now.SignatureStatus is not ("Valid" or "NotSigned" or "Invalid")) return null;
         if (now.SignatureStatus != "Valid")
             return old.SignatureStatus == "Valid"
                 ? (ProgramChangeKind.SignatureLost, $"The file was signed by \"{old.Publisher ?? "an unnamed publisher"}\". The new file is {(now.SignatureStatus == "Invalid" ? "signed, but the signature is not valid" : "not signed")}.")

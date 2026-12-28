@@ -37,6 +37,10 @@ public class ProgramChangeTests
     }
 
     [Fact]
+    public void A_failed_check_in_between_does_not_hide_a_lost_signature() =>
+        Assert.Equal(ProgramChangeKind.SignatureLost, Assert.Single(Detect(V(1, "a", "Valid", "Contoso"), V(2, "b", "Error"), V(3, "b", "NotSigned"))).Kind);
+
+    [Fact]
     public void Only_programs_an_enabled_allow_rule_names_matter()
     {
         FileVersionSeen[] v = [V(1, "a", "Valid", "Contoso"), V(2, "b", "NotSigned")];
@@ -115,6 +119,14 @@ public class CleanupTests
         var plan = Build([Rule("a", action: RuleAction.Block), Rule("b", action: RuleAction.Block), Rule("wide", ports: "1-65535", action: RuleAction.Block)]);
         Assert.Equal(["a", "b"], plan.Candidates.Select(c => c.RuleId).Order());
         Assert.All(plan.Candidates, c => { Assert.True(c.Suggested); Assert.Equal("wide", c.ReliesOnRuleId); Assert.Contains("\"wide\"", c.Reason); Assert.Contains("stays on", c.Reason); });
+    }
+
+    [Fact]
+    public void A_temporary_rule_never_makes_a_permanent_one_redundant()
+    {
+        const string Id = "0123456789abcdef0123456789abcdef";
+        var temporary = Rule("temporary", ports: "1-65535", action: RuleAction.Block) with { Description = $"[expires 2026-12-28T13:00Z] [NetAuditor id={Id}]" };
+        Assert.Empty(Build([Rule("a", action: RuleAction.Block), temporary], [Unused("temporary")]).Candidates);
     }
 
     [Fact]

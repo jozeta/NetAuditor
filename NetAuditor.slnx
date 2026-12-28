@@ -9,6 +9,7 @@
     <Project Path="src/NetAuditor.Platform/NetAuditor.Platform.csproj" />
     <Project Path="src/NetAuditor.RuleHelper/NetAuditor.RuleHelper.csproj" />
     <Project Path="src/NetAuditor.Scripting/NetAuditor.Scripting.csproj" />
+    <Project Path="src/NetAuditor.Setup/NetAuditor.Setup.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/NetAuditor.Core.Tests/NetAuditor.Core.Tests.csproj" />

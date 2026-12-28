@@ -29,7 +29,7 @@ public sealed partial class RulesetPage : Page, IAppPage
     private bool _canSave = true;
     private int _generation;
 
-    public RulesetPage() => InitializeComponent();
+    public RulesetPage() { InitializeComponent(); Localization.Localizer.Apply(Content); }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {

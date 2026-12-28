@@ -21,12 +21,12 @@ public sealed partial class HistoryQueries
         return result;
     }
 
-    /// <summary>Every version of every program file the collector checked.</summary>
+    /// <summary>Every version of every program file the collector checked, including one that came back after another.</summary>
     public List<FileVersionSeen> FileVersions()
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT path, sha256, publisher, sig_status, version, checked_ms FROM file_identity;";
+        cmd.CommandText = "SELECT path, sha256, publisher, sig_status, version, seen_ms FROM file_seen ORDER BY id;";
         var result = new List<FileVersionSeen>();
         using var r = cmd.ExecuteReader();
         while (r.Read()) result.Add(new FileVersionSeen(r.GetString(0), r.GetString(1), S(r, 2), S(r, 3), S(r, 4), HistoryStore.FromMs(r.GetInt64(5))));

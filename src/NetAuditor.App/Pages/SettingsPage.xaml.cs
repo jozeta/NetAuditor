@@ -14,8 +14,10 @@ public sealed partial class SettingsPage : Page, IAppPage
     public SettingsPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         ThemeButtons.SelectedIndex = App.Settings.Theme switch { "Light" => 1, "Dark" => 2, _ => 0 };
         TrayToggle.IsOn = App.Settings.KeepRunningInNotificationArea;
+        LanguageBox.SelectedIndex = App.Settings.Language == "sv" ? 1 : 0;
         ProgramChangeToggle.IsOn = App.Settings.NotifyProgramChanges;
         WeeklyToggle.IsOn = App.Settings.NotifyWeeklySummary;
         MaxConnectionsBox.Value = App.Settings.MaxConnections;
@@ -153,6 +155,13 @@ public sealed partial class SettingsPage : Page, IAppPage
     {
         if (!_ready) return;
         App.Settings.KeepRunningInNotificationArea = TrayToggle.IsOn;
+        Save();
+    }
+
+    private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || (LanguageBox.SelectedItem as ComboBoxItem)?.Tag is not string language) return;
+        App.Settings.Language = language;
         Save();
     }
 

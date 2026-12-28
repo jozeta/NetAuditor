@@ -23,6 +23,7 @@ public sealed partial class CleanupPage : Page, IAppPage
     public CleanupPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         Loaded += async (_, _) => await App.Guard(RefreshAsync);
     }
 

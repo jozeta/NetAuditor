@@ -13,6 +13,7 @@ public sealed partial class ExposurePage : Page, IAppPage
     public ExposurePage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         Loaded += async (_, _) => { if (!_loaded) { _loaded = true; await App.Guard(RefreshAsync); } };
     }
 

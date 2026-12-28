@@ -1,6 +1,7 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Data.Sqlite;
+using NetAuditor.Core.Review;
 using NetAuditor.Core.Dns;
 using NetAuditor.Core.Flows;
 using NetAuditor.Core.Model;
@@ -36,7 +37,7 @@ public sealed record HealthRow(string Source, string State, DateTime? LastEventU
 /// </summary>
 public sealed partial class HistoryStore : IDisposable
 {
-    private const int SchemaVersion = 3;
+    private const int SchemaVersion = 4;
     private readonly SqliteConnection _db;
 
     public string Path { get; }
@@ -265,6 +266,15 @@ public sealed partial class HistoryStore : IDisposable
         }
         // NULL = recorded before version 3: whether "no service" was known is itself not known.
         if (current < 3) Exec(_db, "ALTER TABLE flow ADD COLUMN service_known INTEGER;", tx);
+        // file_identity keeps one row per file content, so a file that was replaced and put back looks unchanged.
+        // This table only grows: a row each time a path has another content or signature than the last time.
+        if (current < 4)
+            Exec(_db, """
+                CREATE TABLE file_seen(id INTEGER PRIMARY KEY, path TEXT NOT NULL COLLATE NOCASE, sha256 TEXT NOT NULL, publisher TEXT, sig_status TEXT NOT NULL, version TEXT, seen_ms INTEGER NOT NULL);
+                CREATE INDEX file_seen_path ON file_seen(path, id);
+                INSERT INTO file_seen(path, sha256, publisher, sig_status, version, seen_ms)
+                    SELECT path, sha256, publisher, sig_status, version, checked_ms FROM file_identity WHERE sig_status IN ('Valid', 'NotSigned', 'Invalid') ORDER BY checked_ms;
+                """, tx);
         Exec(_db, $"INSERT INTO schema_version(version) VALUES ({SchemaVersion});", tx);
         tx.Commit();
     }
@@ -365,6 +375,15 @@ public sealed partial class HistoryStore : IDisposable
         cmd.Parameters.AddWithValue("$d", (object?)f.SignatureDetail ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$now", Ms(nowUtc));
         cmd.ExecuteNonQuery();
+        if (!ProgramChangeDetector.IsConclusive(f.Signature.ToString())) return;
+        using var seen = Cmd("""
+            INSERT INTO file_seen(path, sha256, publisher, sig_status, version, seen_ms)
+            SELECT $p, $h, $pub, $st, $v, $now WHERE NOT EXISTS (
+                SELECT 1 FROM file_seen WHERE id = (SELECT MAX(id) FROM file_seen WHERE path = $p) AND sha256 = $h AND sig_status = $st AND publisher IS $pub);
+            """);
+        foreach (Microsoft.Data.Sqlite.SqliteParameter p in cmd.Parameters)
+            if (p.ParameterName is "$p" or "$h" or "$pub" or "$st" or "$v" or "$now") seen.Parameters.AddWithValue(p.ParameterName, p.Value);
+        seen.ExecuteNonQuery();
     }
 
     // ---- flows, hourly summary, DNS: one transaction per flush ------------------------------

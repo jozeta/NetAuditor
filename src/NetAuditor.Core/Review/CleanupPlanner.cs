@@ -38,6 +38,8 @@ public static class CleanupPlanner
         ArgumentNullException.ThrowIfNull(usage);
         ArgumentNullException.ThrowIfNull(essentialRuleIds);
         ArgumentNullException.ThrowIfNull(advice);
+        // Temporary rules end by themselves: they are no candidates, and nothing permanent is redundant because of one.
+        rules = [.. rules.Where(r => !Planning.RuleDraft.IsTemporary(r))];
         var found = new Dictionary<string, CleanupCandidate>(StringComparer.OrdinalIgnoreCase);
         var central = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Add(FirewallRule rule, CleanupGroup group, string reason, bool suggested, string? warning = null, string? reliesOn = null)

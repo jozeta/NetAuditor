@@ -13,6 +13,12 @@
                 <x:String>Light</x:String>
                 <x:String>Dark</x:String>
             </RadioButtons>
+            <ComboBox x:Name="LanguageBox" Header="Language" MinWidth="200" SelectionChanged="OnLanguageChanged">
+                <ComboBoxItem Content="English" Tag="en" />
+                <ComboBoxItem Content="Svenska (delvis)" Tag="sv" />
+            </ComboBox>
+            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Text="Menus, headings, buttons and help texts are translated. Findings, explanations, reports and RuleHelper stay in English. Takes effect when the app starts again." />
             <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                        Text="High-contrast themes are taken from Windows (Settings › Accessibility › Contrast themes)." />
 

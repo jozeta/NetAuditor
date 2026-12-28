@@ -16,6 +16,7 @@ public sealed partial class RulesPage : Page, IAppPage
     public RulesPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         Loaded += async (_, _) => { if (!_loaded) { _loaded = true; await App.Guard(RefreshAsync); } };
     }
 

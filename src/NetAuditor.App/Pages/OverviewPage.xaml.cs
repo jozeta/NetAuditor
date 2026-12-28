@@ -26,6 +26,7 @@ public sealed partial class OverviewPage : Page, IAppPage
     public OverviewPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         SyntheticBar.IsOpen = App.IsSynthetic;
         Loaded += async (_, _) => { if (!_loaded) { _loaded = true; await App.Guard(RefreshAsync); } };
         TopTalkers.ItemClicked += (_, item) => OpenProgram(item.Tag as string);

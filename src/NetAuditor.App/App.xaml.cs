@@ -10,6 +10,7 @@ namespace NetAuditor.App;
 /// The unelevated user interface. It reads the collector over the read-only pipe and contains no
 /// code that changes the firewall. Command line:
 ///   --synthetic N   show N made-up connections instead of collector data (for list validation)
+///   --language sv   show the fixed texts in Swedish for this run, whatever the setting
 ///   --pipe NAME     read another collector pipe (development)
 /// </summary>
 public partial class App : Application
@@ -74,6 +75,7 @@ public partial class App : Application
         // One instance per user: two would overwrite each other's settings and plans. Test runs may stand beside it.
         if (Option(argv, "--synthetic") is null && Option(argv, "--pipe") is null && await HandOverAsync()) return;
         Settings = AppSettings.Load();
+        Localization.Localizer.Load(Option(argv, "--language") ?? Settings.Language);
         PreviousVisitUtc = Settings.LastVisitUtc ?? DateTime.UtcNow.AddDays(-1);
         Knowledge.Reload();
 

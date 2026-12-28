@@ -14,6 +14,7 @@ public sealed partial class WeeklyPage : Page, IAppPage
     public WeeklyPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         Loaded += async (_, _) => await App.Guard(RefreshAsync);
     }
 

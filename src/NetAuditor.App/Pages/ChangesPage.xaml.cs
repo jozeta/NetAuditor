@@ -10,7 +10,7 @@ namespace NetAuditor.App.Pages;
 /// <summary>History of the changes RuleHelper made, with undo. Reads the records; changes nothing itself.</summary>
 public sealed partial class ChangesPage : Page, IAppPage
 {
-    public ChangesPage() => InitializeComponent();
+    public ChangesPage() { InitializeComponent(); Localization.Localizer.Apply(Content); }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {

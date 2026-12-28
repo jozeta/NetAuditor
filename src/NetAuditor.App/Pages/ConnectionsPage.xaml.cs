@@ -31,6 +31,7 @@ public sealed partial class ConnectionsPage : Page, IAppPage
     public ConnectionsPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         _debounce = DispatcherQueue.CreateTimer();
         _debounce.Interval = TimeSpan.FromMilliseconds(250);
         _debounce.IsRepeating = false;

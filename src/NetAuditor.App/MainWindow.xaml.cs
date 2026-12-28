@@ -47,6 +47,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         Instance = this;
         Title = ProductInfo.Name + (App.IsSynthetic ? " — synthetic data" : "");
         TitleText.Text = Title;

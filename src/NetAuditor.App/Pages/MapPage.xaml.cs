@@ -51,6 +51,7 @@ public sealed partial class MapPage : Page, IAppPage
     public MapPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         _debounce = DispatcherQueue.CreateTimer();
         _debounce.Interval = TimeSpan.FromMilliseconds(250);
         _debounce.IsRepeating = false;

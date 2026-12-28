@@ -80,6 +80,13 @@ The method: list the assets and trust boundaries, then for each boundary the thr
   - set an inbound default to Allow, except when restoring a backup;
   - delete a rule it did not create;
   - change Group Policy or MDM rules.
+- **Temporary rules.** The danger is a rule that stays after its time.
+  - The SYSTEM task that ends the rule is registered before the rule is created; if that fails, nothing changes.
+  - The task's script is in the admin-only scripts folder. It removes a rule only if its group, name and marker all say that this app made it and its time has passed.
+  - The task ends itself only when no marked rule needs it and no automatic rollback is pending. After every restore RuleHelper makes itself, it registers the tasks again from the rules that came back.
+  - A description that could be read as an end time is refused.
+  - Residual: restoring a backup with other tools can bring back a temporary rule without its task.
+- **Audit policy.** RuleHelper changes one subcategory, only on request, after a complete backup in the admin-only backups folder. It puts the whole backup back only if nothing else has changed since; otherwise it resets only its own setting. It refuses on centrally managed computers.
 - **Concurrency.** A lock file stops two RuleHelpers from working at once.
 
 ### 4. RuleHelper → the system
@@ -107,6 +114,7 @@ The method: list the assets and trust boundaries, then for each boundary the thr
 
 ### 6. Installer and uninstaller
 
+- **The setup program.** It asks for administrator rights only when the user chooses Install. The elevated part unpacks to a new folder under Program Files, so no other account can swap a file before it runs, and then runs the same `Install.ps1`. "Try it" runs unelevated from a new folder in the user's temporary files. Residual: like any installer run from Downloads, it can load a library that someone placed beside it there. Releases are unsigned for now: compare the SHA-256 with the one on the release page.
 - **Integrity of installed files.** Install goes into `%ProgramFiles%\NetAuditor` (administrator-write). The app starts RuleHelper and `Clear-History.ps1` only from there.
 - **Data folder pre-created by an attacker.** The collector checks the owner and ACL of `%ProgramData%\NetAuditor`. If they are wrong, it moves the folder aside, uses a fresh fallback folder and reports this on the Coverage page.
 - **Redirected paths.**
@@ -126,7 +134,7 @@ The method: list the assets and trust boundaries, then for each boundary the thr
   - It leaves pending rollback tasks in place.
 - **Residual.**
   - A user, or another tool, could put their own rules into the `NetAuditor` group. The uninstaller would treat them as created by NetAuditor, after asking.
-  - The installer scripts are not yet tested in the VM.
+  - The scripts passed in the VM on 2026-12-22. The setup program's Install button has not been run in the VM.
 
 ## Out of scope
 

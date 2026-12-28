@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The download: one file that installs the package it carries, or runs the app on made-up data without installing.
+    .NET Framework 4.8 is part of Windows 11, so the file needs no runtime of its own and unpacks none.
+    Build-Package.ps1 -Setup passes the package; without it the program builds, but says that it is empty.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\NetAuditor.App\Assets\NetAuditor.ico</ApplicationIcon>
+    <AssemblyName>NetAuditor-Setup</AssemblyName>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\NetAuditor.Core\ProductInfo.cs" Link="ProductInfo.cs" />
+    <Using Include="System" />
+    <Using Include="System.IO" />
+    <Reference Include="System.IO.Compression" />
+    <EmbeddedResource Include="$(PackageZip)" LogicalName="package.zip" Condition="'$(PackageZip)' != ''" />
+  </ItemGroup>
+</Project>

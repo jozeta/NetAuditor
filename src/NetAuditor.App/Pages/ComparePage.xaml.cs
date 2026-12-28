@@ -12,7 +12,7 @@ public sealed partial class ComparePage : Page, IAppPage
     private AuditReport? _first, _second;
     private ReportComparison? _result;
 
-    public ComparePage() => InitializeComponent();
+    public ComparePage() { InitializeComponent(); Localization.Localizer.Apply(Content); }
 
     public Task RefreshAsync() => Task.CompletedTask;
     public void FocusSearch() => FirstButton.Focus(FocusState.Keyboard);

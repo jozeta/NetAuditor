@@ -38,6 +38,7 @@ Full specification: `docs/PROMPT.md` (the original build prompt). Plan: `docs/PL
 | `NetAuditor.Collector` | Windows service: ETW, socket tables, CIM firewall reads, SQLite history. **Contains no code that can change the firewall.** | elevated service (least privilege, documented) |
 | `NetAuditor.App` | WinUI 3 UI and notification area icon, unelevated. Reads the collector through a read-only named pipe. | user |
 | `NetAuditor.RuleHelper` | starts through UAC per change set, re-validates input, shows the exact diff, backs up, applies, verifies, exits | admin, short-lived |
+| `NetAuditor.Setup` | one-file download (.NET Framework 4.8): runs the package's `Install.ps1`, or the app on made-up data. No installation logic of its own | user; admin to install |
 | `NetAuditor.Cli` | headless audit and export using Core | user/admin |
 | `tests/*` | xUnit v3 | — |
 

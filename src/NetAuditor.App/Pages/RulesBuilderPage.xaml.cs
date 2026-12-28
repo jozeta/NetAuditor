@@ -38,6 +38,7 @@ public sealed partial class RulesBuilderPage : Page, IAppPage
     public RulesBuilderPage()
     {
         InitializeComponent();
+        Localization.Localizer.Apply(Content);
         NavigationCacheMode = NavigationCacheMode.Required;
     }
 

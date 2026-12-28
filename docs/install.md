@@ -1,5 +1,16 @@
 # Installing and removing NetAuditor
 
+## From a release
+
+Download `NetAuditor-<version>-x64-Setup.exe` from the [releases page](https://github.com/jozeta/NetAuditor/releases) and start it.
+
+- **Try it with made-up data** installs nothing and needs no administrator rights. The unpacked files are removed when you close the app.
+- **Install…** asks for administrator permission and runs the `Install.ps1` described below for your account.
+
+The program is not signed, so Windows SmartScreen may warn: choose **More info → Run anyway** only if the SHA-256 matches the one on the release page (`Get-FileHash <file>`). The `.zip` on the same page holds the package itself, for installing with the script.
+
+To install a newer version, uninstall the old one first and keep the history when asked.
+
 ## Build the package
 
 On a build computer with the .NET 10 SDK:
@@ -115,6 +126,6 @@ The script always:
 - closes the app if it runs from the install folder;
 - removes the install folder and the shortcut.
 
-Pending automatic rollbacks, the scheduled tasks under `\NetAuditor\`, are left in place, because they protect a change you have not confirmed.
+Scheduled tasks under `\NetAuditor\` are left in place: a pending automatic rollback protects a change you have not confirmed, and a temporary rule still has to end. If you turned block auditing on, put the earlier setting back on the Coverage page before you uninstall.
 
 > **Verified in the VM** (Windows 11 Pro 26300, Windows PowerShell 5.1, 2026-12-22) with `tests/vm-kit/Run-InstallTests.ps1`: install, refusal of a second install, service settings, admin-only folders, pipe access (installing user unelevated: yes; another user: no), Coverage, `netauditor report`, `Clear-History.ps1`, uninstall with `-KeepHistory -KeepRules`, reinstall with `-RestrictPrivileges`, and uninstall with `-RemoveHistory -RemoveRules -AllowOutboundAgain`. See `docs/vm-validation-install.md`. Not verified: "Clear history…" in Settings (through UAC) and detection of Group Policy or MDM rules (needs a managed VM).

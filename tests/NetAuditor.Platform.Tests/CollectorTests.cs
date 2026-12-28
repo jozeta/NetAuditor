@@ -98,6 +98,26 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_file_that_was_replaced_and_put_back_leaves_all_three_versions()
+    {
+        using (var store = HistoryStore.Open(Db, secureDirectory: false))
+        {
+            long id = store.UpsertProcess(new ProcessRecord { Key = new ProcessKey(10, T0), ImagePath = @"C:\app\x.exe" }, "", T0);
+            var good = new Platform.Identity.FileIdentity(@"C:\app\x.exe", 1, T0, "AA", null, null, Platform.Identity.SignatureStatus.Valid, Platform.Identity.SignatureKind.None, "Contoso", null);
+            var bad = good with { Sha256 = "BB", Signature = Platform.Identity.SignatureStatus.NotSigned, Publisher = null };
+            store.UpsertFileIdentity(good, id, T0);
+            store.UpsertFileIdentity(good, id, T0.AddMinutes(1));                                             // nothing new
+            store.UpsertFileIdentity(bad with { Signature = Platform.Identity.SignatureStatus.Error }, id, T0.AddMinutes(2)); // not conclusive
+            store.UpsertFileIdentity(bad, id, T0.AddMinutes(3));
+            store.UpsertFileIdentity(good, id, T0.AddMinutes(4));
+        }
+        var seen = new HistoryQueries(Db).FileVersions();
+        Assert.Equal(["Valid", "NotSigned", "Valid"], seen.Select(v => v.SignatureStatus));
+        var rule = new Core.Firewall.FirewallRule { Id = "r", DisplayName = "r", Direction = Core.Firewall.RuleDirection.Outbound, Program = @"C:\app\x.exe" };
+        Assert.Equal(Core.Review.ProgramChangeKind.SignatureLost, Assert.Single(Core.Review.ProgramChangeDetector.Detect(seen, [rule], _ => null, T0)).Kind);
+    }
+
+    [Fact]
     public void Database_from_an_incompatible_build_is_refused_with_a_clear_message()
     {
         Directory.CreateDirectory(_dir);

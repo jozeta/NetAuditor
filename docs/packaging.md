@@ -11,6 +11,10 @@ CLI and three scripts: `Install.ps1`, `Uninstall.ps1`, `Clear-History.ps1`. All 
 | x64 | yes | verified in the VM (Windows 11 Pro 26300) |
 | ARM64 | yes, 2026-12-22: all four programs are ARM64 images | **not run**: no ARM64 device or VM available |
 
+`-Setup` also writes the `.zip` and `<package>-Setup.exe`, the one-file download (`src/NetAuditor.Setup`, .NET Framework 4.8). It carries the package and runs its `Install.ps1`, so there is still only one installation procedure. Verified on 2026-12-28 on the development computer: "Try it" unpacks, runs and cleans up. Its Install button has not been run yet.
+
+The GitHub workflow (`.github/workflows/build.yml`) builds, tests and packages every commit. It has read-only permissions and no secrets, so what it builds is unsigned.
+
 ## Signing
 
 Unsigned programs get a SmartScreen warning when downloaded, and an administrator cannot tell who built them.

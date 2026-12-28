@@ -275,7 +275,7 @@ public sealed class UsageStoreTests : IDisposable
             cmd.CommandText = """
                 DROP TABLE flow_rule; DROP TABLE rule_version; DROP TABLE rule_change; DROP TABLE rule_usage_daily; DROP TABLE blocked_event; DROP TABLE observation_day;
                 ALTER TABLE flow DROP COLUMN profile; ALTER TABLE flow DROP COLUMN rule_outcome; ALTER TABLE flow DROP COLUMN rule_explanation;
-                ALTER TABLE flow DROP COLUMN service_known;
+                ALTER TABLE flow DROP COLUMN service_known; DROP TABLE file_seen;
                 DELETE FROM schema_version; INSERT INTO schema_version VALUES (1);
                 """;
             cmd.ExecuteNonQuery();

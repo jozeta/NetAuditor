@@ -15,8 +15,10 @@ on its own. You review and confirm every change, a backup is made first, and eve
   connection, how much each rule is used, and an assessment with evidence and suggested fixes.
 - **Plan**: build single rules or a whole ruleset from observed traffic, and simulate the effect on recorded traffic
   before anything changes.
+- **Review**: a weekly summary, allowed programs whose file was replaced suspiciously, a clean-up assistant for
+  redundant and unused rules, and a comparison of two reports.
 - **Apply**: through a separate, short-lived administrator helper that shows the exact change and script, backs up,
-  applies and verifies. Setting a default to Block always comes with an automatic timed rollback.
+  applies and verifies. Setting a default to Block always comes with an automatic timed rollback. A rule can be temporary and end by itself.
 - **Export**: PowerShell scripts, packages for Group Policy or Intune, and an audit report (HTML, CSV, JSON) with
   optional redaction.
 
@@ -36,10 +38,29 @@ Select a picture to see it in full size. All of them show made-up data.
     <td align="center"><a href="docs/images/firewall-rules.png"><img src="docs/images/firewall-rules-thumb.png" width="400" alt="Firewall rules page: a selected rule with the programs and connections that used it"></a><br>Firewall rules</td>
   </tr>
   <tr>
+    <td align="center"><a href="docs/images/blocked.png"><img src="docs/images/blocked-thumb.png" width="400" alt="Blocked traffic page: what stopped a selected connection and what would allow it"></a><br>Blocked traffic</td>
+    <td align="center"><a href="docs/images/clean-up-rules.png"><img src="docs/images/clean-up-rules-thumb.png" width="400" alt="Clean up rules page: redundant and unused rules, each with its reason"></a><br>Clean up rules</td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/this-week.png"><img src="docs/images/this-week-thumb.png" width="400" alt="This week page: a replaced program file, rule changes and new programs"></a><br>This week</td>
+    <td align="center"><a href="docs/images/rule-editor.png"><img src="docs/images/rule-editor-thumb.png" width="400" alt="Rule editor page: one rule with its conditions and how long it lasts"></a><br>Rule editor</td>
+  </tr>
+  <tr>
     <td align="center"><a href="docs/images/assessment.png"><img src="docs/images/assessment-thumb.png" width="400" alt="Assessment page: how the score was calculated, and the findings by severity"></a><br>Assessment</td>
     <td align="center"><a href="docs/images/rules-builder.png"><img src="docs/images/rules-builder-thumb.png" width="400" alt="Rules builder page: an app selected, with the effect of the plan on recorded traffic"></a><br>Rules builder</td>
   </tr>
 </table>
+
+## Download
+
+Get `NetAuditor-<version>-x64-Setup.exe` from the [latest release](https://github.com/jozeta/NetAuditor/releases/latest).
+Start it and choose:
+
+- **Try it with made-up data**: installs nothing and needs no administrator rights.
+- **Install…**: asks for administrator permission, installs the app and its observing service. It does not change the
+  firewall. [docs/install.md](docs/install.md) lists exactly what it changes.
+
+The program is **not signed**, so Windows SmartScreen may warn. Compare its SHA-256 with the one on the release page.
 
 ## Privacy
 
@@ -68,10 +89,10 @@ src\NetAuditor.App\bin\x64\Debug\net10.0-windows10.0.22621.0\NetAuditor.exe --sy
 Tests that write to the firewall are skipped by default. They run only elevated, in a disposable virtual machine, with
 `NETAUDITOR_ALLOW_FIREWALL_WRITES=1`. A Debug build of the helper refuses to change the firewall without that variable.
 
-## Install
+## Build and install a package
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\Build-Package.ps1
+powershell -ExecutionPolicy Bypass -File installer\Build-Package.ps1    # add -Setup for the one-file installer
 
 # then, as administrator:
 powershell -NoProfile -ExecutionPolicy Bypass -File artifacts\package-x64\Install.ps1
@@ -87,6 +108,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File artifacts\package-x64\Instal
 netauditor audit                                  # check the firewall configuration
 netauditor connections --limit 50                 # recent connections (needs the collector)
 netauditor report --out <folder> --redact all     # audit report with names and addresses redacted
+netauditor compare --old a.json --new b.json      # differences between two exported reports
 netauditor help
 ```
 
@@ -103,12 +125,16 @@ An option or value it does not understand is refused with exit code 2, never ign
 | `NetAuditor.App` | WinUI 3 app; reads the collector through a read-only named pipe | user |
 | `NetAuditor.RuleHelper` | The only part that changes the firewall, after your confirmation | administrator, short-lived |
 | `NetAuditor.Cli` | Command-line audit and export | user or administrator |
+| `NetAuditor.Setup` | The one-file download: installs the package or runs the app on made-up data | user; administrator to install |
 
 ## Status
 
 - The installer, uninstaller, history clearing and the rules-builder export were
   [checked](docs/vm-validation-install.md) in a [virtual machine](docs/vm-validation-rules-builder.md) on 2026-12-22.
   Later changes to these scripts and to RuleHelper have automated tests but have not been run in the virtual machine.
+- Temporary rules, block auditing and the setup program's **Install…** button are new and have **not been run in the
+  virtual machine** yet. Export a firewall backup of your own before you rely on them.
+- The Swedish translation is partial: findings, explanations and reports are in English.
 - The Group Policy and Intune packages are **untested**: they were made without a test domain or tenant. Try them on a
   test device first.
 

@@ -17,6 +17,10 @@ Last check: 2026-12-22. `dotnet list package --vulnerable --include-transitive` 
 | MaxMind.Db | 5.3.0 | Platform (App only) | Reads the MMDB location database the user imports (DB-IP Lite). Parsing happens in the unelevated app, never in the collector. No dependencies of its own. | Apache-2.0 | MaxMind, active |
 | xunit.v3 | 4.0.4 | tests only | Test framework on Microsoft.Testing.Platform | Apache-2.0 | active |
 
+The setup program targets .NET Framework 4.8, which is part of Windows 11. To compile it, the .NET SDK downloads Microsoft's reference assemblies (`Microsoft.NETFramework.ReferenceAssemblies`, MIT); nothing from them is shipped.
+
+The GitHub workflow uses `actions/checkout`, `actions/setup-dotnet` and `actions/upload-artifact` (MIT), each pinned to a commit.
+
 ## Deliberately not used
 
 - **System.CommandLine**: the CLI parses its few options by hand, which avoids a preview-quality dependency.

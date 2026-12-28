@@ -458,8 +458,10 @@ internal static class ChangeApplier
             var failures = new List<string>();
             if (exit != 0) failures.Add(output.Trim());
             foreach (var rule in CimFirewallReader.ReadLocal().ToState().Rules)
-                if (RuleDraft.FromCreatedRule(rule) is { ExpiresUtc: { } end } draft && RegisterExpiry(draft.Id, [end]) is { } failure)
-                    failures.Add($"{draft.DisplayName}: {failure}");
+                // The same test as the script's: a rule edited outside the app (no longer a valid draft) still has to end.
+                if (FirewallState.IsCreatedByThisApp(rule) && RuleDraft.ExpiryFromDescription(rule.Description) is { } end
+                    && RegisterExpiry(RuleDraft.IdFromDescription(rule.Description)!, [end]) is { } failure)
+                    failures.Add($"{rule.DisplayName}: {failure}");
             return failures.Count == 0 ? null : Problem + string.Join(" ", failures);
         }
         catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
