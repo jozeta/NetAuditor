@@ -13,5 +13,9 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The setup program targets .NET Framework, so the one part worth testing here is compiled in. -->
+    <Compile Include="..\..\src\NetAuditor.Setup\InstallCommand.cs" Link="InstallCommand.cs" />
+  </ItemGroup>
 </Project>
 

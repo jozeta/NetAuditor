@@ -5,7 +5,7 @@
 Download `NetAuditor-<version>-x64-Setup.exe` from the [releases page](https://github.com/jozeta/NetAuditor/releases) and start it.
 
 - **Try it with made-up data** installs nothing and needs no administrator rights. The unpacked files are removed when you close the app.
-- **Install…** asks for administrator permission and runs the `Install.ps1` described below for your account.
+- **Install…** opens Windows PowerShell with administrator permission (that is the name the Windows prompt shows) and runs the `Install.ps1` described below for your account.
 
 The program is not signed, so Windows SmartScreen may warn: choose **More info → Run anyway** only if the SHA-256 matches the one on the release page (`Get-FileHash <file>`). The `.zip` on the same page holds the package itself, for installing with the script.
 

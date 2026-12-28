@@ -2,9 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using NetAuditor.Core;
@@ -12,7 +11,7 @@ using NetAuditor.Core;
 namespace NetAuditor.Setup;
 
 /// <summary>
-/// Command line: none = the window; "--try" = run the app on made-up data; "--install SID" = the elevated part.
+/// Command line: none = the window; "--try" = run the app on made-up data.
 /// It holds no installation logic of its own: Install.ps1 in the package does the work and says what it changes.
 /// </summary>
 internal static class Program
@@ -26,7 +25,6 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         try
         {
-            if (args.Length == 2 && args[0] == "--install") return Install(args[1]);
             if (args.Length == 1 && args[0] == "--try") { TryOut(); return 0; }
             if (args.Length != 0) throw new InvalidOperationException("Unknown option. Start the program without options.");
             using var form = new SetupForm();
@@ -55,54 +53,47 @@ internal static class Program
         finally { Remove(folder); }
     }
 
-    /// <summary>Starts this program again with administrator rights, for the user who is running it now.</summary>
+    /// <summary>Hands the package to an elevated Windows PowerShell; see <see cref="InstallCommand"/>.</summary>
     internal static int StartInstall()
     {
+        // These make .NET load a library named in the environment before anything else runs, PowerShell included.
+        foreach (string name in new[] { "COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_64" })
+            if (Environment.GetEnvironmentVariable(name) is not null)
+                throw new InvalidOperationException($"The environment variable {name} is set. It would load another program's library with administrator rights. Remove it and start Setup again.");
         using var identity = WindowsIdentity.GetCurrent();
-        // The user's own SID: with another account's password in the prompt, "the current user" would be that account.
-        var psi = new ProcessStartInfo(Application.ExecutablePath, "--install " + identity.User!.Value) { UseShellExecute = true, Verb = "runas" };
+        string file = Path.Combine(Path.GetTempPath(), $"{ProductInfo.Name}-package-{Guid.NewGuid():N}.zip");
         try
         {
-            using var process = Process.Start(psi) ?? throw new InvalidOperationException("Setup did not start.");
+            string hash;
+            using (var package = OpenPackage())
+            {
+                using var sha = SHA256.Create();
+                hash = BitConverter.ToString(sha.ComputeHash(package)).Replace("-", "");
+                package.Position = 0;
+                using var copy = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
+                package.CopyTo(copy);
+            }
+            // The user's own SID: with another account's password in the prompt, "the current user" would be that account.
+            string command = InstallCommand.Build(ProductInfo.Name, file, hash, identity.User!.Value);
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                $"-NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"{command}\"") { UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory };
+            using var process = Process.Start(psi) ?? throw new InvalidOperationException("Windows PowerShell did not start.");
             process.WaitForExit();
             return process.ExitCode;
         }
-        catch (Win32Exception e) when (e.NativeErrorCode == 1223) { return 1; } // the user said no
+        catch (Win32Exception e) when (e.NativeErrorCode == 1223) { return NotPermitted; }
+        finally { File.Delete(file); }
     }
 
-    private static int Install(string sid)
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) throw new InvalidOperationException("Installing needs administrator rights.");
-        if (!Regex.IsMatch(sid, @"\AS-1-(5-21|12-1)-[0-9-]+\z")) throw new InvalidOperationException("The user account is not valid.");
-        // Under Program Files, where only administrators can write: nobody can swap a file between unpacking and running.
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), $"{ProductInfo.Name}-setup-{Guid.NewGuid():N}");
-        try
-        {
-            Unpack(folder, "");
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(folder, "Install.ps1")}\" -AllowedUser {sid}")
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Environment.SystemDirectory,
-            };
-            using var process = Process.Start(psi) ?? throw new InvalidOperationException("Windows PowerShell did not start.");
-            var errors = process.StandardError.ReadToEndAsync();
-            string output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            bool ok = process.ExitCode == 0;
-            var text = new StringBuilder(ok ? $"{ProductInfo.Name} is installed. Start it from the Start menu.\n\nTo remove it, see \"Uninstall\" in the documentation." : "The installation did not finish.\n\n");
-            if (!ok) text.Append((errors.Result + output).Trim());
-            MessageBox.Show(text.ToString(), Title, MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Error);
-            return ok ? 0 : 2;
-        }
-        finally { Remove(folder); }
-    }
+    internal const int NotPermitted = -1;
+
+    private static Stream OpenPackage() => typeof(Program).Assembly.GetManifestResourceStream("package.zip")
+        ?? throw new InvalidOperationException("This copy of Setup carries no package. Download it again.");
 
     /// <summary>Unpacks the entries under <paramref name="prefix"/> into a folder that must not exist yet.</summary>
     private static void Unpack(string folder, string prefix)
     {
-        using var stream = typeof(Program).Assembly.GetManifestResourceStream("package.zip")
-            ?? throw new InvalidOperationException("This copy of Setup carries no package. Download it again.");
+        using var stream = OpenPackage();
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
         if (Directory.Exists(folder)) throw new IOException("The temporary folder exists already.");
         string root = Directory.CreateDirectory(folder).FullName + Path.DirectorySeparatorChar;
@@ -149,7 +140,7 @@ internal sealed class SetupForm : Form
         {
             AutoSize = true, MaximumSize = new Size(560, 0), Margin = new Padding(3, 8, 3, 12),
             Text = "Shows which programs use the network and what Windows Firewall does about it.\n\n"
-                + "Install asks for administrator permission, then:\n"
+                + "Install opens Windows PowerShell with administrator permission, which:\n"
                 + $"  •  copies the program to Program Files\\{ProductInfo.Name}\n"
                 + "  •  starts a service that observes network activity and keeps the history on this computer\n"
                 + "  •  lets your account read that history, and adds a Start menu shortcut\n\n"
@@ -164,7 +155,7 @@ internal sealed class SetupForm : Form
         Controls.Add(layout);
         _install.Click += async (_, _) => await RunAsync("Installing. This can take a minute…", () => Program.StartInstall() switch
         {
-            0 => "Installed. You can close this window.", 1 => "Permission was not given. Nothing was changed.", _ => "The installation did not finish.",
+            0 => $"Installed. Start {ProductInfo.Name} from the Start menu. You can close this window.", Program.NotPermitted => "Permission was not given. Nothing was changed.", _ => "The installation did not finish.",
         });
         _try.Click += async (_, _) => await RunAsync("Unpacking and starting the app. Its files are removed when you close it.", () => { Program.TryOut(); return "Closed. Its files were removed."; });
     }
