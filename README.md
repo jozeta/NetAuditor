@@ -22,6 +22,25 @@ on its own. You review and confirm every change, a backup is made first, and eve
 
 Statements about locations, host names and rule matches say how certain they are: *Observed*, *Evaluated* or *Unknown*.
 
+## Screenshots
+
+Select a picture to see it in full size. All of them show made-up data.
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/images/overview.png"><img src="docs/images/overview-thumb.png" width="400" alt="Overview page: assessment score, default actions per profile and activity of the last 24 hours"></a><br>Overview</td>
+    <td align="center"><a href="docs/images/connections.png"><img src="docs/images/connections-thumb.png" width="400" alt="Connections page: a selected connection explained in the details panel"></a><br>Connections</td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/map.png"><img src="docs/images/map-thumb.png" width="400" alt="Map page: estimated locations of destinations, with a list of countries"></a><br>Map</td>
+    <td align="center"><a href="docs/images/firewall-rules.png"><img src="docs/images/firewall-rules-thumb.png" width="400" alt="Firewall rules page: a selected rule with the programs and connections that used it"></a><br>Firewall rules</td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/assessment.png"><img src="docs/images/assessment-thumb.png" width="400" alt="Assessment page: how the score was calculated, and the findings by severity"></a><br>Assessment</td>
+    <td align="center"><a href="docs/images/rules-builder.png"><img src="docs/images/rules-builder-thumb.png" width="400" alt="Rules builder page: an app selected, with the effect of the plan on recorded traffic"></a><br>Rules builder</td>
+  </tr>
+</table>
+
 ## Privacy
 
 Everything stays on the computer. There is no telemetry. Command lines are not stored, and URL query strings and
