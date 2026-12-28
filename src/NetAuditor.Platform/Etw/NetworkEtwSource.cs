@@ -56,6 +56,13 @@ public sealed class NetworkEtwSource : IDisposable
     private readonly DevicePathConverter _paths = new();
     private TraceEventSession? _session;
     private Thread? _thread;
+    private long _lostInEarlierSessions;
+    private long _lastClockSync;
+    private volatile bool _disposing;
+
+    // Event times come from the performance counter and are tied to the system clock only when the session starts. They
+    // drift by about 2 ms per minute (TraceEvent documentation), and the system clock itself can be corrected.
+    private static readonly TimeSpan ClockSyncInterval = TimeSpan.FromMinutes(5);
 
     public EtwHealth Health { get; } = new();
 
@@ -86,16 +93,31 @@ public sealed class NetworkEtwSource : IDisposable
         _session.EnableProvider(DnsClient, TraceEventLevel.Informational, ulong.MaxValue);
         _session.EnableProvider(KernelProcess, TraceEventLevel.Informational, KernelProcessKeywordProcess);
         _session.Source.Dynamic.All += OnEvent;
+        _lastClockSync = Environment.TickCount64;
 
         _thread = new Thread(Run) { IsBackground = true, Name = "ETW processing" };
-        _thread.Start();
         Health.State = "Running";
+        Health.Detail = null;
+        _thread.Start();
+    }
+
+    /// <summary>Starts a new session after the last one ended or could not be started. Same exceptions as <see cref="Start"/>.</summary>
+    public void Restart()
+    {
+        if (_session is not null)
+        {
+            _lostInEarlierSessions = Health.EventsLost;
+            _session.Dispose();
+            _session = null;
+            _thread?.Join(TimeSpan.FromSeconds(5));
+        }
+        Start();
     }
 
     /// <summary>Copies the session's lost-event count into <see cref="Health"/>. Call periodically.</summary>
     public void RefreshCounters()
     {
-        try { if (_session is not null) Health.EventsLost = _session.EventsLost; }
+        try { if (_session is not null) Health.EventsLost = _lostInEarlierSessions + _session.EventsLost; }
         catch (System.Runtime.InteropServices.COMException) { /* session already gone; state reports it */ }
     }
 
@@ -104,7 +126,7 @@ public sealed class NetworkEtwSource : IDisposable
         try
         {
             _session!.Source.Process(); // blocks until the session stops
-            if (Health.State == "Running")
+            if (!_disposing && Health.State == "Running")
             {
                 Health.State = "Stopped";
                 Faulted?.Invoke("ETW session ended unexpectedly.");
@@ -122,6 +144,12 @@ public sealed class NetworkEtwSource : IDisposable
     {
         try
         {
+            // On this thread, so no event is read with a half-updated clock.
+            if (Environment.TickCount64 - _lastClockSync >= (long)ClockSyncInterval.TotalMilliseconds && _session is { } session)
+            {
+                session.Source.SynchronizeClock();
+                _lastClockSync = Environment.TickCount64;
+            }
             Health.LastEventUtc = e.TimeStamp.ToUniversalTime();
             switch (e.ProviderName)
             {
@@ -253,6 +281,7 @@ public sealed class NetworkEtwSource : IDisposable
 
     public void Dispose()
     {
+        _disposing = true;
         Health.State = "Stopped";
         _session?.Dispose(); // StopOnDispose ends Source.Process()
         _thread?.Join(TimeSpan.FromSeconds(5));

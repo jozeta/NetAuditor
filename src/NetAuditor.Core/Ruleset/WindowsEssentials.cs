@@ -148,6 +148,26 @@ public static class WindowsEssentials
         },
     ];
 
+    /// <summary>
+    /// For a central package that ignores local rules: Windows' predefined rules are local, so without these the devices
+    /// get no address and resolve no names, and could then not receive a corrected policy either.
+    /// </summary>
+    public static IReadOnlyList<RuleDraft> WithoutLocalRules { get; } =
+    [
+        Out("central-dhcp4-out", "Windows essentials: DHCP (out)", Svchost, "Dhcp", "UDP", "67") with { LocalPorts = ["68"] },
+        In("central-dhcp4-in", "Windows essentials: DHCP (in)", Svchost, "Dhcp", "UDP") with { LocalPorts = ["68"], RemotePorts = ["67"] },
+        Out("central-dhcp6-out", "Windows essentials: DHCPv6 (out)", Svchost, "Dhcp", "UDP", "547") with { LocalPorts = ["546"] },
+        In("central-dhcp6-in", "Windows essentials: DHCPv6 (in)", Svchost, "Dhcp", "UDP") with { LocalPorts = ["546"], RemotePorts = ["547"] },
+        Out("central-dns-udp", "Windows essentials: DNS over UDP", Svchost, "Dnscache", "UDP", "53"),
+        Out("dns-tcp", "Windows essentials: DNS over TCP", Svchost, "Dnscache", "TCP", "53"),
+        // Packet Too Big, router and neighbour discovery.
+        Out("central-icmp6-out", "Windows essentials: IPv6 neighbour discovery (out)", null, null, "ICMPv6") with { IcmpTypes = ["2", "133", "135", "136"] },
+        In("central-icmp6-in", "Windows essentials: IPv6 neighbour discovery (in)", null, null, "ICMPv6") with { IcmpTypes = ["2", "134", "135", "136"] },
+    ];
+
+    private static RuleDraft In(string seed, string name, string? program, string? service, string protocol) =>
+        Out(seed, name, program, service, protocol) with { Direction = RuleDirection.Inbound };
+
     /// <summary>The essentials that apply here.</summary>
     public static IEnumerable<EssentialItem> For(bool domainJoined) =>
         Catalog.Where(e => e.When == EssentialCondition.Always || (e.When == EssentialCondition.DomainJoined && domainJoined));

@@ -68,9 +68,11 @@ public partial class App : Application
     public static DateTime PreviousVisitUtc { get; private set; }
     public static bool IsSynthetic { get; private set; }
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var argv = Environment.GetCommandLineArgs();
+        // One instance per user: two would overwrite each other's settings and plans. Test runs may stand beside it.
+        if (Option(argv, "--synthetic") is null && Option(argv, "--pipe") is null && await HandOverAsync()) return;
         Settings = AppSettings.Load();
         PreviousVisitUtc = Settings.LastVisitUtc ?? DateTime.UtcNow.AddDays(-1);
         Knowledge.Reload();
@@ -83,6 +85,29 @@ public partial class App : Application
 
         _window = new MainWindow();
         _window.Activate();
+    }
+
+    /// <summary>If the app already runs, brings its window forward and ends this process.</summary>
+    private static async Task<bool> HandOverAsync()
+    {
+        try
+        {
+            var first = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey(ProductInfo.Name + "-app");
+            if (first.IsCurrent)
+            {
+                var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+                first.Activated += (_, _) => queue.TryEnqueue(() => MainWindow.Instance?.ShowFromTray());
+                return false;
+            }
+            await first.RedirectActivationToAsync(Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs());
+            Environment.Exit(0);
+            return true;
+        }
+        catch (System.Runtime.InteropServices.COMException e)
+        {
+            LogError(e); // a second window is better than none
+            return false;
+        }
     }
 
     /// <summary>Records this visit (for "new since your last visit") on exit. Synthetic runs leave it alone.</summary>

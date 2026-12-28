@@ -78,6 +78,17 @@ public sealed class FirewallOffCheck : ICheck
                 Frameworks = [.. CisPerProfile(p.Profile, "9.1.1", "9.2.1", "9.3.1", "Ensure 'Windows Firewall: <Profile>: Firewall state' is set to 'On (recommended)'"), Csc45, Sc7, Sc7_5, Sc7_12, T1686_003],
             };
         }
+        foreach (var p in context.Snapshot.Profiles.Where(p => p.EffectiveEnabled && !p.DisabledInterfaceAliases.IsDefaultOrEmpty))
+            yield return new Finding
+            {
+                CheckId = Id, Title = $"Windows Firewall is off for {CheckText.N(p.DisabledInterfaceAliases.Length)} network interface(s) on the {p.Profile} profile",
+                Severity = Severity.High, Groups = FindingGroups.Dangerous,
+                Evidence = [$"{CheckText.Active(context, p.Profile)}: DisabledInterfaceAliases = {string.Join(", ", p.DisabledInterfaceAliases)}."],
+                Impact = "No rule applies to these interfaces on this profile: every inbound and outbound connection through them is allowed.",
+                RootCause = "The interfaces were excluded from the profile, by a person or by software such as a VPN client.",
+                Remediation = CheckText.Fix(context, $"Remove the interfaces from the excluded (protected network connections) list of the {p.Profile} profile."),
+                Frameworks = [Csc45, Sc7, Sc7_5],
+            };
     }
 }
 

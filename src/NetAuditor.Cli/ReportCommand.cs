@@ -16,7 +16,7 @@ internal static class ReportCommand
 {
     public static async Task<int> RunAsync(Dictionary<string, string> options)
     {
-        if (!options.TryGetValue("out", out var outRoot) || outRoot == "true")
+        if (!options.TryGetValue("out", out var outRoot))
         {
             Console.Error.WriteLine("report needs --out <folder>.");
             return 2;

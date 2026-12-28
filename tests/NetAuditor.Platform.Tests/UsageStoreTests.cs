@@ -116,6 +116,42 @@ public sealed class UsageStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_connection_that_could_not_be_evaluated_is_evaluated_later_and_never_changed_back()
+    {
+        using var store = HistoryStore.Open(Db, secureDirectory: false);
+        var p = new ProcessKey(5, T0);
+        long pid = store.UpsertProcess(new ProcessRecord { Key = p, ImagePath = @"C:\app\x.exe" }, "", T0);
+        void Write(MatchOutcome outcome, params RuleCreditEntry[] credits) => store.WriteBatch([new FlowRow(
+            new FlowSnapshot(1, p, new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.10"), 50000, IPAddress.Parse("203.0.113.5"), 443),
+                FlowDirection.Outbound, DirectionBasis.ObservedHandshake, T0, T0, 1, 1, false, false), pid, @"C:\app\x.exe", "", null, NetAuditor.Core.Dns.HostnameSource.Unknown)
+            { Evaluation = new FlowEvaluation(FirewallProfiles.Private, new FlowMatch(outcome, [.. credits], "x", null)) }], [], []);
+        var q = new HistoryQueries(Db);
+        Write(MatchOutcome.NotEvaluated);
+        Assert.Empty(q.RuleTraffic("{web}", T0.AddDays(-1), 10));
+        Write(MatchOutcome.AllowedByRule, new RuleCreditEntry("{web}", RuleCredit.Sole));
+        Assert.Single(q.RuleTraffic("{web}", T0.AddDays(-1), 10));
+        Write(MatchOutcome.NotEvaluated);
+        Write(MatchOutcome.AllowedByRule, new RuleCreditEntry("{other}", RuleCredit.Sole));
+        Assert.Single(q.RuleTraffic("{web}", T0.AddDays(-1), 10));
+        Assert.Empty(q.RuleTraffic("{other}", T0.AddDays(-1), 10));
+    }
+
+    [Fact]
+    public void Retention_removes_old_processes_that_were_never_seen_to_end()
+    {
+        using var store = HistoryStore.Open(Db, secureDirectory: false);
+        ProcessRecord Process(int pid, int daysAgo, ProcessKey? parent = null) => new() { Key = new ProcessKey(pid, T0.AddDays(-daysAgo)), ImagePath = "p" + pid, ParentKey = parent, ParentPid = parent?.Pid ?? 0 };
+        store.UpsertProcess(Process(1, 50), "", T0.AddDays(-50));
+        store.UpsertProcess(Process(2, 50), "", T0.AddDays(-50));
+        long child = store.UpsertProcess(Process(3, 1, new ProcessKey(2, T0.AddDays(-50))), "", T0.AddDays(-1));
+        store.WriteBatch([new FlowRow(new FlowSnapshot(1, new ProcessKey(3, T0.AddDays(-1)),
+            new FlowEndpoints(TransportProtocol.Tcp, IPAddress.Parse("192.168.1.10"), 50000, IPAddress.Parse("203.0.113.5"), 443),
+            FlowDirection.Outbound, DirectionBasis.ObservedHandshake, T0.AddDays(-1), T0, 1, 1, false, false), child, "p3", "", null, NetAuditor.Core.Dns.HostnameSource.Unknown)], [], []);
+        Assert.Equal(1, store.ApplyRetention(T0, TimeSpan.FromDays(30), TimeSpan.FromDays(365)).Processes);
+        Assert.Equal([2, 3], new HistoryQueries(Db).Processes(10).Select(r => r.Pid).Order());
+    }
+
+    [Fact]
     public void Rule_applications_are_totalled_over_all_matching_traffic_and_traffic_can_be_narrowed_to_one_program()
     {
         using (var store = HistoryStore.Open(Db, secureDirectory: false))

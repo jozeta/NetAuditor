@@ -19,14 +19,18 @@ public sealed partial class BlockedPage : Page, IAppPage
 
     public void FocusSearch() => SearchBox.Focus(FocusState.Keyboard);
 
+    private int _load;
+
     public async Task RefreshAsync()
     {
+        int version = ++_load;
         ErrorBar.IsOpen = false;
         try
         {
             var hours = int.Parse((string)((ComboBoxItem)RangeBox.SelectedItem).Tag, CultureInfo.InvariantCulture);
             var rows = await App.Data.BlockedAsync(TimeSpan.FromHours(hours), CancellationToken.None);
-            var intended = new HashSet<string>(RulesetStore.Load(out _).IntentionallyBlocked, StringComparer.Ordinal);
+            if (version != _load) return; // another range was chosen meanwhile
+            var intended = new HashSet<string>(RulesetStore.Load().IntentionallyBlocked, StringComparer.Ordinal);
             // Repeated entries (same program, direction, protocol and remote end) are shown once, newest first.
             _all = [.. rows.GroupBy(b => NetAuditor.Core.Ruleset.RulesetProject.BlockedKey(b.AppPath, b.Direction, b.Protocol, b.RemoteEndpoint))
                 .Select(g => new BlockedItem(g.MaxBy(b => b.TimeUtc)!, g.Count(), intended.Contains(g.Key)))
@@ -35,6 +39,7 @@ public sealed partial class BlockedPage : Page, IAppPage
         }
         catch (DataUnavailableException ex)
         {
+            if (version != _load) return;
             ErrorBar.Message = ex.Message;
             ErrorBar.IsOpen = true;
         }

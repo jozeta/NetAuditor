@@ -7,7 +7,17 @@ namespace NetAuditor.Core.Planning;
 public sealed record HistoryFlow(
     string? Program, string? Service, RuleDirection Direction, int Protocol, IPAddress? RemoteAddress, int? RemotePort, int? LocalPort,
     FirewallProfiles Profile, string? PackageSid = null, long Count = 1, bool PathUnverified = false,
-    string? Hostname = null, DateTime? FirstSeenUtc = null, DateTime? LastSeenUtc = null);
+    string? Hostname = null, DateTime? FirstSeenUtc = null, DateTime? LastSeenUtc = null)
+{
+    /// <summary>
+    /// The service as the evaluator needs it: a name, "" for a program that is not a service, or null when not known. The
+    /// collector attributes services to every service process, so no service on a svchost connection means the
+    /// attribution failed, and on any other program that it is not a service. Several candidates are not a name either.
+    /// </summary>
+    public string? EvaluatedService =>
+        Service is { Length: > 0 } s ? s.StartsWith(Processes.ServiceAttribution.AmbiguousPrefix, StringComparison.Ordinal) ? null : s
+        : Program is null || Processes.ProcessServices.IsServiceHost(Program) ? null : "";
+}
 
 public enum DraftRelationKind
 {
@@ -84,7 +94,7 @@ public static class DraftChecker
             var q = new FlowQuery
             {
                 Direction = f.Direction, Profile = f.Profile, Protocol = f.Protocol, LocalPort = f.LocalPort, RemotePort = f.RemotePort,
-                RemoteAddress = f.RemoteAddress, ProgramPath = f.Program, ServiceName = f.Service, PackageSid = f.PackageSid,
+                RemoteAddress = f.RemoteAddress, ProgramPath = f.Program, ServiceName = f.EvaluatedService, PackageSid = f.PackageSid,
             };
             string? program = ProgramPaths.Normalize(f.Program, environment);
             switch (RuleEvaluator.Matches(rule, ruleProgram, q, program))

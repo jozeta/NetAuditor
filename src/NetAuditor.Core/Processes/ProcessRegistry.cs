@@ -63,7 +63,8 @@ public sealed class ProcessRegistry
         {
             if (!_byPid.TryGetValue(pid, out var list)) return;
             var record = list.Find(r => r.Key.CreateTimeUtc == createTimeUtc)
-                         ?? list.Find(r => r.ExitTimeUtc is null); // creation time unknown: newest live instance
+                         // Creation time unknown: the newest live instance, but never one that started after this exit.
+                         ?? list.Find(r => r.ExitTimeUtc is null && r.Key.CreateTimeUtc <= exitTimeUtc);
             if (record is not null) record.ExitTimeUtc = exitTimeUtc;
         }
     }
@@ -97,6 +98,23 @@ public sealed class ProcessRegistry
     {
         lock (_lock)
             return _byPid.Values.SelectMany(l => l).Where(r => r.ExitTimeUtc is null).ToList();
+    }
+
+    /// <summary>
+    /// Marks instances as exited whose PID is not in use any more. Their stop event was missed, or their start event was
+    /// forged: without this they would be kept for ever.
+    /// </summary>
+    /// <param name="snapshotUtc">A time just before <paramref name="runningPids"/> was read; later starts are left alone.</param>
+    public int MarkMissingExited(IReadOnlySet<int> runningPids, DateTime snapshotUtc)
+    {
+        ArgumentNullException.ThrowIfNull(runningPids);
+        int marked = 0;
+        lock (_lock)
+        {
+            foreach (var record in _byPid.Where(kv => !runningPids.Contains(kv.Key)).SelectMany(kv => kv.Value))
+                if (record.ExitTimeUtc is null && record.Key.CreateTimeUtc < snapshotUtc) { record.ExitTimeUtc = snapshotUtc; marked++; }
+        }
+        return marked;
     }
 
     /// <summary>Forgets instances that exited before <paramref name="olderThanUtc"/>.</summary>

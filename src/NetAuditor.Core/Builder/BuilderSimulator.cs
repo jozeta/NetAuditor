@@ -59,7 +59,7 @@ public sealed class BuilderReplay
             var q = new FlowQuery
             {
                 Direction = f.Direction, Profile = f.Profile, Protocol = f.Protocol, LocalPort = f.LocalPort, RemotePort = f.RemotePort,
-                RemoteAddress = f.RemoteAddress, ProgramPath = f.Program, ServiceName = ServiceOf(f), PackageSid = f.PackageSid,
+                RemoteAddress = f.RemoteAddress, ProgramPath = f.Program, ServiceName = f.EvaluatedService, PackageSid = f.PackageSid,
             };
             string key = ApplicationReview.KeyOf(f);
             if (!index.TryGetValue((q, key), out var c))
@@ -190,12 +190,6 @@ public sealed class BuilderReplay
             ? $"{protocol} to {remote}{(f.RemotePort is { } p ? $":{p}" : "")}"
             : $"{protocol} from {remote}{(f.LocalPort is { } lp ? $" on local port {lp}" : "")}";
     }
-
-    /// <summary>As in <see cref="RulesetSimulator"/>: no service on a svchost connection means the attribution failed.</summary>
-    private static string? ServiceOf(HistoryFlow f) =>
-        f.Service is { Length: > 0 } s ? s
-        : f.Program is not null && Path.GetFileName(f.Program).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) ? null
-        : f.Program is null ? null : "";
 
     private sealed class ScopeAcc
     {

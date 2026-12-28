@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using NetAuditor.Core.Assessment;
+using NetAuditor.Core.Firewall;
 using NetAuditor.Platform.Identity;
 
 namespace NetAuditor.Platform.Firewall;
@@ -17,6 +18,8 @@ public sealed class FileFactsProvider(FileIdentityReader identities) : IFileFact
     private const FileSystemRights WriteLike = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.Delete
         | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
 
+    private static readonly Func<string, string?> RuleEnvironment = ProgramPaths.WithoutPerUserVariables(Environment.GetEnvironmentVariable);
+
     private readonly ConcurrentDictionary<string, FileFacts?> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public FileFacts? Lookup(string path)
@@ -29,8 +32,10 @@ public sealed class FileFactsProvider(FileIdentityReader identities) : IFileFact
     {
         // Canonicalise first, then accept only local drive paths: nothing below touches a path by
         // name, so no network share (NTLM coercion) or link target is contacted, even elevated.
-        string expanded = Environment.ExpandEnvironmentVariables(rulePath.Trim().Trim('"'));
-        if (expanded.Contains('%', StringComparison.Ordinal)) return null;
+        // Per-user variables stay unresolved: the account this runs as (SYSTEM in the collector) has its own profile, and
+        // looking there would report a file as missing that exists in the user's profile.
+        string? expanded = ProgramPaths.Normalize(rulePath, RuleEnvironment);
+        if (expanded is null || expanded.Contains('%', StringComparison.Ordinal)) return null;
         string full;
         try { full = Path.GetFullPath(expanded); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }

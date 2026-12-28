@@ -71,6 +71,8 @@ netauditor report --out <folder> --redact all     # audit report with names and 
 netauditor help
 ```
 
+An option or value it does not understand is refused with exit code 2, never ignored. Exit code 1 means the command failed.
+
 ## How it is built
 
 | Project | Role | Runs as |

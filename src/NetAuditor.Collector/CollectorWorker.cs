@@ -34,6 +34,16 @@ public sealed class CollectorWorker(
     private readonly DnsCorrelator _dns = new();
     private readonly Dictionary<ProcessKey, long> _processRowIds = new();
     private readonly List<DnsObservation> _pendingDns = new();
+
+    // What is not written yet. Kept when a write fails (disk full, database locked) and written at the next flush. Each
+    // buffer is bounded; what does not fit is counted as lost.
+    private const int MaxPendingFlows = 200_000, MaxPendingDns = 100_000, MaxPendingBlocked = 50_000;
+    private readonly Dictionary<long, FlowSnapshot> _pendingFlows = [];
+    private readonly Dictionary<long, FlowEvaluation> _pendingEvaluations = [];
+    private readonly List<FlowHourlyDelta> _pendingDeltas = [];
+    private readonly List<FlowHourlyDelta> _uncredited = [];
+    private readonly List<(ProcessKey Process, DateTime ExitUtc)> _pendingExits = [];
+    private long _writeDrops, _flowsEvicted;
     // Identity is checked per process instance (by process row id), not per path: a binary
     // replaced at the same path must be hashed again.
     private readonly ConcurrentQueue<(long ProcessRowId, FileIdentity Identity)> _identities = new();
@@ -46,7 +56,9 @@ public sealed class CollectorWorker(
     public const string UnverifiedPrefix = "[unverified] ";
     private readonly FileIdentityReader _identityReader = new();
 
+    // By PID, for the DNS resolver check on the ETW thread and the listener list. Flows use _processServices.
     private volatile IReadOnlyDictionary<int, IReadOnlyList<string>> _services = new Dictionary<int, IReadOnlyList<string>>();
+    private readonly ProcessServices _processServices = new();
     private Dictionary<(int Pid, TransportProtocol, int LocalPort), string> _ownerModules = new();
 
     // ---- Phase 3: rule usage, changes, blocked traffic ----
@@ -69,6 +81,19 @@ public sealed class CollectorWorker(
     private DateTime? _lastSocketReadUtc;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await CollectAsync(stoppingToken); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            // Stopping the host here would look like a normal stop to the service control manager, which then does not
+            // restart the service. Ending the process with an error does start its recovery action.
+            log.LogCritical(ex, "The collector failed and ends; the service control manager restarts it.");
+            Environment.Exit(1);
+        }
+    }
+
+    private async Task CollectAsync(CancellationToken stoppingToken)
     {
         var started = DateTime.UtcNow;
         using var store = HistoryStore.Open(_o.DatabasePath, _o.SecureDataDirectory);
@@ -109,48 +134,56 @@ public sealed class CollectorWorker(
 
         var flushEvery = TimeSpan.FromSeconds(_o.FlushIntervalSeconds);
         var reconcileEvery = TimeSpan.FromSeconds(_o.ReconcileIntervalSeconds);
-        DateTime nextFlush = DateTime.UtcNow + flushEvery, nextReconcile = DateTime.UtcNow + reconcileEvery, nextRetention = DateTime.UtcNow;
+        // Scheduled on a clock that never jumps: a corrected system clock must not stop flushing for hours.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        TimeSpan nextFlush = flushEvery, nextReconcile = reconcileEvery, nextRetention = TimeSpan.Zero, nextRestart = TimeSpan.Zero, restartWait = TimeSpan.FromMinutes(1);
 
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
                 // Drain events until the next periodic task is due.
-                var wait = nextFlush - DateTime.UtcNow;
+                var wait = nextFlush - clock.Elapsed;
                 if (wait > TimeSpan.Zero)
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     timeout.CancelAfter(wait);
                     try
                     {
-                        while (await queue.Reader.WaitToReadAsync(timeout.Token))
-                            while (queue.Reader.TryRead(out var item)) Handle(item, aggregator);
+                        while (clock.Elapsed < nextFlush && await queue.Reader.WaitToReadAsync(timeout.Token))
+                            // Checked per event: a flood of events must not keep this from flushing, reporting or stopping.
+                            while (clock.Elapsed < nextFlush && !stoppingToken.IsCancellationRequested && queue.Reader.TryRead(out var item)) Handle(item, aggregator);
                     }
                     catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) { }
                 }
 
                 var now = DateTime.UtcNow;
                 Flush(store, aggregator, now);
-                nextFlush = now + flushEvery;
+                nextFlush = clock.Elapsed + flushEvery;
 
-                if (now >= nextReconcile)
+                if (clock.Elapsed >= nextReconcile)
                 {
+                    MarkMissingProcesses();
                     RefreshServices();
+                    if (etw.Health.State is not ("Running" or "Unavailable") && clock.Elapsed >= nextRestart)
+                    {
+                        restartWait = RestartEtw(etw) ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(Math.Min(30, restartWait.TotalMinutes * 2));
+                        nextRestart = clock.Elapsed + restartWait;
+                    }
                     ReconcileSockets(aggregator);
                     _registry.PruneExited(now - TimeSpan.FromMinutes(10));
+                    _processServices.Prune(key => _registry.Get(key) is not null);
                     etw.RefreshCounters();
                     PublishHealth(store, etw, aggregator, started, now);
-                    store.Heartbeat(runId, now);
+                    TryStore("Writing the heartbeat", () => store.Heartbeat(runId, now));
                     RecordObservation(store, etw, now);
-                    nextReconcile = now + reconcileEvery;
+                    nextReconcile = clock.Elapsed + reconcileEvery;
                 }
 
-                if (now >= nextRetention)
+                if (clock.Elapsed >= nextRetention)
                 {
-                    var removed = store.ApplyRetention(now, TimeSpan.FromDays(_o.DetailRetentionDays), TimeSpan.FromDays(30.44 * _o.SummaryRetentionMonths));
-                    if (removed.Flows + removed.Hourly + removed.Dns + removed.Processes > 0)
-                        log.LogInformation("Retention removed {Flows} flows, {Hourly} hourly rows, {Dns} DNS answers, {Processes} processes.", removed.Flows, removed.Hourly, removed.Dns, removed.Processes);
-                    nextRetention = now + TimeSpan.FromHours(1);
+                    TryStore("Applying the retention period", () => ApplyRetention(store, now));
+                    nextRetention = clock.Elapsed + TimeSpan.FromHours(1);
                 }
             }
         }
@@ -164,6 +197,51 @@ public sealed class CollectorWorker(
         }
         await identityTask.ContinueWith(_ => { }, TaskScheduler.Default);
         await monitorTask.ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    /// <summary>Runs one database write. A failure (disk full, database locked) is counted, logged and shown on the Coverage page; collecting goes on.</summary>
+    private void TryStore(string what, Action write)
+    {
+        try { write(); }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            _storeErrors++;
+            _lastStoreError = ex.Message;
+            log.LogError(ex, "{What} failed.", what);
+        }
+    }
+
+    private void ApplyRetention(HistoryStore store, DateTime now)
+    {
+        var removed = store.ApplyRetention(now, TimeSpan.FromDays(_o.DetailRetentionDays), TimeSpan.FromDays(30.44 * _o.SummaryRetentionMonths));
+        // Process rows may be gone: they are looked up, or stored again, when next needed.
+        _processRowIds.Clear();
+        if (removed.Flows + removed.Hourly + removed.Dns + removed.Processes > 0)
+            log.LogInformation("Retention removed {Flows} flows, {Hourly} hourly rows, {Dns} DNS answers, {Processes} processes.", removed.Flows, removed.Hourly, removed.Dns, removed.Processes);
+    }
+
+    /// <summary>Tries a new ETW session after the last one ended (for example stopped by another tool).</summary>
+    private bool RestartEtw(NetworkEtwSource etw)
+    {
+        try
+        {
+            etw.Restart();
+            log.LogWarning("The ETW session was started again. Traffic in between was seen only in the socket tables.");
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            log.LogError(ex, "The ETW session could not be started again.");
+            return false;
+        }
+    }
+
+    /// <summary>Ends the records of processes that no longer run although no stop event was seen for them.</summary>
+    private void MarkMissingProcesses()
+    {
+        var before = DateTime.UtcNow;
+        try { _registry.MarkMissingExited(ProcessInspector.Snapshot().Select(p => p.Pid).ToHashSet(), before); }
+        catch (System.ComponentModel.Win32Exception ex) { log.LogWarning(ex, "The process list could not be read."); }
     }
 
     private void Enqueue(Channel<object> queue, object item)
@@ -219,6 +297,9 @@ public sealed class CollectorWorker(
                 break;
             case ProcessStopEvent p:
                 _registry.MarkExited(p.Pid, p.CreateTimeUtc, p.ExitTimeUtc);
+                var exited = new ProcessKey(p.Pid, p.CreateTimeUtc);
+                // A process not stored yet is stored with its exit time.
+                if (_processRowIds.ContainsKey(exited)) _pendingExits.Add((exited, p.ExitTimeUtc));
                 break;
         }
     }
@@ -258,7 +339,12 @@ public sealed class CollectorWorker(
 
     private void RefreshServices()
     {
-        try { _services = ServiceMap.Read(); }
+        var before = DateTime.UtcNow;
+        try
+        {
+            _services = ServiceMap.Read();
+            _processServices.Update(_services, before, pid => _registry.Resolve(pid, before));
+        }
         catch (System.ComponentModel.Win32Exception ex) { log.LogWarning(ex, "Service map refresh failed; keeping the previous map."); }
     }
 
@@ -311,23 +397,29 @@ public sealed class CollectorWorker(
     private void Flush(HistoryStore store, FlowAggregator aggregator, DateTime now)
     {
         var result = aggregator.Flush(now);
+        _flowsEvicted += result.Evicted;
+        foreach (var flow in result.Changed) _pendingFlows[flow.FlowId] = flow;
+        _pendingDeltas.AddRange(result.HourlyDeltas);
+        _uncredited.AddRange(result.HourlyDeltas);
         var view = _monitor?.Current;
-        try { ProcessRuleChanges(store, view, now); }
-        catch (Microsoft.Data.Sqlite.SqliteException ex) { _storeErrors++; _lastStoreError = ex.Message; log.LogError(ex, "Writing rule changes failed."); }
+        TryStore("Writing rule changes", () => ProcessRuleChanges(store, view, now));
+        // A service that has just started is not in the list yet. Its traffic is evaluated once, so read the list first.
+        if (_pendingFlows.Values.Any(f => !_flowMatches.ContainsKey(f.FlowId) && _processServices.IsStaleFor(f.Process))) RefreshServices();
         try
         {
-            var rows = new List<FlowRow>(result.Changed.Count);
-            foreach (var flow in result.Changed)
+            var rows = new List<FlowRow>(_pendingFlows.Count);
+            foreach (var flow in _pendingFlows.Values)
             {
                 long processRowId = EnsureProcessStored(store, flow.Process, now);
                 var record = _registry.Get(flow.Process);
-                var hosted = _services.GetValueOrDefault(flow.Process.Pid) ?? [];
+                var known = _processServices.Of(flow.Process, record?.ExitTimeUtc, record?.ImagePath);
+                var hosted = known ?? [];
                 var service = ServiceAttribution.Resolve(
                     hosted,
                     _ownerModules.GetValueOrDefault((flow.Process.Pid, flow.Endpoints.Protocol, flow.Endpoints.LocalPort)));
                 var host = AddressDecoding.IsLocalOnly(flow.Endpoints.RemoteAddress)
                     ? HostnameResult.None
-                    : _dns.Lookup(flow.Endpoints.RemoteAddress, flow.Process.Pid, flow.FirstSeenUtc);
+                    : _dns.Lookup(flow.Endpoints.RemoteAddress, flow.Process.Pid, flow.Process.IsUnknown ? null : flow.Process.CreateTimeUtc, flow.FirstSeenUtc);
                 // The hourly summaries group by this label: an event-only path is labelled so that it
                 // never merges with traffic of the verified program at the same path.
                 string appLabel = record?.ImagePath is { } image
@@ -336,16 +428,24 @@ public sealed class CollectorWorker(
                 rows.Add(new FlowRow(flow, processRowId, appLabel,
                     service.Display, host.Candidates.Count > 0 ? host.Display : null, host.Source)
                 {
-                    Evaluation = Evaluate(flow, record, service, hosted, appLabel, view, now),
+                    Evaluation = Evaluate(flow, record, service, known, appLabel, view, now),
                 });
             }
-            CreditBytes(result.HourlyDeltas);
-            foreach (var flow in result.Changed.Where(f => f.Closed)) _flowMatches.Remove(flow.FlowId);
+            CreditBytes(_uncredited);
+            _uncredited.Clear();
             foreach (var stale in _flowMatches.Where(kv => now - kv.Value.Seen > TimeSpan.FromHours(6)).Select(kv => kv.Key).ToList()) _flowMatches.Remove(stale);
             DrainBlocked(view);
-            store.WriteBatch(rows, result.HourlyDeltas, _pendingDns);
+            store.WriteBatch(rows, _pendingDeltas, _pendingDns);
+            foreach (var flow in _pendingFlows.Values.Where(f => f.Closed)) _flowMatches.Remove(flow.FlowId);
+            _pendingFlows.Clear();
+            _pendingEvaluations.Clear();
+            _pendingDeltas.Clear();
             _pendingDns.Clear();
-            _pendingUsage.AddRange(_usage.Drain());
+            foreach (var (process, exitUtc) in _pendingExits)
+                if (_processRowIds.TryGetValue(process, out long exitedRow)) store.SetProcessExit(exitedRow, exitUtc);
+            _pendingExits.Clear();
+            // Drained only when the last one was written: until then the accumulator goes on merging.
+            if (_pendingUsage.Count == 0) _pendingUsage.AddRange(_usage.Drain());
             store.WriteUsage(_pendingUsage);
             _pendingUsage.Clear();
             store.WriteBlocked(_pendingBlocked);
@@ -362,7 +462,30 @@ public sealed class CollectorWorker(
             // Never swallowed silently: counted, logged and shown on the Coverage page.
             _storeErrors++;
             _lastStoreError = ex.Message;
-            log.LogError(ex, "Writing {Count} flows failed.", result.Changed.Count);
+            log.LogError(ex, "Writing {Count} flows failed; they are kept and written at the next flush.", _pendingFlows.Count);
+            LimitPending();
+        }
+    }
+
+    /// <summary>Bounds what is kept while the database cannot be written. What is dropped is counted as lost, never silent.</summary>
+    private void LimitPending()
+    {
+        if (_pendingFlows.Count > MaxPendingFlows || _pendingDeltas.Count > 2 * MaxPendingFlows)
+        {
+            _writeDrops += _pendingFlows.Count;
+            foreach (var flow in _pendingFlows.Values.Where(f => f.Closed)) _flowMatches.Remove(flow.FlowId);
+            _pendingFlows.Clear();
+            _pendingEvaluations.Clear();
+            _pendingDeltas.Clear();
+            _uncredited.Clear();
+        }
+        _writeDrops += DropOldest(_pendingDns, MaxPendingDns) + DropOldest(_pendingBlocked, MaxPendingBlocked) + DropOldest(_pendingExits, MaxPendingFlows);
+
+        static int DropOldest<T>(List<T> list, int max)
+        {
+            int over = Math.Max(0, list.Count - max);
+            list.RemoveRange(0, over);
+            return over;
         }
     }
 
@@ -377,18 +500,19 @@ public sealed class CollectorWorker(
         {
             var p = _registry.Get(pk);
             if (p is null) break;
-            _processRowIds[pk] = store.UpsertProcess(p, ServicesOf(pk.Pid), now);
+            _processRowIds[pk] = store.UpsertProcess(p, ServicesOf(pk), now);
             RequestIdentity(_processRowIds[pk], pk, p.ImagePath);
             parent = p.ParentKey;
         }
 
-        id = store.UpsertProcess(record, ServicesOf(key.Pid), now);
+        id = store.UpsertProcess(record, ServicesOf(key), now);
         _processRowIds[key] = id;
         RequestIdentity(id, key, record.ImagePath);
         return id;
     }
 
-    private string ServicesOf(int pid) => _services.TryGetValue(pid, out var s) ? string.Join(',', s) : "";
+    private string ServicesOf(ProcessKey process) =>
+        _registry.Get(process) is { } record && _processServices.Of(process, record.ExitTimeUtc, record.ImagePath) is { } s ? string.Join(',', s) : "";
 
     private void RequestIdentity(long processRowId, ProcessKey process, string? path)
     {
@@ -411,7 +535,7 @@ public sealed class CollectorWorker(
                     // path as its image. Recorded as a path match only: it does not prove the content.
                     var identity = _identityReader.Read(path, pinnedPath =>
                         ProcessInspector.ImagePathIfSameInstance(process.Pid, process.CreateTimeUtc, ProcessRegistry.StartTimeTolerance) is { } running
-                        && string.Equals(running, pinnedPath, StringComparison.OrdinalIgnoreCase));
+                        && string.Equals(running, pinnedPath, StringComparison.OrdinalIgnoreCase), ct);
                     if (identity is null) continue;
                     if (identity.Signature == SignatureStatus.Error) Interlocked.Increment(ref _identityErrors);
                     _identities.Enqueue((rowId, identity));
@@ -438,6 +562,9 @@ public sealed class CollectorWorker(
                 h.ProcessDetail ?? "Errors = process starts that carried no image name."),
             new("Event queue", Interlocked.Read(ref _queueDrops) == 0 ? "OK" : "Dropping", null, 0, Interlocked.Read(ref _queueDrops), 0,
                 $"Capacity {_o.EventQueueCapacity}; dropped events are counted as lost."),
+            new("Flow table", _flowsEvicted == 0 ? "OK" : "Degraded", null, aggregator.ActiveCount, 0, _flowsEvicted, _flowsEvicted == 0
+                ? "Connections being followed now."
+                : "Errors = connections closed early because too many were open at once; one that went on is listed as a new connection."),
             new("Socket tables", _socketErrors == 0 ? "OK" : "Degraded", _lastSocketReadUtc, _socketReads, 0, _socketErrors, _lastSocketError),
             new("Process attribution", Interlocked.Read(ref _impossibleStarts) == 0 ? "OK" : "Suspicious", null, _registry.Count, 0, Interlocked.Read(ref _unattributed),
                 Interlocked.Read(ref _impossibleStarts) == 0
@@ -450,7 +577,7 @@ public sealed class CollectorWorker(
                 (view is null ? "Firewall rules not read yet. " : "")
                 + $"Errors = connections not evaluated (unknown direction or network profile). {Interlocked.Read(ref _disagreements)} observed connections that the evaluation says would be blocked. "
                 + $"{Interlocked.Read(ref _notFiltered)} loopback connections (not filtered by Windows Firewall rules)."),
-            new("History store", _storeErrors == 0 && _o.DataDirectoryWarning is null ? "OK" : "Degraded", now, 0, 0, _storeErrors,
+            new("History store", _storeErrors == 0 && _o.DataDirectoryWarning is null ? "OK" : "Degraded", now, 0, _writeDrops, _storeErrors,
                 _lastStoreError ?? _o.DataDirectoryWarning),
         };
         if (_monitor is not null) rows.AddRange(_monitor.Health);
@@ -462,12 +589,12 @@ public sealed class CollectorWorker(
     // ---- Phase 3: rule usage ----------------------------------------------------------------
 
     /// <summary>Evaluates a flow once, the first time it is written, against the rules current at that moment.</summary>
-    private FlowEvaluation? Evaluate(FlowSnapshot flow, ProcessRecord? record, ServiceAttribution service, IReadOnlyCollection<string> hostedServices, string appLabel, FirewallView? view, DateTime now)
+    private FlowEvaluation? Evaluate(FlowSnapshot flow, ProcessRecord? record, ServiceAttribution service, IReadOnlyCollection<string>? hostedServices, string appLabel, FirewallView? view, DateTime now)
     {
         if (_flowMatches.TryGetValue(flow.FlowId, out var known))
         {
             _flowMatches[flow.FlowId] = known with { Seen = now };
-            return null;
+            return _pendingEvaluations.GetValueOrDefault(flow.FlowId); // set only while its first write has not succeeded
         }
         if (view is null) return null; // evaluated at a later flush, once the rules are read
         var resolution = view.Network.Resolve(flow.Endpoints.LocalAddress);
@@ -486,21 +613,28 @@ public sealed class CollectorWorker(
                 RemoteAddress = flow.Endpoints.RemoteAddress, RemotePort = flow.Endpoints.RemotePort,
                 // A path known only from an ETW event can be forged by any running program: unknown for evaluation.
                 ProgramPath = record is { PathFromEventOnly: false } ? record.ImagePath : null,
-                // Exact service name; "" = not a service; null = ambiguous (the evaluator answers Unknown).
-                ServiceName = service.Kind switch { ServiceAttributionKind.Exact => service.Services[0], ServiceAttributionKind.None => "", _ => null },
-                HostedServices = hostedServices,
-                PackageSid = record?.PackageFamilyName is { } pfn ? NetAuditor.Platform.Firewall.NetworkContextReader.PackageSid(pfn) : null,
+                // Exact service name; "" = not a service; null = ambiguous or not known (the evaluator answers Unknown).
+                ServiceName = service.Kind switch { ServiceAttributionKind.Exact => service.Services[0], ServiceAttributionKind.None when hostedServices is not null => "", _ => null },
+                HostedServices = hostedServices ?? [],
+                // "" = not packaged, known only for a process that was inspected while it ran.
+                PackageSid = record?.PackageFamilyName is { } pfn ? NetAuditor.Platform.Firewall.NetworkContextReader.PackageSid(pfn)
+                    : record is { PathFromEventOnly: false, ImagePath: not null } ? "" : null,
                 InterfaceType = resolution.InterfaceType, InterfaceAlias = resolution.InterfaceAlias,
                 AppLabel = appLabel,
             };
             match = FlowRuleMatcher.Match(view.Evaluator, observed);
             _usage.Add(observed, match, id => view.HashByRule.GetValueOrDefault(id));
         }
-        if (match.Outcome == MatchOutcome.NotEvaluated) Interlocked.Increment(ref _notEvaluated);
+        if (match.Outcome == MatchOutcome.NotEvaluated)
+        {
+            // Its direction or network profile may be known at a later flush: try again then, and count it when it ends.
+            if (flow.Closed && !_pendingEvaluations.ContainsKey(flow.FlowId)) Interlocked.Increment(ref _notEvaluated);
+            return _pendingEvaluations[flow.FlowId] = new FlowEvaluation(resolution.Profile, match);
+        }
         if (match.Outcome == MatchOutcome.NotFiltered) Interlocked.Increment(ref _notFiltered);
         if (match.Outcome == MatchOutcome.Disagreement) Interlocked.Increment(ref _disagreements);
         _flowMatches[flow.FlowId] = (match, view.HashByRule, now);
-        return new FlowEvaluation(resolution.Profile, match);
+        return _pendingEvaluations[flow.FlowId] = new FlowEvaluation(resolution.Profile, match);
     }
 
     private void CreditBytes(IReadOnlyList<FlowHourlyDelta> deltas)
@@ -564,12 +698,15 @@ public sealed class CollectorWorker(
     private void RecordObservation(HistoryStore store, NetworkEtwSource etw, DateTime now)
     {
         int seconds = (int)Math.Clamp((now - _lastObservation).TotalSeconds, 0, 3600);
-        long lost = etw.Health.EventsLost + Interlocked.Read(ref _queueDrops);
+        long lost = etw.Health.EventsLost + Interlocked.Read(ref _queueDrops) + _writeDrops;
+        // Without the ETW session only the socket tables are read: UDP and short connections are missed. How many is not
+        // known, so the interval counts as at least one lost event. No rule is then called unused on the strength of it.
+        long unobserved = etw.Health.State == "Running" ? 0 : 1;
         try
         {
             long blockedLost = _monitor?.BlockedDropped ?? 0;
             store.AddObservation(DateOnly.FromDateTime(now), seconds, _monitor?.Current?.Network.ActiveProfiles ?? FirewallProfiles.None,
-                Math.Max(0, lost - _lostAtLastObservation),
+                Math.Max(0, lost - _lostAtLastObservation) + unobserved,
                 blockedSeconds: _monitor?.BlockedTrafficObserved == true ? seconds : 0,
                 blockedLost: Math.Max(0, blockedLost - _blockedLostAtLastObservation));
             _blockedLostAtLastObservation = blockedLost;

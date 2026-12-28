@@ -208,6 +208,14 @@ public sealed partial class HistoryQueries
             """;
         cmd.Parameters.AddWithValue("$since", HistoryStore.Ms(sinceUtc));
         cmd.Parameters.AddWithValue("$limit", limit);
+        // The history holds package family names; firewall rules name packages by SID.
+        var packageSids = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        string? PackageSid(string? family, bool unverified)
+        {
+            if (family is null) return unverified ? null : ""; // "" = not packaged: known, as the process was inspected
+            if (!packageSids.TryGetValue(family, out var sid)) packageSids[family] = sid = Platform.Firewall.NetworkContextReader.PackageSid(family);
+            return sid;
+        }
         var rows = new List<HistoryFlow>();
         using var r = cmd.ExecuteReader();
         while (r.Read())
@@ -216,7 +224,7 @@ public sealed partial class HistoryQueries
             // An unparseable stored address stays unknown (null): the evaluator then treats address conditions as Unknown.
             var remote = System.Net.IPAddress.TryParse(r.GetString(4), out var parsed) ? parsed : null;
             rows.Add(new HistoryFlow(S(r, 0), S(r, 1), direction, r.GetInt32(3), remote, r.GetInt32(5), r.GetInt32(6),
-                (FirewallProfiles)r.GetInt32(7), S(r, 8), r.GetInt64(9), r.GetInt64(10) == 1,
+                (FirewallProfiles)r.GetInt32(7), PackageSid(S(r, 8), r.GetInt64(10) == 1), r.GetInt64(9), r.GetInt64(10) == 1,
                 S(r, 11), HistoryStore.FromMs(r.GetInt64(12)), HistoryStore.FromMs(r.GetInt64(13))));
         }
         return rows;

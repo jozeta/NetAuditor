@@ -110,7 +110,7 @@ public class FileIdentityTests
     [Fact]
     public void Windows_binary_is_valid_and_published_by_Microsoft()
     {
-        var id = new FileIdentityReader().Read(Cmd)!;
+        var id = new FileIdentityReader().Read(Cmd, cancellation: TestContext.Current.CancellationToken)!;
         Assert.Equal(SignatureStatus.Valid, id.Signature);
         Assert.Contains("Microsoft", id.Publisher, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(64, id.Sha256!.Length);
@@ -124,7 +124,7 @@ public class FileIdentityTests
         File.WriteAllBytes(path, new byte[4096]);
         try
         {
-            var id = new FileIdentityReader().Read(path)!;
+            var id = new FileIdentityReader().Read(path, cancellation: TestContext.Current.CancellationToken)!;
             Assert.Equal(SignatureStatus.NotSigned, id.Signature);
             Assert.Null(id.Publisher);
         }
@@ -140,7 +140,7 @@ public class FileIdentityTests
             : Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..", "dotnet.exe");
         source = Path.GetFullPath(source);
         Assert.True(File.Exists(source), $"expected a signed dotnet.exe at {source}");
-        Assert.Equal(SignatureStatus.Valid, new FileIdentityReader().Read(source)!.Signature);
+        Assert.Equal(SignatureStatus.Valid, new FileIdentityReader().Read(source, cancellation: TestContext.Current.CancellationToken)!.Signature);
 
         string copy = Path.Combine(Path.GetTempPath(), $"na-tampered-{Guid.NewGuid():N}.exe");
         var bytes = File.ReadAllBytes(source);
@@ -148,7 +148,7 @@ public class FileIdentityTests
         File.WriteAllBytes(copy, bytes);
         try
         {
-            var id = new FileIdentityReader().Read(copy)!;
+            var id = new FileIdentityReader().Read(copy, cancellation: TestContext.Current.CancellationToken)!;
             Assert.Equal(SignatureStatus.Invalid, id.Signature);
             Assert.Contains("BAD_DIGEST", id.SignatureDetail, StringComparison.Ordinal);
         }
@@ -161,14 +161,14 @@ public class FileIdentityTests
         // The test host apphost is a real PE built locally and never signed.
         string host = Path.Combine(AppContext.BaseDirectory, "NetAuditor.Platform.Tests.exe");
         Assert.True(File.Exists(host));
-        Assert.Equal(SignatureStatus.NotSigned, new FileIdentityReader().Read(host)!.Signature);
+        Assert.Equal(SignatureStatus.NotSigned, new FileIdentityReader().Read(host, cancellation: TestContext.Current.CancellationToken)!.Signature);
     }
 
     [Fact]
     public void Network_path_is_never_opened()
     {
         // Opening a UNC path as SYSTEM would authenticate the computer account to that server.
-        var id = new FileIdentityReader().Read(@"\\192.0.2.1\share\app.exe")!;
+        var id = new FileIdentityReader().Read(@"\\192.0.2.1\share\app.exe", cancellation: TestContext.Current.CancellationToken)!;
         Assert.Equal(SignatureStatus.NotChecked, id.Signature);
         Assert.Null(id.Sha256);
         Assert.Contains("network", id.SignatureDetail, StringComparison.OrdinalIgnoreCase);
@@ -188,7 +188,7 @@ public class FileIdentityTests
             { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory, RedirectStandardOutput = true };
             using (var p = Process.Start(psi)!) p.WaitForExit();
             Assert.True(Directory.Exists(link));
-            var id = new FileIdentityReader().Read(Path.Combine(link, "x.exe"))!;
+            var id = new FileIdentityReader().Read(Path.Combine(link, "x.exe"), cancellation: TestContext.Current.CancellationToken)!;
             Assert.Equal(SignatureStatus.NotChecked, id.Signature);
             Assert.Contains("link", id.SignatureDetail, StringComparison.OrdinalIgnoreCase);
         }
@@ -207,13 +207,13 @@ public class FileIdentityTests
         try
         {
             File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), path);
-            var first = reader.Read(path)!;
+            var first = reader.Read(path, cancellation: TestContext.Current.CancellationToken)!;
             var stamp = File.GetLastWriteTimeUtc(path);
             var bytes = File.ReadAllBytes(path);
             bytes[bytes.Length / 2] ^= 0xFF; // same size, same timestamp: only the content differs
             File.WriteAllBytes(path, bytes);
             File.SetLastWriteTimeUtc(path, stamp);
-            var second = reader.Read(path)!;
+            var second = reader.Read(path, cancellation: TestContext.Current.CancellationToken)!;
             Assert.NotEqual(first.Sha256, second.Sha256);
         }
         finally { File.Delete(path); }
@@ -228,7 +228,7 @@ public class FileIdentityTests
         {
             using (var writer = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
             {
-                var id = new FileIdentityReader().Read(path)!;
+                var id = new FileIdentityReader().Read(path, cancellation: TestContext.Current.CancellationToken)!;
                 Assert.Equal(SignatureStatus.Error, id.Signature);
                 Assert.NotNull(id.Sha256);
             }
@@ -246,12 +246,27 @@ public class FileIdentityTests
         Assert.Equal(Environment.ProcessPath, image, ignoreCase: true);
         Assert.Null(ProcessInspector.ImagePathIfSameInstance(me.Id, start.AddSeconds(-10), tolerance)); // a reused PID
 
-        var id = new FileIdentityReader().Read(image, pinned => string.Equals(pinned, image, StringComparison.OrdinalIgnoreCase))!;
+        var id = new FileIdentityReader().Read(image, pinned => string.Equals(pinned, image, StringComparison.OrdinalIgnoreCase), TestContext.Current.CancellationToken)!;
         Assert.True(id.PathMatchesRunningProcess);
     }
 
     [Fact]
-    public void Missing_file_returns_null() => Assert.Null(new FileIdentityReader().Read(@"C:\does\not\exist.exe"));
+    public void A_file_above_the_size_limit_is_reported_as_not_checked()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "na-size-" + Guid.NewGuid().ToString("N") + ".exe");
+        File.WriteAllBytes(path, new byte[2 * 1024 * 1024]);
+        try
+        {
+            var small = new FileIdentityReader { MaxFileBytes = 1024 * 1024 }.Read(path, cancellation: TestContext.Current.CancellationToken)!;
+            Assert.True(string.IsNullOrEmpty(small.Sha256));
+            Assert.Contains("larger than 1 MB", small.SignatureDetail, StringComparison.Ordinal);
+            Assert.NotEqual(SignatureStatus.Valid, small.Signature);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Missing_file_returns_null() => Assert.Null(new FileIdentityReader().Read(@"C:\does\not\exist.exe", cancellation: TestContext.Current.CancellationToken));
 }
 
 internal static unsafe partial class NativeDosDevice

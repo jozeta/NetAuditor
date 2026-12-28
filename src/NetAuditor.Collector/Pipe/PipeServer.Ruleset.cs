@@ -176,13 +176,14 @@ public sealed partial class PipeServer
     private DriftStateInfo DriftState()
     {
         var view = RulesetView();
-        var current = DriftBaseline.Take(view.Snapshot.Rules, view.Snapshot.Profiles, _queries.FileIdentities().Values, DateTime.UtcNow);
+        // Dated by when the rules were read, not by now: the app must be able to tell a view from before its change.
+        var current = DriftBaseline.Take(view.Snapshot.Rules, view.Snapshot.Profiles, _queries.FileIdentities().Values, view.ReadUtc);
         return new DriftStateInfo(current, [.. UsageFacts().Values]);
     }
 
     /// <summary>Usage per rule, in the form the ruleset logic needs.</summary>
     private Dictionary<string, RuleUseFacts> UsageFacts() =>
-        RuleUsage([]).ToDictionary(u => u.RuleId, u => new RuleUseFacts(u.RuleId, u.Class, u.SoleFlows + u.SharedFlows + u.PossibleFlows, u.LastUseUtc,
+        RuleUsage([]).DistinctBy(u => u.RuleId, StringComparer.OrdinalIgnoreCase).ToDictionary(u => u.RuleId, u => new RuleUseFacts(u.RuleId, u.Class, u.SoleFlows + u.SharedFlows + u.PossibleFlows, u.LastUseUtc,
             u.DisableSuggested, u.RareEventWarning, [.. u.Ports], u.DetailTruncated), StringComparer.OrdinalIgnoreCase);
 
     private const long MaxRecordBytes = 8 * 1024 * 1024;

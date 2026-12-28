@@ -6,7 +6,7 @@ using NetAuditor.Core.Changes;
 namespace NetAuditor.App.Services;
 
 /// <summary>How a request to RuleHelper ended, as far as the app can tell.</summary>
-public enum HelperOutcome { Applied, AppliedWithProblems, NotApplied, Cancelled, Unavailable }
+public enum HelperOutcome { Applied, AppliedWithProblems, NotApplied, Cancelled, Unavailable, Unknown }
 
 public sealed record HelperResult(HelperOutcome Outcome, string Message);
 
@@ -71,7 +71,8 @@ public sealed class ChangeService
             {
                 0 => new HelperResult(HelperOutcome.Applied, "The change was applied and verified."),
                 2 => new HelperResult(HelperOutcome.AppliedWithProblems, "The change was applied with problems. See the Changes page."),
-                _ => new HelperResult(HelperOutcome.NotApplied, "Nothing was changed."),
+                1 => new HelperResult(HelperOutcome.NotApplied, "Nothing was changed."),
+                var code => new HelperResult(HelperOutcome.Unknown, $"RuleHelper ended unexpectedly (code {code}). It is not known whether the change was made: see the Changes page."),
             };
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223) // ERROR_CANCELLED: the UAC prompt was declined
@@ -85,7 +86,7 @@ public sealed class ChangeService
         finally
         {
             try { File.Delete(file); }
-            catch (IOException) { } // a leftover pending file is harmless; it is overwritten by ID next time
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // a leftover pending file is harmless; it is overwritten by ID next time
         }
     }
 

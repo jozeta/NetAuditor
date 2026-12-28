@@ -66,7 +66,7 @@ public sealed partial class MainWindow : Window
             if (!App.IsSynthetic)
             {
                 _blockedTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
-                _blockedTimer.Tick += async (_, _) => await NotifyNewlyBlockedAsync();
+                _blockedTimer.Tick += async (_, _) => await App.Guard(NotifyNewlyBlockedAsync);
                 _blockedTimer.Start();
             }
         }
@@ -126,7 +126,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var rows = await App.Data.BlockedAsync(TimeSpan.FromMinutes(30), CancellationToken.None);
-            var project = Services.RulesetStore.Load(out _);
+            var project = Services.RulesetStore.Load();
             var intended = new HashSet<string>(project.IntentionallyBlocked, StringComparer.Ordinal);
             var known = new HashSet<string>(project.NotifiedBlockedApps, StringComparer.OrdinalIgnoreCase);
             var fresh = rows.Where(r => !string.IsNullOrEmpty(r.AppPath) && !known.Contains(r.AppPath!)
@@ -135,7 +135,7 @@ public sealed partial class MainWindow : Window
             if (fresh.Count == 0) return;
             Services.RulesetStore.Update(p => p with { NotifiedBlockedApps = [.. p.NotifiedBlockedApps.Concat(fresh).Distinct(StringComparer.OrdinalIgnoreCase)] });
             string names = string.Join(", ", fresh.Take(3).Select(ViewModels.Format.FileName)) + (fresh.Count > 3 ? $" and {fresh.Count - 3} more" : "");
-            _trayIcon.Notify("Blocked by the firewall", $"{names} tried to connect and was blocked. See the Blocked page.");
+            _trayIcon.Notify("Blocked by the firewall", $"Traffic of {names} was blocked. See the Blocked page.");
         }
         catch (Exception e) when (e is Services.DataUnavailableException or IOException or UnauthorizedAccessException)
         {
@@ -249,7 +249,8 @@ public sealed partial class MainWindow : Window
         ExitApp();
     }
 
-    private void ShowFromTray()
+    /// <summary>Brings the window back, from the notification area or when the app is started a second time.</summary>
+    public void ShowFromTray()
     {
         AppWindow.Show();
         Activate();

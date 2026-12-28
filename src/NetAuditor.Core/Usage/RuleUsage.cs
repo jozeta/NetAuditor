@@ -238,7 +238,7 @@ public static class RuleUsageClassifier
 
         if (usage is { SoleFlows: > 0 })
         {
-            reasons.Add($"{usage.SoleFlows} connections were evaluated as allowed by this rule alone.");
+            reasons.Add($"{usage.SoleFlows} connections were evaluated as {(rule.Action == RuleAction.Block ? "blocked" : "allowed")} by this rule alone.");
             return Result(UsageClass.Used);
         }
         if (usage is { SharedFlows: > 0 })

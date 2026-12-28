@@ -162,12 +162,11 @@ public static class BuilderPlanner
             else
                 foreach (var d in rule.Destinations)
                 {
-                    if (d.Trim() is "Any" or "any" or "*")
+                    try
                     {
-                        problems.Add(new(DraftProblemLevel.Error, "Destinations", "Use the scope \"Everywhere\" instead of \"Any\"."));
-                        continue;
+                        if (AddressSet.Parse([d]).IsAny) // blank text means any too
+                            problems.Add(new(DraftProblemLevel.Error, "Destinations", string.IsNullOrWhiteSpace(d) ? "A destination is blank." : "Use the scope \"Everywhere\" instead of \"Any\"."));
                     }
-                    try { AddressSet.Parse([d]); }
                     catch (FormatException) { problems.Add(new(DraftProblemLevel.Error, "Destinations", $"\"{d}\" is not an address, range or subnet.")); }
                 }
         }

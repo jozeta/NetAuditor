@@ -70,7 +70,8 @@ public sealed class ConnectionQuery
         {
             bool exclude = token.StartsWith('-') && token.Length > 1;
             string body = exclude ? token[1..] : token;
-            int colon = body.IndexOf(':', StringComparison.Ordinal);
+            // An IPv6 address has colons but is not "filter:value".
+            int colon = System.Net.IPAddress.TryParse(body, out _) ? -1 : body.IndexOf(':', StringComparison.Ordinal);
             string key = colon > 0 ? body[..colon].ToLowerInvariant() : "text";
             string value = colon > 0 ? body[(colon + 1)..] : body;
             if (colon > 0 && !Keys.Contains(key)) { errors.Add($"Unknown filter \"{key}\". Use one of: {string.Join(", ", Keys)}."); continue; }

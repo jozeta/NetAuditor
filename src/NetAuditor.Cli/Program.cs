@@ -4,6 +4,7 @@ using System.Text.Json;
 using NetAuditor.Cli;
 using NetAuditor.Platform.Pipe;
 using NetAuditor.Core;
+using NetAuditor.Core.CommandLine;
 using NetAuditor.Core.Model;
 using NetAuditor.Core.Pipe;
 using NetAuditor.Core.Processes;
@@ -11,7 +12,30 @@ using NetAuditor.Platform.Processes;
 using NetAuditor.Platform.Sockets;
 
 // netauditor: headless access to the collector's history, plus direct read-only probes.
-var (command, options) = ParseArgs(args);
+var commands = new Dictionary<string, CommandOptions>(StringComparer.Ordinal)
+{
+    ["status"] = new([], []),
+    ["connections"] = new([], ["since", "limit", "filter"]),
+    ["top"] = new([], ["by", "since", "limit"]),
+    ["processes"] = new([], ["limit"]),
+    ["coverage"] = new([], []),
+    ["sockets"] = new(["compare-netstat"], []),
+    ["audit"] = new(["no-files", "no-sockets", "no-usage"], []),
+    ["rules"] = new(["enabled"], ["origin", "direction"]),
+    ["usage"] = new([], ["class", "rule"]),
+    ["changes"] = new([], ["since", "limit"]),
+    ["rule-traffic"] = new([], ["rule", "since", "limit"]),
+    ["blocked"] = new([], ["since", "limit", "filter"]),
+    ["exposure"] = new([], []),
+    ["report"] = new([], ["out", "redact", "format"]),
+};
+var parsed = CommandLineParser.Parse(args, commands, new CommandOptions(["json"], ["pipe"]));
+if (parsed.Error is { } refused)
+{
+    Console.Error.WriteLine($"error: {refused} See 'netauditor help'.");
+    return 2;
+}
+var (command, options) = (parsed.Command, parsed.Options);
 bool json = options.ContainsKey("json");
 
 try
@@ -32,11 +56,12 @@ try
         case "audit": return FirewallCommands.Audit(options);
         case "rules": return FirewallCommands.Rules(options);
         case "report": return await ReportCommand.RunAsync(options);
-        default: Usage(); return command is "help" or "--help" or "-h" ? 0 : 2;
+        default: Usage(); return 0;
     }
     return 0;
 }
 catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException
+                           or ArgumentException or JsonException or InvalidDataException
                            or System.Management.ManagementException or System.Runtime.InteropServices.COMException)
 {
     Console.Error.WriteLine($"error: {ex.Message}");
@@ -195,20 +220,6 @@ void Sockets(bool compare)
                       $"ambiguous {attributions.Count(k => k == ServiceAttributionKind.Ambiguous)}, none {attributions.Count(k => k == ServiceAttributionKind.None)}");
 }
 
-static (string Command, Dictionary<string, string> Options) ParseArgs(string[] argv)
-{
-    var opts = new Dictionary<string, string>(StringComparer.Ordinal);
-    string cmd = argv.Length > 0 ? argv[0] : "help";
-    for (int i = 1; i < argv.Length; i++)
-    {
-        if (!argv[i].StartsWith("--", StringComparison.Ordinal)) continue;
-        string key = argv[i][2..];
-        bool hasValue = i + 1 < argv.Length && !argv[i + 1].StartsWith("--", StringComparison.Ordinal);
-        opts[key] = hasValue ? argv[++i] : "true";
-    }
-    return (cmd, opts);
-}
-
 static void Usage() => Console.WriteLine($"""
     {ProductInfo.Name} CLI
 
@@ -218,7 +229,8 @@ static void Usage() => Console.WriteLine($"""
       processes [--limit 100]                 processes with network activity, signature and hash
       coverage                                data sources, lost events, blind spots
       sockets [--compare-netstat]             read socket tables directly (no collector needed)
-      audit [--no-files] [--no-sockets]       read-only firewall assessment (elevate for ports and addresses)
+      audit [--no-files] [--no-sockets] [--no-usage]
+                                              read-only firewall assessment (elevate for ports and addresses)
       rules [--origin Local|GroupPolicy|Mdm|…] [--direction in|out] [--enabled]
                                               effective rules (ActiveStore) with their origin
       usage [--class Used|Covered|NoMatchingTraffic|NotMeasurable] [--rule id]

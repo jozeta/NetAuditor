@@ -19,15 +19,28 @@ public static class RulesetStore
     public static RulesetProject Update(Func<RulesetProject, RulesetProject> change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        var updated = change(Load(out _));
+        var updated = change(Load());
         Save(updated);
         return updated;
     }
 
-    /// <summary>The saved project, or a new one. A damaged file is kept aside and reported, never silently replaced.</summary>
+    // A damaged file is found once, by whichever page reads first. The report waits for a page that shows it.
+    private static string? _unreported;
+
+    /// <summary>As <see cref="Load(out string?)"/>, for a caller that cannot show a problem.</summary>
+    public static RulesetProject Load() => Read(ref _unreported);
+
     public static RulesetProject Load(out string? problem)
     {
-        problem = null;
+        var project = Read(ref _unreported);
+        (problem, _unreported) = (_unreported, null);
+        return project;
+    }
+
+    /// <summary>The saved project, or a new one. A damaged file is kept aside and reported, never silently replaced.</summary>
+    /// <exception cref="IOException">The file exists but cannot be read now (for example open in another program). Nothing may be saved then.</exception>
+    private static RulesetProject Read(ref string? problem)
+    {
         if (App.IsSynthetic) return _synthetic ?? new RulesetProject { CreatedUtc = DateTime.UtcNow };
         if (!File.Exists(FilePath)) return new RulesetProject { CreatedUtc = DateTime.UtcNow };
         try
@@ -35,11 +48,12 @@ public static class RulesetStore
             if (new FileInfo(FilePath).Length > RulesetProject.MaxBytes) throw new InvalidDataException("The ruleset project is too large.");
             return RulesetProject.Parse(File.ReadAllText(FilePath));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (InvalidDataException e)
         {
             string aside = FilePath + ".damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-            try { File.Move(FilePath, aside); problem = $"The saved ruleset project could not be read ({e.Message}). It was kept as {aside}; a new project was started."; }
-            catch (Exception m) when (m is IOException or UnauthorizedAccessException) { problem = $"The saved ruleset project could not be read: {e.Message}"; }
+            // If it cannot be moved the error goes to the caller: the file must not be overwritten.
+            File.Move(FilePath, aside);
+            problem = $"The saved ruleset project could not be read ({e.Message}). It was kept as {aside}; a new project was started.";
             return new RulesetProject { CreatedUtc = DateTime.UtcNow };
         }
     }

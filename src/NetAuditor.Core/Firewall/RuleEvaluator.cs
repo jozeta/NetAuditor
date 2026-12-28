@@ -133,6 +133,22 @@ public sealed class RuleEvaluator
         if (!profile.EffectiveEnabled)
             return new Verdict(Decision.Allow, EvaluationBasis.Evaluated, [], [], [$"The firewall is off for the {query.Profile} profile: everything is allowed."]);
 
+        // Interfaces can be excluded from a profile: their traffic is not filtered at all.
+        if (!profile.DisabledInterfaceAliases.IsDefaultOrEmpty)
+        {
+            if (query.InterfaceAlias is { } alias && profile.DisabledInterfaceAliases.Contains(alias, StringComparer.OrdinalIgnoreCase))
+                return new Verdict(Decision.Allow, EvaluationBasis.Evaluated, [], [], [$"The firewall is off for the network interface \"{alias}\" on the {query.Profile} profile: everything is allowed."]);
+            var filtered = DecideFiltered(query, profile, matches);
+            return query.InterfaceAlias is null && filtered.Decision == Decision.Block
+                ? new Verdict(Decision.Unknown, EvaluationBasis.Unknown, filtered.DecidingRules, filtered.CandidateRules,
+                    filtered.Reasons.Add($"The firewall is off for some network interfaces on the {query.Profile} profile, and the interface of this connection is not known."))
+                : filtered;
+        }
+        return DecideFiltered(query, profile, matches);
+    }
+
+    private static Verdict DecideFiltered(FlowQuery query, FirewallProfileSettings profile, RuleMatches matches)
+    {
         var reasons = ImmutableArray.CreateBuilder<string>();
         var yes = new Dictionary<RuleAction, List<FirewallRule>>
             { [RuleAction.AllowBypass] = [.. matches.Yes(RuleAction.AllowBypass)], [RuleAction.Block] = [.. matches.Yes(RuleAction.Block)], [RuleAction.Allow] = [.. matches.Yes(RuleAction.Allow)] };

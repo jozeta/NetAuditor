@@ -133,7 +133,14 @@ internal static class ChangeApplier
         var problems = new List<string>();
         foreach (var file in Directory.EnumerateFiles(ProductInfo.ChangesDirectory, "*.json"))
         {
-            if (ReadRecordWithRetry(file) is not { } record || !record.RollbackProbablyRan(nowUtc)
+            if (ReadRecordWithRetry(file) is not { } record)
+            {
+                // Fail closed: a standard user can hold a record open, and that must not hide a rollback.
+                if (RollbackTaskExists(Path.GetFileNameWithoutExtension(file)))
+                    problems.Add($"The change record {Path.GetFileName(file)} could not be read, and its automatic rollback task still exists. Close other programs that may have it open and try again.");
+                continue;
+            }
+            if (!record.RollbackProbablyRan(nowUtc)
                 || record.IsRecordedUndo(set) || !RollbackTaskExists(record.Applied.Id)) continue;
             var (exit, output) = RunScript(record.Applied.Id + "-state", PowerShellWriter.RollbackStateScript(PowerShellWriter.RollbackTaskName(record.Applied.Id)), TimeSpan.FromMinutes(2));
             if (exit != 0) problems.Add($"Whether the automatic rollback of \"{record.Applied.Title}\" has run could not be read: {output.Trim()}");

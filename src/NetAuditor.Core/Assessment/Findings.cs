@@ -84,7 +84,7 @@ public sealed class AssessmentContext
     /// <summary>Enabled rules that Windows actually applies (merge setting and enforcement status respected).</summary>
     public IEnumerable<FirewallRule> EffectiveRules => Snapshot.Rules.Where(r =>
         r.Enabled && !r.IsReportedNotEnforced
-        && !(r.Origin.IsLocal() && Snapshot.Profiles.Where(p => (p.Profile & r.Profiles) != 0).All(p => !p.EffectiveAllowLocalRules) && Snapshot.Profiles.Length > 0));
+        && !(r.Origin.IsLocal() && Snapshot.Profiles.Where(p => (p.Profile & r.Profiles) != 0).ToList() is { Count: > 0 } known && known.All(p => !p.EffectiveAllowLocalRules)));
 }
 
 /// <summary>One small, independently tested check.</summary>

@@ -102,7 +102,7 @@ public static class FlowRuleMatcher
                 return new FlowMatch(MatchOutcome.AllowedByRule, credits, text, verdict);
             }
             case Decision.Allow when verdict.Reasons.Any(r => r.StartsWith("The firewall is off", StringComparison.Ordinal)):
-                return new FlowMatch(MatchOutcome.AllowedByDefault, [], $"The firewall is off for the {flow.Profile} profile.", verdict);
+                return new FlowMatch(MatchOutcome.AllowedByDefault, [], verdict.Reasons[0], verdict);
             case Decision.Allow:
                 return new FlowMatch(MatchOutcome.AllowedByDefault, [.. possible],
                     $"Default {direction} action: Allow ({flow.Profile} profile). No rule matched.", verdict);

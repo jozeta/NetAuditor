@@ -67,10 +67,11 @@ public sealed class FirewallMonitor(ILogger log)
         DateTime lastFull = DateTime.MinValue, lastLogEvent = DateTime.UtcNow - TimeSpan.FromDays(1);
         FirewallProfiles lastProfiles = FirewallProfiles.None;
         string lastProfileKey = "";
+        bool pending = false; // a reason to read the rules again that has not been acted on, because the read failed
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
         do
         {
-            bool refresh = DateTime.UtcNow - lastFull > TimeSpan.FromMinutes(10);
+            bool refresh = pending || DateTime.UtcNow - lastFull > TimeSpan.FromMinutes(10);
             try
             {
                 var events = FirewallEventLogReader.ReadRuleEvents(lastLogEvent);
@@ -93,11 +94,13 @@ public sealed class FirewallMonitor(ILogger log)
                 if (key != lastProfileKey) { refresh = true; lastProfileKey = key; }
                 var network = NetworkContextReader.Read(profiles);
                 lastProfiles = network.ActiveProfiles;
+                pending = refresh;
                 if (refresh || _view is null) Refresh(network);
                 else _view = _view with { Network = network };
                 SetHealth("Network profiles", problems.IsEmpty ? "OK" : "Degraded", DateTime.UtcNow, profiles.Length, 0, problems.Length,
                     problems.IsEmpty ? $"Active: {lastProfiles}." : string.Join(" ", problems.Select(p => p.Message)));
                 if (refresh) lastFull = DateTime.UtcNow;
+                pending = false;
             }
             catch (Exception ex) when (ex is System.Management.ManagementException or System.Runtime.InteropServices.COMException
                                        or UnauthorizedAccessException or System.Net.NetworkInformation.NetworkInformationException)
@@ -105,14 +108,22 @@ public sealed class FirewallMonitor(ILogger log)
                 SetHealth("Firewall rules", "Degraded", null, 0, 0, 1, ex.Message);
                 log.LogWarning(ex, "Reading the firewall rules failed.");
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Not expected, but this loop must not end: the rules would silently stay as they are now, shown as OK.
+                SetHealth("Firewall rules", "Degraded", null, 0, 0, 1, ex.Message);
+                log.LogError(ex, "Reading the firewall rules failed unexpectedly.");
+            }
         }
         while (await NextTick(timer, ct));
     }
 
     private void Refresh(NetworkContext network)
     {
+        // The time before the read: a change made while reading may be missing from it.
+        var readUtc = DateTime.UtcNow;
         var snapshot = CimFirewallReader.Read();
-        var view = new FirewallView(Interlocked.Increment(ref _version), DateTime.UtcNow, snapshot,
+        var view = new FirewallView(Interlocked.Increment(ref _version), readUtc, snapshot,
             new RuleEvaluator(snapshot.Rules, snapshot.Profiles, ServiceEnvironment),
             snapshot.Rules.GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase)
                 .ToImmutableDictionary(g => g.Key, g => RuleFingerprint.Compute(g.First()), StringComparer.OrdinalIgnoreCase),
@@ -153,6 +164,14 @@ public sealed class FirewallMonitor(ILogger log)
                     wfp?.Dispose(); wfp = null;
                     SetHealth("Blocked traffic (WFP drop events)", "Unavailable", null, 0, 0, 1, $"{ex.Message} Needs administrator rights.");
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Not expected, but this loop must not end while blocked traffic is still reported as observed.
+                    BlockedTrafficObserved = false;
+                    wfp?.Dispose(); wfp = null;
+                    SetHealth("Blocked traffic (WFP drop events)", "Degraded", null, 0, 0, 1, ex.Message);
+                    log.LogError(ex, "Reading blocked traffic failed unexpectedly.");
+                }
 
                 if (now - lastAuditCheck > TimeSpan.FromMinutes(10))
                 {
@@ -181,8 +200,9 @@ public sealed class FirewallMonitor(ILogger log)
                         if (events.Count > 0) lastAudit = events.Max(e => e.TimeUtc);
                         BlockedTrafficObserved = true;
                     }
-                    catch (Exception ex) when (ex is System.Diagnostics.Eventing.Reader.EventLogException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
+                        if (ex is not (System.Diagnostics.Eventing.Reader.EventLogException or UnauthorizedAccessException)) log.LogError(ex, "Reading audit events failed unexpectedly.");
                         SetHealth("Blocked traffic (Security 5157/5152)", "Degraded", null, 0, 0, 1, ex.Message);
                     }
                 }

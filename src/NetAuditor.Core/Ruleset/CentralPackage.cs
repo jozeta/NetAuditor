@@ -121,7 +121,10 @@ public static class CentralPackageBuilder
         if (plan.DisableRuleIds.Count > 0)
             notes.Add($"{plan.DisableRuleIds.Count} existing rule(s) were chosen to be disabled. Central policy cannot disable rules on the device: use the administrator's change list.");
         if (ignoreLocalRules)
-            notes.Add("Package B ignores local rules (AllowLocalPolicyMerge off): every rule a program or the user added locally stops working. Include everything the devices need in package A.");
+            notes.Add("Package B ignores local rules (AllowLocalPolicyMerge off): every rule a program or the user added locally stops working, and so do Windows' own predefined rules. Package A therefore brings rules for DHCP, DNS and IPv6 neighbour discovery; they are NOT TESTED on every network, so check them on the test devices. Include everything else the devices need in package A.");
+        if (plan.EnableRuleIds.Count > 0)
+            notes.Add("The plan counts on predefined Windows rules that are disabled on this computer. A package cannot enable them; check that they are enabled on the devices"
+                      + (ignoreLocalRules ? ", or add rules of your own" : "") + $": {string.Join(", ", plan.EnableRuleIds.Distinct(StringComparer.OrdinalIgnoreCase))}.");
 
         var defaults = new List<PlannedDefault>();
         foreach (var p in new[] { FirewallProfiles.Domain, FirewallProfiles.Private, FirewallProfiles.Public }.Where(p => profiles.HasFlag(p)))
@@ -131,7 +134,7 @@ public static class CentralPackageBuilder
         }
         if (defaults.Count == 0) notes.Add("Package B changes no default action.");
 
-        var rules = channel.Select(c => c.Draft).Concat(plan.NewRules).DistinctBy(d => d.Id).ToImmutableArray();
+        var rules = channel.Select(c => c.Draft).Concat(plan.NewRules).Concat(ignoreLocalRules ? WindowsEssentials.WithoutLocalRules : []).DistinctBy(d => d.Id).ToImmutableArray();
         return new CentralPackage
         {
             PackageId = RuleDraft.NewId(), Title = title, Target = target, CreatedUtc = nowUtc, Rules = rules,
@@ -381,7 +384,7 @@ public static class PackageVerifier
             foreach (var b in live.Where(r => r.Enabled && !r.IsAllow && r.Direction == d.Direction
                                              && (r.Unreadable != UnreadableParts.None
                                                  || (ProgramsOverlap(r.Program, d.Program, environment)
-                                                     && (r.Service is null || d.Service is null || string.Equals(r.Service, d.Service, StringComparison.OrdinalIgnoreCase))))))
+                                                     && (r.Service is null or "*" || d.Service is null || string.Equals(r.Service, d.Service, StringComparison.OrdinalIgnoreCase))))))
                 conflicts.Add($"Block rule \"{b.DisplayName}\" ({b.Origin}) may cancel the management-channel rule \"{d.DisplayName}\"."
                               + (b.Unreadable != UnreadableParts.None ? " Its conditions could not be read." : ""));
 

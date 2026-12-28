@@ -49,13 +49,21 @@ public sealed unsafe class FileIdentityReader
     private readonly ConcurrentDictionary<(string Path, string Sha256), (string? Version, string? Product, SignatureStatus Status, SignatureKind Kind, string? Publisher, string? Detail)> _cache = new();
     private readonly DevicePathConverter _devices = new();
 
+    /// <summary>Larger files are not hashed: a sparse file of many terabytes takes no disk space but days to read.</summary>
+    public const long DefaultMaxFileBytes = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>A UNICODE_STRING holds at most 32,767 characters; a longer length would wrap round and open another path.</summary>
+    private const int MaxNtPathLength = 32_000;
+
+    public long MaxFileBytes { get; init; } = DefaultMaxFileBytes;
+
     /// <summary>
     /// Returns null when the file does not exist. <paramref name="pathMatchesRunningProcess"/>, if
     /// given, is called while the file is pinned and should say whether the process being checked
     /// still reports this path as its image. The answer is recorded as a path match only, never as
     /// proof of content. It is not asked (and recorded as false) when the file could not be pinned.
     /// </summary>
-    public FileIdentity? Read(string path, Func<string, bool>? pathMatchesRunningProcess = null)
+    public FileIdentity? Read(string path, Func<string, bool>? pathMatchesRunningProcess = null, CancellationToken cancellation = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         string full;
@@ -75,17 +83,20 @@ public sealed unsafe class FileIdentityReader
             pinned = false;
             status = Open(device + full[2..], FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, out handle);
         }
+        if (status != 0) handle.Dispose();
         switch (status)
         {
             case 0: break;
+            case STATUS_OPLOCK_BREAK_IN_PROGRESS: return NotChecked(full, "Not checked: another program holds a lock on the file.");
             case STATUS_OBJECT_NAME_NOT_FOUND or STATUS_OBJECT_PATH_NOT_FOUND or STATUS_NO_SUCH_FILE: return null;
             case STATUS_REPARSE_POINT_ENCOUNTERED: return NotChecked(full, "Not checked: the path contains a link (reparse point).");
             default: return NotChecked(full, $"Not checked: the file could not be opened (NTSTATUS 0x{status:X8}).");
         }
 
         using var stream = new FileStream(handle, FileAccess.Read, 1 << 16);
-        string sha = Convert.ToHexString(SHA256.HashData(stream));
         long size = stream.Length;
+        if (size > MaxFileBytes) return NotChecked(full, $"Not checked: the file is larger than {MaxFileBytes / (1024 * 1024)} MB.");
+        if (Hash(stream, cancellation) is not { } sha) return NotChecked(full, $"Not checked: the file grew beyond {MaxFileBytes / (1024 * 1024)} MB while it was read.");
         DateTime lastWrite = File.GetLastWriteTimeUtc(handle);
         if (!pinned)
             return new FileIdentity(full, size, lastWrite, sha, null, null, SignatureStatus.Error, SignatureKind.None, null,
@@ -140,6 +151,22 @@ public sealed unsafe class FileIdentityReader
         }
     }
 
+    /// <summary>The SHA-256 of the file, or null when it turns out larger than the limit (it can grow while it is read unpinned).</summary>
+    private string? Hash(FileStream stream, CancellationToken cancellation)
+    {
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[1 << 16];
+        long total = 0;
+        for (int n; (n = stream.Read(buffer)) > 0;)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            total += n;
+            if (total > MaxFileBytes) return null;
+            sha.AppendData(buffer, 0, n);
+        }
+        return Convert.ToHexString(sha.GetHashAndReset());
+    }
+
     private static System.Security.AccessControl.RawAcl EveryoneFullControl()
     {
         var acl = new System.Security.AccessControl.RawAcl(System.Security.AccessControl.RawAcl.AclRevision, 1);
@@ -154,6 +181,11 @@ public sealed unsafe class FileIdentityReader
 
     private static int Open(string ntPath, uint share, out SafeFileHandle handle, uint access, uint kind)
     {
+        if (ntPath.Length > MaxNtPathLength)
+        {
+            handle = new SafeFileHandle(0, ownsHandle: false);
+            return STATUS_NAME_TOO_LONG;
+        }
         fixed (char* name = ntPath)
         {
             var unicode = new UNICODE_STRING { Length = (ushort)(ntPath.Length * 2), MaximumLength = (ushort)(ntPath.Length * 2), Buffer = name };
@@ -163,8 +195,9 @@ public sealed unsafe class FileIdentityReader
             };
             IO_STATUS_BLOCK io;
             int status = NtCreateFile(out nint raw, access, &attributes, &io, null, 0,
-                share, FILE_OPEN, kind | FILE_SYNCHRONOUS_IO_NONALERT, null, 0);
-            handle = new SafeFileHandle(status == 0 ? raw : 0, ownsHandle: true);
+                share, FILE_OPEN, kind | FILE_SYNCHRONOUS_IO_NONALERT | FILE_COMPLETE_IF_OPLOCKED, null, 0);
+            // Success codes other than 0 also return a handle, which must be closed.
+            handle = new SafeFileHandle(status >= 0 ? raw : 0, ownsHandle: true);
             return status;
         }
     }

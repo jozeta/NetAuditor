@@ -105,7 +105,7 @@ public static class ScopeLadder
 
         bool localSender = s.RemoteAddress is { } a && !AddressDecoding.IsPublic(a);
         int pick = localSender || s.RemoteAddress is null ? list.FindIndex(o => o.Name == "The local subnet") : 0;
-        string reason = localSender ? "The sender is on the local network; the local subnet covers it without opening the port to the internet."
+        string reason = localSender ? "The sender has a private address. If it is on the same subnet, this covers it without opening the port to the internet; for a sender behind a router or VPN, choose \"This sender\"."
             : s.RemoteAddress is null ? "No sender was observed; the local subnet is the narrowest useful start."
             : "The sender is on the internet: allow only that sender. Opening the port to any address is a separate, deliberate choice.";
         list[pick] = list[pick] with { Recommended = true, Reason = reason };

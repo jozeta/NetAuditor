@@ -44,7 +44,8 @@ Every statement about a location, a host name or a rule match carries where it c
 2. On **Ruleset**, review the proposed rules. Each one is narrow (program, direction, protocol, port, remote addresses) and says which observed traffic it covers.
 3. Simulate the ruleset. The simulation shows observed traffic that would be blocked.
 4. Apply it in stages: first the allow rules, then the outbound default Block. Each stage has an automatic rollback that undoes it unless you confirm that everything still works.
-5. On a managed computer (Group Policy or Intune), NetAuditor does not change local policy, which central policy would override anyway. It produces a package for your administrator instead. NetAuditor never signs in to Intune, Graph or Active Directory.
+   After applying, the app records the new state for the drift check. The collector reads the rules about once a minute, so keep the app open for a minute or two. If the state could not be recorded, the page says so, and you can accept it on the drift tab.
+5. On a managed computer (Group Policy or Intune), NetAuditor does not change local policy, which central policy would override anyway. It produces a package for your administrator instead. A package that ignores local rules also turns off Windows' predefined rules, so it brings its own rules for DHCP, DNS and IPv6 neighbour discovery. Test it on a few devices first. NetAuditor never signs in to Intune, Graph or Active Directory.
 
 ## Audit report
 

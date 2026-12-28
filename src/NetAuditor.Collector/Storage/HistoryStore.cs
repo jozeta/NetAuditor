@@ -467,7 +467,13 @@ public sealed partial class HistoryStore : IDisposable
         Exec(_db, $"DELETE FROM rule_usage_daily WHERE (rule_id, rule_hash) IN (SELECT rule_id, hash FROM rule_version GROUP BY rule_id, hash HAVING SUM(valid_to_ms IS NULL) = 0 AND MAX(valid_to_ms) < {summaryCutoff});", tx);
         int dns = Exec(_db, $"DELETE FROM dns_answer WHERE time_ms < {detailCutoff};", tx);
         int hourly = Exec(_db, $"DELETE FROM flow_hourly WHERE hour_ms < {summaryCutoff};", tx);
-        int processes = Exec(_db, $"DELETE FROM process WHERE exit_ms IS NOT NULL AND exit_ms < {detailCutoff} AND id NOT IN (SELECT process_id FROM flow);", tx);
+        // A row without an exit time is from a process still running or from an earlier run that did not see it end; the
+        // collector stores a process again when it has new traffic. Rows named as the parent of a kept process stay.
+        int processes = Exec(_db, $"""
+            DELETE FROM process WHERE COALESCE(exit_ms, first_seen_ms) < {detailCutoff} AND id NOT IN (SELECT process_id FROM flow)
+              AND (exit_ms IS NOT NULL OR (pid, start_ms) NOT IN
+                   (SELECT parent_pid, parent_start_ms FROM process WHERE parent_start_ms IS NOT NULL AND id IN (SELECT process_id FROM flow)));
+            """, tx);
         tx.Commit();
         return (flows, hourly, dns, processes);
     }

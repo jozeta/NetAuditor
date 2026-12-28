@@ -114,9 +114,13 @@ public sealed class FlowAggregator
         var deltas = new List<FlowHourlyDelta>();
         var finished = new List<(ProcessKey, FlowEndpoints)>();
 
+        foreach (var s in _active.Values)
+            if (!s.Closed && IsIdle(s, nowUtc)) { s.Closed = true; s.Dirty = true; }
+        // Before anything is emitted, so each flow appears at most once in the result.
+        int evicted = CloseOverLimit();
+
         foreach (var (key, s) in _active)
         {
-            if (!s.Closed && IsIdle(s, nowUtc)) { s.Closed = true; s.Dirty = true; }
             if (s.Dirty) changed.Add(s.ToSnapshot());
             foreach (var (hour, d) in s.PendingHourly)
                 deltas.Add(new FlowHourlyDelta(s.FlowId, hour, d.Sent, d.Received, d.NewFlow ? 1 : 0));
@@ -125,8 +129,6 @@ public sealed class FlowAggregator
             if (s.Closed) finished.Add(key);
         }
         foreach (var key in finished) _active.Remove(key);
-
-        int evicted = EvictIfOverLimit(changed);
         return new FlushResult(changed, deltas, evicted);
     }
 
@@ -137,18 +139,14 @@ public sealed class FlowAggregator
         return nowUtc - lastActivity > timeout;
     }
 
-    private int EvictIfOverLimit(List<FlowSnapshot> changed)
+    /// <summary>Closes the least recently active flows above the limit; they are then emitted like any closed flow.</summary>
+    private int CloseOverLimit()
     {
-        int over = _active.Count - _options.MaxActiveFlows;
+        var open = _active.Values.Where(s => !s.Closed).ToList();
+        int over = open.Count - _options.MaxActiveFlows;
         if (over <= 0) return 0;
-        var victims = _active.OrderBy(kv => Max(kv.Value.LastSeenUtc, kv.Value.LastSocketSeenUtc)).Take(over).ToList();
-        foreach (var (key, s) in victims)
-        {
-            s.Closed = true;
-            changed.Add(s.ToSnapshot());
-            _active.Remove(key);
-        }
-        return victims.Count;
+        foreach (var s in open.OrderBy(s => Max(s.LastSeenUtc, s.LastSocketSeenUtc)).Take(over)) { s.Closed = true; s.Dirty = true; }
+        return over;
     }
 
     private FlowState GetOrCreate(ProcessKey process, FlowEndpoints endpoints, DateTime timeUtc, bool startedBeforeObservation)

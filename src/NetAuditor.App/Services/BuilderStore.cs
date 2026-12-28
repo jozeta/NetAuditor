@@ -17,6 +17,7 @@ public static class BuilderStore
     private static BuilderPlan? _synthetic;
 
     /// <summary>The saved plan, or an empty one. A damaged file is kept aside and reported, never silently replaced.</summary>
+    /// <exception cref="IOException">The file exists but cannot be read now (for example open in another program). Nothing may be saved then.</exception>
     public static BuilderPlan Load(out string? problem)
     {
         problem = null;
@@ -27,11 +28,12 @@ public static class BuilderStore
             if (new FileInfo(FilePath).Length > MaxBytes) throw new InvalidDataException("The saved plan is too large.");
             return BuilderPlanner.ParsePlan(File.ReadAllText(FilePath));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (InvalidDataException e)
         {
             string aside = FilePath + ".damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-            try { File.Move(FilePath, aside); problem = $"The saved rules-builder plan could not be read ({e.Message}). It was kept as {aside}; a new plan was started."; }
-            catch (Exception m) when (m is IOException or UnauthorizedAccessException) { problem = $"The saved rules-builder plan could not be read: {e.Message}"; }
+            // If it cannot be moved the error goes to the caller: the file must not be overwritten.
+            File.Move(FilePath, aside);
+            problem = $"The saved rules-builder plan could not be read ({e.Message}). It was kept as {aside}; a new plan was started.";
             return new BuilderPlan();
         }
     }

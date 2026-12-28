@@ -143,9 +143,9 @@ internal static class FirewallCommands
     {
         var snapshot = CimFirewallReader.Read();
         IEnumerable<FirewallRule> rules = snapshot.Rules;
-        if (options.TryGetValue("origin", out var origin) && origin != "true")
+        if (options.TryGetValue("origin", out var origin))
         {
-            if (!Enum.TryParse<RuleOrigin>(origin, ignoreCase: true, out var o))
+            if (!Enum.TryParse<RuleOrigin>(origin, ignoreCase: true, out var o) || !Enum.IsDefined(o) || char.IsAsciiDigit(origin[0]))
             {
                 Console.Error.WriteLine($"Unknown origin '{origin}'. Use one of: {string.Join(", ", Enum.GetNames<RuleOrigin>())}.");
                 return 2;
@@ -153,7 +153,15 @@ internal static class FirewallCommands
             rules = rules.Where(r => r.Origin == o);
         }
         if (options.TryGetValue("direction", out var d))
-            rules = rules.Where(r => d.StartsWith("in", StringComparison.OrdinalIgnoreCase) ? r.Direction == RuleDirection.Inbound : r.Direction == RuleDirection.Outbound);
+        {
+            RuleDirection? wanted = d.ToUpperInvariant() switch { "IN" or "INBOUND" => RuleDirection.Inbound, "OUT" or "OUTBOUND" => RuleDirection.Outbound, _ => null };
+            if (wanted is null)
+            {
+                Console.Error.WriteLine($"Unknown direction '{d}'. Use in or out.");
+                return 2;
+            }
+            rules = rules.Where(r => r.Direction == wanted);
+        }
         if (options.ContainsKey("enabled")) rules = rules.Where(r => r.Enabled);
         var list = rules.OrderBy(r => r.Origin).ThenBy(r => r.Direction).ThenBy(r => r.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
 
@@ -218,7 +226,7 @@ internal static class FirewallCommands
             using var client = CollectorClient.Connect(pipe, TimeSpan.FromSeconds(2));
             var data = client.QueryAsync(NetAuditor.Core.Pipe.PipeVerbs.RuleUsage, [], CancellationToken.None).GetAwaiter().GetResult();
             var rows = data.Deserialize<List<NetAuditor.Core.Pipe.RuleUsageRow>>(NetAuditor.Core.Pipe.PipeJson.Options) ?? [];
-            return rows.Where(r => Enum.TryParse<NetAuditor.Core.Usage.UsageClass>(r.Class, out _)).ToDictionary(r => r.RuleId, r =>
+            return rows.Where(r => Enum.TryParse<NetAuditor.Core.Usage.UsageClass>(r.Class, out _)).DistinctBy(r => r.RuleId, StringComparer.OrdinalIgnoreCase).ToDictionary(r => r.RuleId, r =>
                 new NetAuditor.Core.Usage.UsageClassification(r.RuleId, Enum.Parse<NetAuditor.Core.Usage.UsageClass>(r.Class), r.Period, r.ScopeUse,
                     [.. r.Reasons], r.DisableSuggested, r.Advice, r.RareEventWarning,
                     new NetAuditor.Core.Usage.RuleUsageSummary { RuleId = r.RuleId, CoMatched = [.. r.CoMatched] }), StringComparer.OrdinalIgnoreCase);

@@ -10,7 +10,7 @@ public enum HighlightKind { NotSigned, UserWritablePath, FirstTimeDestination, U
 /// <summary>Something worth a look, with the evidence. A highlight is never a verdict that a program is malicious.</summary>
 public sealed record Highlight(HighlightKind Kind, string Title, string Evidence);
 
-public sealed record ActivityConnection(IPAddress Remote, int RemotePort, DateTime StartUtc, bool FirstTimeDestination, string? Hostname);
+public sealed record ActivityConnection(IPAddress Remote, int RemotePort, DateTime StartUtc, bool FirstTimeDestination, string? Hostname, bool Inbound = false);
 
 /// <summary>One program's recent activity, as the details panel and the highlight list see it.</summary>
 public sealed record AppActivity
@@ -78,7 +78,8 @@ public static class ReviewHighlighter
                     ? $"{activity.ProgramPath}: this folder is normally writable by a standard user (judged by location, not checked), so a firewall rule for this path would also cover a replacement."
                     : $"{activity.ProgramPath}: a non-administrator account can replace this file, so a firewall rule for it also covers any replacement."));
 
-        var external = activity.Connections.Where(c => AddressDecoding.IsPublic(c.Remote)).ToList();
+        // Connections the program made. For one it accepted, the remote port is the other side's random choice.
+        var external = activity.Connections.Where(c => !c.Inbound && AddressDecoding.IsPublic(c.Remote)).ToList();
 
         var first = external.Where(c => c.FirstTimeDestination).Select(c => c.Hostname ?? c.Remote.ToString()).Distinct().ToList();
         if (first.Count > 0)

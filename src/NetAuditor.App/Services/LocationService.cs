@@ -73,7 +73,11 @@ public sealed class LocationService : IDisposable
     public LocationInfo? Lookup(IPAddress? address)
     {
         if (address is null || _lookup is not { } lookup) return null;
-        return _cache.GetOrAdd(address, a => lookup.Lookup(a));
+        return _cache.GetOrAdd(address, a =>
+        {
+            // Under the lock, and with the current data: an import closes the files that "lookup" would read.
+            lock (_gate) return ReferenceEquals(lookup, _lookup) ? lookup.Lookup(a) : _lookup?.Lookup(a);
+        });
     }
 
     /// <summary>Checks and stores a file the user chose (.mmdb or .mmdb.gz), then reloads.</summary>
@@ -114,7 +118,7 @@ public sealed class LocationService : IDisposable
         Version++;
     }
 
-    public void Dispose() => _mmdb?.Dispose();
+    public void Dispose() { lock (_gate) { _mmdb?.Dispose(); _mmdb = null; _lookup = null; } }
 }
 
 /// <summary>Made-up locations for the addresses SyntheticData uses. Labelled as made up wherever shown.</summary>

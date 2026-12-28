@@ -156,8 +156,11 @@ public sealed record FirewallRule
     /// </summary>
     public bool HasHiddenConditions => Owner is not null && Program is null && Package is null;
 
-    /// <summary>Windows reports that it does not enforce this rule at all.</summary>
-    public bool IsReportedNotEnforced => EnforcementStatus.Any(s =>
+    /// <summary>
+    /// Windows reports that it does not enforce this rule at all. The status is a list: with "Full" in it the rule is
+    /// enforced somewhere, and whether local rules apply is checked per profile.
+    /// </summary>
+    public bool IsReportedNotEnforced => !EnforcementStatus.Contains("Full") && EnforcementStatus.Any(s =>
         s is "LocalFirewallRulesDisallowed" or "DisabledObject" or "NotTargetPlatform" or "Invalid");
 }
 

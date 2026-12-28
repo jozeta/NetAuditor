@@ -33,6 +33,10 @@ public sealed partial class BuilderPage : Page, IAppPage
     private string? _intendedProgram;
     private ScopeSubject? _subject;
     private RuleDraft? _checked;
+    // Raised by every edit, check and new form: a check that finishes late must not approve what the form no longer shows.
+    private int _version;
+    private int _form;
+    private bool _checking;
 
     public BuilderPage()
     {
@@ -139,6 +143,12 @@ public sealed partial class BuilderPage : Page, IAppPage
     /// <summary>Any edit makes the last check stale: Apply and Export need a fresh one.</summary>
     private void Invalidate()
     {
+        _version++;
+        if (_checking)
+        {
+            _checking = Busy.IsActive = false;
+            PreviewText.Text = "The rule was changed during the check. Check again.";
+        }
         _checked = null;
         ApplyButton.IsEnabled = ExportButton.IsEnabled = false;
     }
@@ -147,6 +157,9 @@ public sealed partial class BuilderPage : Page, IAppPage
 
     private async Task CheckAsync()
     {
+        int version = ++_version;
+        _checked = null;
+        ApplyButton.IsEnabled = ExportButton.IsEnabled = false;
         var draft = Current();
         var advice = new List<AdviceItem>();
         var problems = RuleDraftValidator.Validate(draft);
@@ -166,10 +179,11 @@ public sealed partial class BuilderPage : Page, IAppPage
 
         SummaryText.Text = ChangeDescriber.Summary(draft);
         CommandBox.Text = PowerShellWriter.NewRuleCommand(draft);
-        Busy.IsActive = true;
+        _checking = Busy.IsActive = true;
         try
         {
             var check = await App.Data.DraftCheckAsync(draft, _intendedProgram, CancellationToken.None);
+            if (version != _version) return;
             var context = new AdviceContext
             {
                 Profiles = [.. check.Profiles], RemoteSession = NativeSession.IsRemote,
@@ -205,12 +219,13 @@ public sealed partial class BuilderPage : Page, IAppPage
         }
         catch (DataUnavailableException ex)
         {
+            if (version != _version) return;
             PreviewText.Text = $"The history could not be checked: {ex.Message}";
             _checked = draft;
             ExportButton.IsEnabled = !_unrepresentable;
             ApplyButton.IsEnabled = false;
         }
-        finally { Busy.IsActive = false; }
+        finally { if (version == _version) _checking = Busy.IsActive = false; }
     }
 
     private static string RelationLabel(DraftRelationKind kind) => kind switch
@@ -233,11 +248,18 @@ public sealed partial class BuilderPage : Page, IAppPage
             Id = RuleDraft.NewId(), Title = (_editing ? "Change rule: " : "Create rule: ") + draft.DisplayName, CreatedUtc = DateTime.UtcNow,
             Operations = [_editing ? ChangeOperation.Update(draft, _expected) : ChangeOperation.Create(draft)],
         };
+        int form = _form;
         ApplyButton.IsEnabled = false;
         Busy.IsActive = true;
         try
         {
             var result = await App.Changes.ApplyAsync(set);
+            if (form != _form)
+            {
+                // Another rule was opened meanwhile: the result is not about what the form shows now.
+                MainWindow.Instance?.SetStatus($"{set.Title}: {result.Message}");
+                return;
+            }
             ResultBar.Severity = result.Outcome switch
             {
                 HelperOutcome.Applied => InfoBarSeverity.Success,
@@ -282,6 +304,7 @@ public sealed partial class BuilderPage : Page, IAppPage
 
     private void Clear()
     {
+        _form++;
         _id = RuleDraft.NewId();
         _original = null;
         _expected = null;

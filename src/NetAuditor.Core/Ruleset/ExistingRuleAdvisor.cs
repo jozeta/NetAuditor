@@ -70,6 +70,12 @@ public static class ExistingRuleAdvisor
 
     private static (ExistingAdvice, string) Decide(FirewallRule rule, RuleUseFacts? facts, bool essential, bool verifiedOurs)
     {
+        // Without all its conditions a rule looks broader than it is. Store-app rules hide which app they are for.
+        if (!essential && !verifiedOurs && (rule.HasHiddenConditions || rule.Unreadable != UnreadableParts.None))
+            return (ExistingAdvice.Keep, rule.HasHiddenConditions
+                ? "Windows does not show all conditions of this rule (it belongs to one Store app), so its breadth is not known. Review it by hand."
+                : "Not all conditions of this rule could be read, so its breadth is not known. Review it by hand.");
+
         bool anyProgram = rule.Program is null && rule.Service is null && rule.Package is null && rule.PolicyAppId is null;
         bool anyDestination = rule.RemoteAddresses.IsAny && (rule.Direction == RuleDirection.Outbound ? rule.RemotePorts.IsAny : rule.LocalPorts.IsAny);
         bool broad = anyProgram || (anyDestination && rule.Protocol.IsAny);

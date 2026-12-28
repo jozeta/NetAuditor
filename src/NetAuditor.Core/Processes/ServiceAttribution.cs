@@ -9,12 +9,15 @@ public enum ServiceAttributionKind { None = 0, Exact = 1, Ambiguous = 2 }
 /// </summary>
 public sealed record ServiceAttribution(ServiceAttributionKind Kind, IReadOnlyList<string> Services)
 {
+    /// <summary>Starts the text stored for a connection whose service could not be decided. No service has such a name.</summary>
+    public const string AmbiguousPrefix = "ambiguous: ";
+
     public static readonly ServiceAttribution None = new(ServiceAttributionKind.None, []);
 
     public string Display => Kind switch
     {
         ServiceAttributionKind.Exact => Services[0],
-        ServiceAttributionKind.Ambiguous => "ambiguous: " + string.Join(", ", Services),
+        ServiceAttributionKind.Ambiguous => AmbiguousPrefix + string.Join(", ", Services),
         _ => "",
     };
 

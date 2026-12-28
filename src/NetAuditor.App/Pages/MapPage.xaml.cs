@@ -84,13 +84,17 @@ public sealed partial class MapPage : Page, IAppPage
 
     public Task RefreshAsync() => LoadAsync(force: true);
 
+    private int _load;
+
     private async Task LoadAsync(bool force)
     {
+        int version = ++_load;
         Busy.IsActive = true;
         ErrorBar.IsOpen = false;
         try
         {
             var snapshot = await App.Connections.GetAsync(force, null);
+            if (version != _load) return;
             if (!force && ReferenceEquals(snapshot, _snapshot)) { await ApplyFilterAsync(); return; }
             _snapshot = snapshot;
             _all = snapshot.Items;
@@ -98,6 +102,7 @@ public sealed partial class MapPage : Page, IAppPage
         }
         catch (DataUnavailableException ex)
         {
+            if (version != _load) return;
             ErrorBar.Message = ex.Message;
             ErrorBar.IsOpen = true;
         }

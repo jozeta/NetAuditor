@@ -270,7 +270,11 @@ internal static unsafe partial class NativeMethods
     public const uint OBJ_CASE_INSENSITIVE = 0x40, OBJ_DONT_REPARSE = 0x1000;
     public const uint FILE_READ_DATA = 0x1, FILE_READ_ATTRIBUTES = 0x80, SYNCHRONIZE = 0x100000, READ_CONTROL = 0x20000;
     public const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
-    public const uint FILE_OPEN = 1, FILE_NON_DIRECTORY_FILE = 0x40, FILE_DIRECTORY_FILE = 0x1, FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+    public const uint FILE_OPEN = 1, FILE_NON_DIRECTORY_FILE = 0x40, FILE_DIRECTORY_FILE = 0x1, FILE_SYNCHRONOUS_IO_NONALERT = 0x20,
+        FILE_COMPLETE_IF_OPLOCKED = 0x100;
+    /// <summary>A success code: the open completed, but another program holds an opportunistic lock and has not let go.</summary>
+    public const int STATUS_OPLOCK_BREAK_IN_PROGRESS = 0x108;
+    public const int STATUS_NAME_TOO_LONG = unchecked((int)0xC0000106);
     public const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034), STATUS_OBJECT_PATH_NOT_FOUND = unchecked((int)0xC000003A),
         STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043), STATUS_REPARSE_POINT_ENCOUNTERED = unchecked((int)0xC000050B),
         STATUS_FILE_IS_A_DIRECTORY = unchecked((int)0xC00000BA), STATUS_NO_SUCH_FILE = unchecked((int)0xC000000F);

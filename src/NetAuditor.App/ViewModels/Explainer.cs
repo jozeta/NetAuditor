@@ -68,7 +68,8 @@ public static class Explainer
             PathUserWritable = verified && ReviewHighlighter.IsUsuallyUserWritable(r.ProcessPath) ? true : null,
             PathWritableBasis = "location",
             Connections = [.. connections.Where(c => c.Facts.RemoteAddress is not null).Select(c => new ActivityConnection(
-                c.Facts.RemoteAddress!, c.Facts.RemotePort, c.Row.FirstSeenUtc, newDestinations.Contains(c.Facts.RemoteAddress!.ToString()), c.Row.Hostname))],
+                c.Facts.RemoteAddress!, c.Facts.RemotePort, c.Row.FirstSeenUtc, newDestinations.Contains(c.Facts.RemoteAddress!.ToString()), c.Row.Hostname,
+                Inbound: c.Row.Direction == "Inbound"))],
         };
     }
 

@@ -21,18 +21,34 @@ public sealed partial class RulesPage : Page, IAppPage
 
     public void FocusSearch() => SearchBox.Focus(FocusState.Keyboard);
 
+    private int _load;
+
+    protected override void OnNavigatedFrom(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        // What is still loading must not write to the details pane of the next page.
+        _selectionVersion++;
+        _load++;
+        _left = true;
+    }
+
+    private bool _left;
+
     public async Task RefreshAsync()
     {
+        int version = ++_load;
         Busy.IsActive = true;
         ErrorBar.IsOpen = false;
         try
         {
             var rows = await App.Data.RulesAsync(CancellationToken.None);
+            if (version != _load) return;
             _all = [.. rows.Select(r => new RuleItem(r)).OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)];
             ApplyFilter();
         }
         catch (DataUnavailableException ex)
         {
+            if (version != _load) return;
             ErrorBar.Message = ex.Message;
             ErrorBar.IsOpen = true;
         }
@@ -60,7 +76,7 @@ public sealed partial class RulesPage : Page, IAppPage
     /// Changes the product may offer for a rule: disable or enable a local rule, remove a rule this app created.
     /// Each goes to RuleHelper, which re-checks it and shows it before anything changes.
     /// </summary>
-    private static DetailsModel WithRuleActions(DetailsModel model, RuleRow rule)
+    private DetailsModel WithRuleActions(DetailsModel model, RuleRow rule)
     {
         if (rule.Origin != "Local") return model;
         var actions = new List<DetailAction>
@@ -81,11 +97,23 @@ public sealed partial class RulesPage : Page, IAppPage
         rule.Group == NetAuditor.Core.ProductInfo.FirewallRuleGroup && rule.Id.StartsWith(NetAuditor.Core.ProductInfo.Name + "-", StringComparison.Ordinal)
         && NetAuditor.Core.Planning.RuleDraft.IsValidId(rule.Id[(NetAuditor.Core.ProductInfo.Name.Length + 1)..]);
 
-    private static async Task ApplyAsync(ChangeOperation operation, string title)
+    private async Task ApplyAsync(ChangeOperation operation, string title)
     {
         var set = new ChangeSet { Id = NetAuditor.Core.Planning.RuleDraft.NewId(), Title = title, CreatedUtc = DateTime.UtcNow, Operations = [operation] };
         var result = await App.Changes.ApplyAsync(set);
         MainWindow.Instance?.SetStatus(result.Message);
+        if (result.Outcome is not (HelperOutcome.Applied or HelperOutcome.AppliedWithProblems) || App.IsSynthetic) return;
+        // The collector reads the rules again within a minute or so. Until then the list would still offer the old action.
+        var changed = DateTime.UtcNow;
+        MainWindow.Instance?.SetStatus(result.Message + " The list is updated when the collector has read the rules again.");
+        for (int i = 0; i < 18 && !_left; i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            try { if (_left || (await App.Data.ExposureAsync(CancellationToken.None)).RulesReadUtc is not { } read || read < changed) continue; }
+            catch (DataUnavailableException) { return; } // the collector stopped; a refresh reports that
+            await RefreshAsync();
+            return;
+        }
     }
 
     private static bool Contains(string? value, string text) => value?.Contains(text, StringComparison.OrdinalIgnoreCase) == true;

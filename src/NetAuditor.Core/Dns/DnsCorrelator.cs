@@ -75,7 +75,16 @@ public sealed class DnsCorrelator
                 var address = AddressDecoding.Normalize(raw);
                 if (!_byAddress.TryGetValue(address, out var list)) _byAddress[address] = list = new List<Entry>(2);
                 int existing = list.FindIndex(e => e.Name == name && e.Pid == observation.ClientPid && e.Trusted == observation.FromSystemResolver);
-                if (existing >= 0) { list[existing] = list[existing] with { TimeUtc = observation.TimestampUtc }; continue; }
+                if (existing >= 0) { 
+                    // Both ends are kept: a repeat answer must not hide that the name was known earlier.
+                    var known = list[existing];
+                    list[existing] = known with
+                    {
+                        FirstUtc = observation.TimestampUtc < known.FirstUtc ? observation.TimestampUtc : known.FirstUtc,
+                        TimeUtc = observation.TimestampUtc > known.TimeUtc ? observation.TimestampUtc : known.TimeUtc,
+                    };
+                    continue;
+                }
                 bool trusted = observation.FromSystemResolver;
                 if (!trusted && list.Count(e => !e.Trusted) >= MaxUntrustedNamesPerAddress)
                 {
@@ -91,7 +100,7 @@ public sealed class DnsCorrelator
                     list.RemoveAt(victim);
                     _entryCount--;
                 }
-                list.Add(new Entry(name, observation.ClientPid, observation.TimestampUtc, observation.FromSystemResolver));
+                list.Add(new Entry(name, observation.ClientPid, observation.TimestampUtc, observation.TimestampUtc, observation.FromSystemResolver));
                 _entryCount++;
             }
             if (_entryCount > _maxEntries) Prune(observation.TimestampUtc);
@@ -102,7 +111,9 @@ public sealed class DnsCorrelator
     /// Names for <paramref name="address"/> as known at <paramref name="timeUtc"/>. Answers given to
     /// the same process are preferred; otherwise answers to any process are returned with the weaker source.
     /// </summary>
-    public HostnameResult Lookup(IPAddress address, int pid, DateTime timeUtc)
+    /// <param name="processStartUtc">When the process started. PIDs are reused, so an answer last seen before that belongs
+    /// to an earlier process. Null (not known) means no answer can be tied to this process.</param>
+    public HostnameResult Lookup(IPAddress address, int pid, DateTime? processStartUtc, DateTime timeUtc)
     {
         ArgumentNullException.ThrowIfNull(address);
         var key = AddressDecoding.Normalize(address);
@@ -110,8 +121,8 @@ public sealed class DnsCorrelator
         {
             if (!_byAddress.TryGetValue(key, out var list)) return HostnameResult.None;
             // Allow a little clock skew: the answer event can be timestamped just after the connect.
-            var usable = list.Where(e => e.TimeUtc <= timeUtc + TimeSpan.FromSeconds(2) && timeUtc - e.TimeUtc <= _window).ToList();
-            var same = usable.Where(e => e.Pid == pid).ToList();
+            var usable = list.Where(e => e.FirstUtc <= timeUtc + TimeSpan.FromSeconds(2) && timeUtc - e.TimeUtc <= _window).ToList();
+            var same = usable.Where(e => e.Pid == pid && processStartUtc is { } start && e.TimeUtc >= start - Processes.ProcessRegistry.StartTimeTolerance).ToList();
             if (same.Count > 0) return new HostnameResult(HostnameSource.ObservedDnsSameProcess, Names(same));
             // Another process's answer is used only if the system resolver reported it: a
             // self-reported answer must not label someone else's traffic.
@@ -182,5 +193,6 @@ public sealed class DnsCorrelator
         return addresses;
     }
 
-    private sealed record Entry(string Name, int? Pid, DateTime TimeUtc, bool Trusted);
+    /// <param name="FirstUtc">When the answer was first seen; <paramref name="TimeUtc"/> is when it was last seen.</param>
+    private sealed record Entry(string Name, int? Pid, DateTime FirstUtc, DateTime TimeUtc, bool Trusted);
 }

@@ -174,7 +174,7 @@ public class DnsCorrelatorTests
             dns.Record(new DnsObservation(T0, 1, $"n{i}.example", [new IPAddress(BitConverter.GetBytes(i + 1))]));
         Assert.True(dns.EntryCount <= 1000, $"{dns.EntryCount} entries");
         // The newest answers survive.
-        Assert.Equal("n4999.example", dns.Lookup(new IPAddress(BitConverter.GetBytes(5000)), 1, T0).Display);
+        Assert.Equal("n4999.example", dns.Lookup(new IPAddress(BitConverter.GetBytes(5000)), 1, T0.AddHours(-1), T0).Display);
     }
 
     [Fact]
@@ -183,10 +183,10 @@ public class DnsCorrelatorTests
         var dns = new DnsCorrelator();
         for (int i = 0; i < 100; i++) dns.Record(new DnsObservation(T0.AddSeconds(i), 1, $"n{i}.example", [Ip]));
         dns.Record(new DnsObservation(T0, 1, new string('a', 300) + ".example", [IPAddress.Parse("10.9.9.9")]));
-        var result = dns.Lookup(Ip, 1, T0.AddMinutes(5));
+        var result = dns.Lookup(Ip, 1, T0.AddHours(-1), T0.AddMinutes(5));
         Assert.Equal(DnsCorrelator.MaxNamesPerAddress, result.Candidates.Count);
         Assert.Equal("n99.example", result.Candidates[0]);
-        Assert.Equal(HostnameSource.Unknown, dns.Lookup(IPAddress.Parse("10.9.9.9"), 1, T0).Source);
+        Assert.Equal(HostnameSource.Unknown, dns.Lookup(IPAddress.Parse("10.9.9.9"), 1, T0.AddHours(-1), T0).Source);
     }
 
     [Fact]
@@ -195,11 +195,11 @@ public class DnsCorrelatorTests
         // A process can write DNS-Client events itself; such an answer must not name other processes' traffic.
         var dns = new DnsCorrelator();
         dns.Record(new DnsObservation(T0, 666, "bank.example", [Ip], FromSystemResolver: false));
-        Assert.Equal(HostnameSource.ObservedDnsSameProcess, dns.Lookup(Ip, 666, T0).Source);
-        Assert.Equal(HostnameSource.Unknown, dns.Lookup(Ip, 100, T0).Source);
+        Assert.Equal(HostnameSource.ObservedDnsSameProcess, dns.Lookup(Ip, 666, T0.AddHours(-1), T0).Source);
+        Assert.Equal(HostnameSource.Unknown, dns.Lookup(Ip, 100, T0.AddHours(-1), T0).Source);
 
         dns.Record(new DnsObservation(T0, 200, "real.example", [Ip]));
-        var other = dns.Lookup(Ip, 100, T0);
+        var other = dns.Lookup(Ip, 100, T0.AddHours(-1), T0);
         Assert.Equal((HostnameSource.ObservedDnsOtherProcess, "real.example"), (other.Source, other.Display));
     }
 
@@ -210,7 +210,7 @@ public class DnsCorrelatorTests
         dns.Record(new DnsObservation(T0, 200, "real.example", [Ip]));
         for (int i = 0; i < 1000; i++)
             dns.Record(new DnsObservation(T0.AddSeconds(i), 666, $"fake{i}.example", [Ip, new IPAddress(BitConverter.GetBytes(i + 7))], FromSystemResolver: false));
-        Assert.Equal("real.example", dns.Lookup(Ip, 100, T0.AddMinutes(30)).Display);
+        Assert.Equal("real.example", dns.Lookup(Ip, 100, T0.AddHours(-1), T0.AddMinutes(30)).Display);
         Assert.True(dns.EntryCount <= 100);
     }
 
@@ -220,7 +220,7 @@ public class DnsCorrelatorTests
         var dns = new DnsCorrelator();
         dns.Record(new DnsObservation(T0, 3740, "other.example", [Ip]));
         dns.Record(new DnsObservation(T0, 100, "Example.com.", [Ip]));
-        var r = dns.Lookup(Ip, 100, T0.AddSeconds(1));
+        var r = dns.Lookup(Ip, 100, T0.AddHours(-1), T0.AddSeconds(1));
         Assert.Equal(HostnameSource.ObservedDnsSameProcess, r.Source);
         Assert.Equal(new[] { "example.com" }, r.Candidates);
     }
@@ -231,7 +231,7 @@ public class DnsCorrelatorTests
         var dns = new DnsCorrelator();
         dns.Record(new DnsObservation(T0, 3740, "a.example", [Ip]));
         dns.Record(new DnsObservation(T0.AddSeconds(1), 3740, "b.example", [Ip]));
-        var r = dns.Lookup(Ip, 100, T0.AddSeconds(5));
+        var r = dns.Lookup(Ip, 100, T0.AddHours(-1), T0.AddSeconds(5));
         Assert.Equal(HostnameSource.ObservedDnsOtherProcess, r.Source);
         Assert.True(r.IsAmbiguous);
         Assert.Equal(new[] { "b.example", "a.example" }, r.Candidates); // most recent first
@@ -242,11 +242,11 @@ public class DnsCorrelatorTests
     {
         var dns = new DnsCorrelator(TimeSpan.FromMinutes(10));
         dns.Record(new DnsObservation(T0, 100, "old.example", [Ip]));
-        Assert.Equal(HostnameSource.Unknown, dns.Lookup(Ip, 100, T0.AddMinutes(11)).Source);
+        Assert.Equal(HostnameSource.Unknown, dns.Lookup(Ip, 100, T0.AddHours(-1), T0.AddMinutes(11)).Source);
 
         var later = new DnsCorrelator();
         later.Record(new DnsObservation(T0.AddMinutes(1), 100, "later.example", [Ip]));
-        Assert.Equal("unknown", later.Lookup(Ip, 100, T0).Display);
+        Assert.Equal("unknown", later.Lookup(Ip, 100, T0.AddHours(-1), T0).Display);
     }
 
     [Fact]
@@ -254,7 +254,7 @@ public class DnsCorrelatorTests
     {
         var dns = new DnsCorrelator();
         dns.Record(new DnsObservation(T0, 100, "example.com", [Ip]));
-        Assert.Equal("example.com", dns.Lookup(IPAddress.Parse("::ffff:104.20.23.154"), 100, T0).Display);
+        Assert.Equal("example.com", dns.Lookup(IPAddress.Parse("::ffff:104.20.23.154"), 100, T0.AddHours(-1), T0).Display);
     }
 }
 

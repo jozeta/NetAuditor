@@ -159,10 +159,10 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
                 PipeVerbs.Rules => Rules(),
                 PipeVerbs.NewSince => NewSince(args),
                 PipeVerbs.Traffic => _queries.Traffic(Since(args, TimeSpan.FromHours(24))),
-                PipeVerbs.DraftCheck => DraftCheck(args),
-                PipeVerbs.RulesetContext => RulesetContext(),
-                PipeVerbs.RulesetGenerate => RulesetGenerate(args),
-                PipeVerbs.RulesetSimulate => RulesetSimulate(args),
+                PipeVerbs.DraftCheck => OneAtATime(() => DraftCheck(args)),
+                PipeVerbs.RulesetContext => OneAtATime(RulesetContext),
+                PipeVerbs.RulesetGenerate => OneAtATime(() => RulesetGenerate(args)),
+                PipeVerbs.RulesetSimulate => OneAtATime(() => RulesetSimulate(args)),
                 PipeVerbs.DriftState => DriftState(),
                 PipeVerbs.PackageVerify => PackageVerify(args),
                 PipeVerbs.BuilderContext => BuilderContext(),
@@ -178,6 +178,11 @@ public sealed partial class PipeServer(IOptions<CollectorOptions> options, Colle
             return Error("The history database is not available yet.");
         }
     }
+
+    private readonly Lock _replayLock = new();
+
+    /// <summary>Requests that replay the history run one at a time, so a client that repeats them uses one core at most.</summary>
+    private T OneAtATime<T>(Func<T> work) { lock (_replayLock) return work(); }
 
     private StatusInfo Status()
     {

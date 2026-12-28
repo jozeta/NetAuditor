@@ -72,7 +72,8 @@ public static class LocalStepPlanner
             // Same name but not ours, or not expressible: RuleHelper's validator refuses it, and the review shows why.
             var current = RuleDraft.FromCreatedRule(live);
             if (current is null) { ops.Add(ChangeOperation.Create(draft)); continue; }
-            if (ChangeVerifier.Differences(draft with { Enabled = live.Enabled }, live, environment).Count > 0)
+            // Including "enabled": the plan counts on the rule, and one that was switched off allows nothing.
+            if (ChangeVerifier.Differences(draft, live, environment).Count > 0)
                 ops.Add(ChangeOperation.Update(draft, current));
         }
         var planned = new HashSet<string>(plan.NewRules.Select(d => d.RuleName), StringComparer.OrdinalIgnoreCase);

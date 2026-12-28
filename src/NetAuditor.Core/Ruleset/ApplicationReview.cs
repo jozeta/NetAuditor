@@ -100,7 +100,8 @@ public static class ApplicationReview
 
             result.Add(new ApplicationSummary
             {
-                Key = group.Key, Program = first.Program, PathUnverified = unverified, Service = first.Service, PackageSid = first.PackageSid,
+                Key = group.Key, Program = first.Program, PathUnverified = unverified, Service = first.Service,
+                PackageSid = string.IsNullOrEmpty(first.PackageSid) ? null : first.PackageSid,
                 Publisher = id?.Publisher, SignatureStatus = id?.SignatureStatus,
                 Connections = outbound + inbound, Outbound = outbound, Inbound = inbound,
                 FirstSeenUtc = group.Min(f => f.FirstSeenUtc), LastSeenUtc = group.Max(f => f.LastSeenUtc),

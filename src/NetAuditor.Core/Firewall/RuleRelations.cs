@@ -81,9 +81,16 @@ public static class RuleRelations
         if (x.InterfaceTypes != InterfaceTypes.Any && y.InterfaceTypes != InterfaceTypes.Any && (x.InterfaceTypes & y.InterfaceTypes) == 0) return Match.No;
         if (!x.Interfaces.IsDefaultOrEmpty && !y.Interfaces.IsDefaultOrEmpty && !x.Interfaces.Intersect(y.Interfaces, StringComparer.OrdinalIgnoreCase).Any()) return Match.No;
 
+        // "This program" and "this service" need not be the same process: some connection may match both, or none.
+        if (HasOwnIdentity(x, y) && HasOwnIdentity(y, x)) m = MatchLogic.And(m, Match.Unknown);
+
         bool opaque = HasOpaque(x) || HasOpaque(y) || !x.IcmpTypes.IsDefaultOrEmpty || !y.IcmpTypes.IsDefaultOrEmpty;
         return opaque ? MatchLogic.And(m, Match.Unknown) : m;
     }
+
+    /// <summary>Whether <paramref name="a"/> names a program, service or package where <paramref name="b"/> names none of that kind.</summary>
+    private static bool HasOwnIdentity(FirewallRule a, FirewallRule b) =>
+        (a.Program is not null && b.Program is null) || (a.Service is not null && b.Service is null) || (a.Package is not null && b.Package is null);
 
     /// <summary>Rank of how much an edge traversal setting lets in; the two "defer" settings are not comparable.</summary>
     private static bool EdgeCovers(EdgeTraversal broad, EdgeTraversal narrow) =>

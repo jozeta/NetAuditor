@@ -148,11 +148,15 @@ public sealed partial class OverviewPage : Page, IAppPage
         }
     }
 
+    private int _trafficLoad;
+
     private async Task LoadTrafficAsync()
     {
+        int version = ++_trafficLoad;
         bool week = TrafficRange.SelectedIndex == 1;
         var span = week ? TimeSpan.FromDays(7) : TimeSpan.FromHours(24);
         var points = await App.Data.TrafficAsync(span, CancellationToken.None);
+        if (version != _trafficLoad) return; // the other range was chosen meanwhile
 
         // One slot per hour, including hours with no traffic, so quiet hours show as zero rather than being skipped.
         var byHour = new Dictionary<DateTime, TrafficPoint>();

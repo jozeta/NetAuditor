@@ -66,6 +66,7 @@ public static class ManagementDetector
         if (other.Count > 0)
             evidence.Add($"Enrollment entries without an account ({string.Join(", ", other.Select(p => $"\"{p}\""))}) were found; they are not counted as evidence of management.");
 
+        bool otherPolicy = false;
         var profiles = ImmutableArray.CreateBuilder<ProfileManagement>();
         foreach (var active in snapshot.Profiles.OrderBy(p => p.Profile))
         {
@@ -76,12 +77,17 @@ public static class ManagementDetector
             var outbound = Source(active.DefaultOutboundAction, local?.DefaultOutboundAction, gpo?.DefaultOutboundAction, DefaultAction.NotConfigured, DefaultAction.Allow);
             var merge = Source(active.AllowLocalFirewallRules, local?.AllowLocalFirewallRules, gpo?.AllowLocalFirewallRules, GpoBool.NotConfigured, GpoBool.True);
             profiles.Add(new ProfileManagement(active.Profile, inbound, outbound, active.EffectiveAllowLocalRules, merge));
-            foreach (var (name, source) in new[] { ("default inbound action", inbound), ("default outbound action", outbound), ("local rule merging", merge) })
+            // Windows defaults: the firewall is on, and inbound allow rules apply.
+            var state = Source(active.Enabled, local?.Enabled, gpo?.Enabled, GpoBool.NotConfigured, GpoBool.True);
+            var inboundRules = Source(active.AllowInboundRules, local?.AllowInboundRules, gpo?.AllowInboundRules, GpoBool.NotConfigured, GpoBool.True);
+            foreach (var (name, source) in new[] { ("firewall state", state), ("setting for inbound allow rules", inboundRules), ("default inbound action", inbound), ("default outbound action", outbound), ("local rule merging", merge) })
                 if (source == SettingSource.OtherPolicy)
+                {
+                    otherPolicy = true;
                     evidence.Add($"{active.Profile}: the effective {name} differs from both the local store and Group Policy, so another policy source (such as MDM) sets it.");
+                }
         }
 
-        bool otherPolicy = profiles.Any(p => p.InboundDefaultSource == SettingSource.OtherPolicy || p.OutboundDefaultSource == SettingSource.OtherPolicy || p.LocalRulesSource == SettingSource.OtherPolicy);
         bool byGpo = gpoRules > 0 || gpoSettings || snapshot.Evidence.GroupPolicyFirewallKeyHasValues == true;
         bool byMdm = mdmRules > 0 || otherPolicy;
         var kind = (byGpo, byMdm) switch

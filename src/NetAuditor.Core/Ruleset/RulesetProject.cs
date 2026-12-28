@@ -96,7 +96,11 @@ public static class RulesetComposer
         var inbound = new HashSet<string>(selection.IncludedInbound, StringComparer.Ordinal);
         var newRules = new List<RuleDraft>();
 
-        foreach (var g in generated.Where(g => approved.Contains(g.AppKey)))
+        var rules = generated.ToList();
+        // An application without recent connections has nothing to make rules from. Default-deny would block it silently.
+        int without = approved.Except(rules.Select(g => g.AppKey), StringComparer.Ordinal).Count();
+        if (without > 0) notes.Add($"{without} allowed application(s) have no recent connections to make a rule from: no rule allows them, so default-deny blocks them.");
+        foreach (var g in rules.Where(g => approved.Contains(g.AppKey)))
         {
             string id = g.Choices[0].Draft.Id;
             bool include = g.Direction == RuleDirection.Inbound ? inbound.Contains(id) : g.IncludedByDefault && !excluded.Contains(id);

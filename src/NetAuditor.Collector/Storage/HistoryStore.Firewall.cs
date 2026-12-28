@@ -57,7 +57,7 @@ public sealed partial class HistoryStore
 
     private void WriteEvaluations(IReadOnlyList<FlowRow> flows, SqliteTransaction tx)
     {
-        using var update = Cmd("UPDATE flow SET profile = $p, rule_outcome = $o, rule_explanation = $e WHERE id = $id AND rule_outcome IS NULL;", tx);
+        using var update = Cmd("UPDATE flow SET profile = $p, rule_outcome = $o, rule_explanation = $e WHERE id = $id AND (rule_outcome IS NULL OR rule_outcome = 'NotEvaluated');", tx);
         var u = Params(update, "$p", "$o", "$e", "$id");
         using var link = Cmd("INSERT OR IGNORE INTO flow_rule(flow_id, rule_id, credit) VALUES ($f, $r, $c);", tx);
         var l = Params(link, "$f", "$r", "$c");
@@ -66,7 +66,7 @@ public sealed partial class HistoryStore
             if (row.Evaluation is not { } ev) continue;
             u[0].Value = ev.Profile == FirewallProfiles.None ? DBNull.Value : (int)ev.Profile;
             u[1].Value = ev.Match.Outcome.ToString(); u[2].Value = ev.Match.Explanation; u[3].Value = row.Flow.FlowId;
-            update.ExecuteNonQuery();
+            if (update.ExecuteNonQuery() == 0) continue; // evaluated before: the credits stay those of that evaluation
             foreach (var credit in ev.Match.Credits)
             {
                 l[0].Value = row.Flow.FlowId; l[1].Value = credit.RuleId; l[2].Value = (int)credit.Credit;

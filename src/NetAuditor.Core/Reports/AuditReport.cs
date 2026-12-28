@@ -106,6 +106,7 @@ public static class AuditReportBuilder
             if (p.DefaultInbound != "Block") gaps.Add($"The {p.Profile} profile allows inbound connections by default (default inbound action: {p.DefaultInbound}).");
             if (p.DefaultOutbound != "Block") gaps.Add($"The {p.Profile} profile allows outbound connections by default (default outbound action: {p.DefaultOutbound}).");
         }
+        if (a.Profiles.Count == 0) gaps.Add("The profile settings could not be read, so gaps cannot be listed.");
         int inBlock = a.Profiles.Count(p => p.DefaultInbound == "Block"), outBlock = a.Profiles.Count(p => p.DefaultOutbound == "Block");
         string progress = a.Profiles.Count == 0
             ? "The profile settings could not be read."
@@ -155,7 +156,7 @@ public static class AuditReportBuilder
         {
             $"The assessment of {computer} was generated on {Time(input.GeneratedUtc)} from a read of the Windows Firewall configuration taken at {Time(a.RulesReadUtc)}. "
             + $"The firewall management was determined as: {management.TrimEnd('.')}. The configuration scored {a.Score.ToString(CultureInfo.InvariantCulture)} of 100, which is rated {rating}.",
-            (firewallOff
+            (a.Profiles.Count == 0 ? "Whether the firewall is turned on could not be read. " : firewallOff
                 ? "The firewall is turned off on at least one network profile; traffic on that profile is not filtered at all. "
                 : "The firewall is turned on for every network profile that could be read. ") + progress,
         };
@@ -164,7 +165,8 @@ public static class AuditReportBuilder
         else
             p.Add($"The assessment identified {Plural(findings.Count, "finding")}: {string.Join(", ", SeverityOrder.Select(s => (s, n: findings.Count(f => f.Severity == s))).Where(x => x.n > 0).Select(x => $"{x.n.ToString(CultureInfo.InvariantCulture)} {x.s.ToLowerInvariant()}"))}. "
                   + $"The most significant is \u201C{findings[0].Title}\u201D ({findings[0].Severity.ToLowerInvariant()}).");
-        p.Add($"Rule usage was evaluated from observed traffic {usage.Period}. Of {Plural(usage.Total, "enabled rule")}, {usage.Used.ToString(CultureInfo.InvariantCulture)} were the only rule that applied to observed traffic, "
+        if (usage.All.Count == 0) p.Add("The firewall rules and their use could not be read.");
+        else p.Add($"Rule usage was evaluated from observed traffic {usage.Period}. Of {Plural(usage.Total, "enabled rule")}, {usage.Used.ToString(CultureInfo.InvariantCulture)} were the only rule that applied to observed traffic, "
               + $"{usage.Covered.ToString(CultureInfo.InvariantCulture)} only matched traffic that other rules also allowed, {usage.Unused.ToString(CultureInfo.InvariantCulture)} matched no traffic, and the usage of {usage.NotMeasurable.ToString(CultureInfo.InvariantCulture)} could not be measured. "
               + (usage.Dangerous.Count > 0 ? $"{Plural(usage.Dangerous.Count, "enabled rule")} {(usage.Dangerous.Count == 1 ? "is" : "are")} classified as dangerous." : "No enabled rule is classified as dangerous."));
         if (input.Exposure is null)

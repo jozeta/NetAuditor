@@ -87,8 +87,11 @@ public sealed partial class ConnectionsPage : Page, IAppPage
 
     public Task RefreshAsync() => LoadAsync(force: true);
 
+    private int _load;
+
     private async Task LoadAsync(bool force)
     {
+        int version = ++_load;
         Busy.IsActive = true;
         ErrorBar.IsOpen = false;
         var watch = Stopwatch.StartNew();
@@ -96,8 +99,7 @@ public sealed partial class ConnectionsPage : Page, IAppPage
         {
             var progress = new Progress<int>(n => CountText.Text = $"Loading… {Format.Count(n)} connections");
             var snapshot = await App.Connections.GetAsync(force, progress);
-            if (!force && ReferenceEquals(snapshot, _snapshot)) return; // nothing new since this page last showed it
-            _snapshot = snapshot;
+            if (version != _load) return;
             var traffic = await App.Data.TrafficAsync(Range, CancellationToken.None);
             // The new-destination set only feeds highlights: if it cannot be read, the list still
             // loads and the check is reported as incomplete.
@@ -108,12 +110,14 @@ public sealed partial class ConnectionsPage : Page, IAppPage
                 news = null;
                 MainWindow.Instance?.SetStatus($"New destinations could not be read ({ex.Message}); the new-destination check is incomplete.");
             }
-            (_all, _byProgram) = await Task.Run(() =>
+            var (all, byProgram) = await Task.Run(() =>
             {
                 var items = snapshot.Items.ToList();
                 var byProgram = items.GroupBy(ProgramKey, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
                 return (items, byProgram);
             });
+            if (version != _load) return; // another range or a refresh was chosen meanwhile
+            (_snapshot, _all, _byProgram) = (snapshot, all, byProgram);
             _newAddresses = Explainer.AddressSet(news);
             _newTruncated = news?.Truncated ?? true;
             Chart.SetData([.. traffic.Select(t => (t.HourUtc.ToLocalTime(), (double)(t.BytesSent + t.BytesReceived)))], "Traffic per hour",
@@ -125,6 +129,7 @@ public sealed partial class ConnectionsPage : Page, IAppPage
         }
         catch (DataUnavailableException ex)
         {
+            if (version != _load) return;
             ErrorBar.Message = ex.Message;
             ErrorBar.IsOpen = true;
             CountText.Text = "";

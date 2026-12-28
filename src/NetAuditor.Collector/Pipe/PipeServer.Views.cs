@@ -58,8 +58,9 @@ public sealed partial class PipeServer
         var (result, context, utc, _) = CurrentAssessment();
         var snapshot = context.Snapshot;
         var active = state.Firewall?.View?.Network.ActiveProfiles ?? FirewallProfiles.None;
-        var profiles = snapshot.Profiles.Select(p => new ProfileStateRow(p.Profile.ToString(), p.Enabled.ToString(),
-            p.DefaultInboundAction.ToString(), p.DefaultOutboundAction.ToString(), (active & p.Profile) != 0)).ToList();
+        var profiles = snapshot.Profiles.Select(p => new ProfileStateRow(p.Profile.ToString(), p.EffectiveEnabled ? "True" : "False",
+            // What applies: a setting left "not configured" has the Windows default (inbound blocks, outbound allows).
+            p.EffectiveInbound.ToString(), p.EffectiveOutbound.ToString(), (active & p.Profile) != 0)).ToList();
         return new AssessmentInfo(utc, snapshot.ReadAt.UtcDateTime, result.Score.Value, result.Score.Calculation,
             result.Management.Kind.ToString() + (result.Management.Conflict ? " (conflict)" : ""), result.Management.Evidence, profiles,
             [.. result.Findings.Select(ToRow)], result.CheckErrors, [.. result.SourceProblems.Select(p => p.ToString())], result.Incomplete);
@@ -74,7 +75,7 @@ public sealed partial class PipeServer
     {
         var view = state.Firewall?.View ?? throw new ArgumentException("The collector has not read the firewall rules yet; try again in a minute.");
         var (result, _, _, files) = CurrentAssessment();
-        var usage = RuleUsage([]).ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
+        var usage = RuleUsage([]).DistinctBy(r => r.RuleId, StringComparer.OrdinalIgnoreCase).ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
         var findingsByRule = new Dictionary<string, List<Finding>>(StringComparer.OrdinalIgnoreCase);
         foreach (var f in result.Findings)
             foreach (var id in f.RuleIds)
@@ -101,7 +102,7 @@ public sealed partial class PipeServer
     private List<ConnectionRow> Connections(Dictionary<string, string> args)
     {
         var rows = _queries.Connections(Since(args, TimeSpan.FromHours(1)), Limit(args, 100), Filter(args), Offset(args));
-        var names = state.Firewall?.View?.Snapshot.Rules.ToDictionary(r => r.Id, r => r.DisplayName, StringComparer.OrdinalIgnoreCase);
+        var names = state.Firewall?.View?.Snapshot.Rules.DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(r => r.Id, r => r.DisplayName, StringComparer.OrdinalIgnoreCase);
         return [.. rows.Select(r => r.Rules is { Count: > 0 } credited
             ? r with { Rules = [.. credited.Select(c => c.Split('\u001f') is [var id, var credit] ? $"{names?.GetValueOrDefault(id) ?? id} ({credit})" : c)] }
             : r)];

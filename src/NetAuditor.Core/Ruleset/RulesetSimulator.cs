@@ -23,7 +23,8 @@ public sealed record RulesetPlan
         var newIds = new HashSet<string>(NewRules.Select(d => d.RuleName), StringComparer.OrdinalIgnoreCase);
         return
         [
-            .. rules.Where(r => !newIds.Contains(r.Id)).Select(r =>
+            // A ruleset rule that is not in the plan is removed when the plan is applied (LocalStepPlanner).
+            .. rules.Where(r => !newIds.Contains(r.Id) && !(r.Origin.IsLocal() && LocalStepPlanner.IsRulesetRule(r))).Select(r =>
                 // Only local rules can be switched here; central ones stay as they are.
                 !r.Origin.IsLocal() ? r
                 : disable.Contains(r.Id) ? r with { Enabled = false }
@@ -100,7 +101,7 @@ public static class RulesetSimulator
             var q = new FlowQuery
             {
                 Direction = f.Direction, Profile = f.Profile, Protocol = f.Protocol, LocalPort = f.LocalPort, RemotePort = f.RemotePort,
-                RemoteAddress = f.RemoteAddress, ProgramPath = f.Program, ServiceName = ServiceOf(f), PackageSid = f.PackageSid,
+                RemoteAddress = f.RemoteAddress, ProgramPath = f.Program, ServiceName = f.EvaluatedService, PackageSid = f.PackageSid,
             };
             var before = now.Evaluate(q).Decision;
             var after = planned.Evaluate(q).Decision;
@@ -123,15 +124,6 @@ public static class RulesetSimulator
         return new SimulationResult(total.Connections, total.AllowedNow, total.BlockedNow, total.UnknownNow, total.AllowedPlanned, total.BlockedPlanned, total.UnknownPlanned,
             [.. rows.Values.Select(a => a.ToRow()).OrderByDescending(r => r.BlockedPlanned - r.BlockedNow).ThenByDescending(r => r.Connections)], notes);
     }
-
-    /// <summary>
-    /// The collector attributes services to every service process. No service on a svchost connection means the
-    /// attribution failed (unknown); on any other program it means the program is not a service.
-    /// </summary>
-    private static string? ServiceOf(HistoryFlow f) =>
-        f.Service is { Length: > 0 } s ? s
-        : f.Program is not null && Path.GetFileName(f.Program).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) ? null
-        : f.Program is null ? null : "";
 
     private sealed class Acc(string program, bool unverified, string? service)
     {

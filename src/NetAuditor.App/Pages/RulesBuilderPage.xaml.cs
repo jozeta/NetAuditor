@@ -44,8 +44,17 @@ public sealed partial class RulesBuilderPage : Page, IAppPage
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        _shown = true;
         if (!_loaded) await App.Guard(RefreshAsync);
     }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        _shown = false;
+    }
+
+    private bool _shown; // the page is cached, so a replay can finish while another page owns the details pane
 
     public void FocusSearch() => SearchBox.Focus(FocusState.Keyboard);
 
@@ -269,6 +278,8 @@ public sealed partial class RulesBuilderPage : Page, IAppPage
 
     private void Persist()
     {
+        // Not loaded means the saved plan could not be opened: saving would replace it.
+        if (!_loaded) { Show(InfoBarSeverity.Warning, "The plan was not saved", "The saved plan could not be opened. Refresh the page (F5) and try again."); return; }
         try { BuilderStore.Save(_plan); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Show(InfoBarSeverity.Warning, "The plan was not saved", ex.Message); }
     }
@@ -558,7 +569,7 @@ public sealed partial class RulesBuilderPage : Page, IAppPage
         var byKey = e.Apps.ToDictionary(a => a.Key, StringComparer.Ordinal);
         foreach (var item in _items) item.SetEffect(byKey.GetValueOrDefault(item.App.Key));
         RenderPlan();
-        if (Selected is { } selected) ShowAppDetails(selected);
+        if (_shown && Selected is { } selected) ShowAppDetails(selected);
     }
 
     private Grid AffectedRow(BuilderAppEffect a, Func<long, long, long, IReadOnlyList<BarSegment>> parts)

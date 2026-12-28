@@ -357,7 +357,7 @@ public static class CimFirewallReader
             }
             return rows;
         }
-        catch (Exception e) when (!required && e is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        catch (Exception e) when (!required && e is (ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException))
         {
             string source = store is null ? className : $"{className} ({store})";
             string message = e is ManagementException { ErrorCode: ManagementStatus.AccessDenied } or UnauthorizedAccessException

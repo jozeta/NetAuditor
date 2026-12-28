@@ -93,9 +93,20 @@ public sealed class AddressSet : IEquatable<AddressSet>
     }
 
     private static IPAddress ParseAddress(string text, string whole) =>
-        IPAddress.TryParse(text, out var address) && address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6
+        !IsUnusualIpv4(text) && IPAddress.TryParse(text, out var address) && address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6
             ? AddressDecoding.Normalize(address)
             : throw new FormatException($"'{whole}' is not an address, subnet, range or address keyword.");
+
+    /// <summary>
+    /// IPv4 text that is not four plain decimal numbers. .NET accepts it with an old meaning: "192.168.1" is 192.168.0.1,
+    /// and "010" is 8. The preview would then show another address than the one meant.
+    /// </summary>
+    private static bool IsUnusualIpv4(string text)
+    {
+        if (text.Contains(':', StringComparison.Ordinal)) return false;
+        var parts = text.Split('.');
+        return parts.Length != 4 || parts.Any(p => p.Length is 0 or > 3 || !p.All(char.IsAsciiDigit) || (p.Length > 1 && p[0] == '0'));
+    }
 
     private static int PrefixFromMask(IPAddress mask, int bits, string whole)
     {

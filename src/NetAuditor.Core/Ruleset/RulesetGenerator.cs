@@ -101,7 +101,9 @@ public static class RulesetGenerator
                 DisplayName = Shorten($"{who} {proto}{portText} to {addresses.Count} address(es)"),
                 RemotePorts = [.. portList.Select(Num)], RemoteAddresses = [.. addresses.Select(a => a.ToString())],
             }, $"Only the {addresses.Count} observed address(es){portText}.",
-            addresses.Count > MaxStrictAddresses ? $"More than {MaxStrictAddresses} addresses were seen; an address list would keep breaking." : null),
+            // An empty list would mean any address, or any port.
+            addresses.Count == 0 ? "No remote address was recorded." : ports && portList.Count == 0 ? "No remote port was recorded."
+                : addresses.Count > MaxStrictAddresses ? $"More than {MaxStrictAddresses} addresses were seen; an address list would keep breaking." : null),
             Choice(ScopeLevel.Balanced, baseDraft with { DisplayName = Shorten($"{who} {proto}{portText} to any address"), RemotePorts = [.. portList.Select(Num)] },
                 $"Any address{portText}.",
                 portList.Count > MaxBalancedPorts ? $"More than {MaxBalancedPorts} ports were seen." : ports && portList.Count == 0 ? "No remote port was recorded." : null),
@@ -156,9 +158,11 @@ public static class RulesetGenerator
         {
             Choice(ScopeLevel.Strict, baseDraft with { DisplayName = Shorten($"{who} {proto} in{portText} from {senders.Count} sender(s)"), RemoteAddresses = [.. senders.Select(a => a.ToString())] },
                 $"Only from the {senders.Count} observed sender(s){portText}.",
-                senders.Count > MaxStrictAddresses ? $"More than {MaxStrictAddresses} senders were seen." : null),
+                senders.Count == 0 ? "No sender address was recorded." : ports && portList.Count == 0 ? "No local port was recorded."
+                    : senders.Count > MaxStrictAddresses ? $"More than {MaxStrictAddresses} senders were seen." : null),
             Choice(ScopeLevel.Balanced, baseDraft with { DisplayName = Shorten($"{who} {proto} in{portText} from the local subnet"), RemoteAddresses = ["LocalSubnet"] },
-                $"From the local subnet{portText}.", allPrivate ? null : "Some senders were outside the local network."),
+                $"From the local subnet{portText}.",
+                !allPrivate ? "Some senders were outside the local network." : ports && portList.Count == 0 ? "No local port was recorded." : null),
             Choice(ScopeLevel.Broad, baseDraft with { DisplayName = Shorten($"{who} {proto} in{portText} from anywhere") },
                 $"From any address{portText}.", ports && portList.Count == 0 ? "No local port was recorded." : null),
         };
@@ -167,7 +171,7 @@ public static class RulesetGenerator
         {
             AppKey = app.Key, Title = $"{who}: {proto} in", Direction = RuleDirection.Inbound, Protocol = proto,
             Connections = flows.Sum(f => f.Count), Choices = choices, Recommended = level, IncludedByDefault = false,
-            Reason = (level == ScopeLevel.Balanced ? "Every sender was on the local network." : "Senders came from outside the local network: allow only those seen.")
+            Reason = (level == ScopeLevel.Balanced ? "Every sender had a private address. The local subnet covers those on the same subnet; choose Strict for a sender behind a router or VPN." : "Senders came from outside the local network: allow only those seen.")
                      + $" Only for the {ProfileText(baseDraft.Profiles)} profile(s), where it was seen. Inbound is excluded until you have checked it on the Exposure page.",
         };
     }

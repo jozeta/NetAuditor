@@ -35,13 +35,15 @@ public sealed partial class Redactor
         var domains = (domainNames ?? []).Append(computerName ?? "").Where(d => d.Length >= 2).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (!string.IsNullOrWhiteSpace(computerName))
             _computer = new Regex($@"(?<![\w-]){Regex.Escape(computerName)}(?![\w-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        // Known names first and whole: a name with a space would otherwise be cut at it.
+        string known = string.Concat(users.OrderByDescending(u => u.Length).Select(u => Regex.Escape(u) + @"(?![\w-])|"));
         if (domains.Count > 0)
-            _accounts = new Regex($@"(?<![\w-])(?:{string.Join("|", domains.Select(Regex.Escape))})\\[^\s\\/:*?""<>|,;]+",
+            _accounts = new Regex($@"(?<![\w-])(?:{string.Join("|", domains.Select(Regex.Escape))})\\(?:{known}[^\s\\/:*?""<>|,;]+)",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
         // Bare account names only when they are long enough not to hit ordinary words by accident.
         var safeNames = users.Where(u => u.Length >= 3).ToList();
         if (safeNames.Count > 0)
-            _names = new Regex($@"(?<![\w-]){string.Join("|", safeNames.Select(Regex.Escape))}(?![\w-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            _names = new Regex($@"(?<![\w-])(?:{string.Join("|", safeNames.OrderByDescending(u => u.Length).Select(Regex.Escape))})(?![\w-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     }
 
     public RedactionOptions Options => _options;
@@ -104,8 +106,8 @@ public sealed partial class Redactor
         return false;
     }
 
-    // Account SIDs (machine and domain accounts); well-known SIDs such as S-1-5-18 are not personal.
-    [GeneratedRegex(@"S-1-5-21(?:-\d+){3,4}", RegexOptions.CultureInvariant, 1000)]
+    // Account SIDs (machine, domain and Entra ID accounts); well-known SIDs such as S-1-5-18 are not personal.
+    [GeneratedRegex(@"S-1-(?:5-21(?:-\d+){3,4}|12-1(?:-\d+){4})", RegexOptions.CultureInvariant, 1000)]
     private static partial Regex AccountSid();
 
     // ...\Users\<name> with any prefix: a drive (C:), a kernel device path (\Device\HarddiskVolume3), a UNC or

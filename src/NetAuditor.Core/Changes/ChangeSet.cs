@@ -349,15 +349,25 @@ public static class ChangeDescriber
     {
         ArgumentNullException.ThrowIfNull(text);
         var sb = new System.Text.StringBuilder(text.Length);
-        foreach (char c in text)
+        for (int i = 0; i < text.Length;)
         {
-            bool hidden = char.IsControl(c) || c is '\u061C' or '\u200B' or '\u200E' or '\u200F' or '\u2028' or '\u2029' or '\uFEFF'
-                or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
-            if (hidden) sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"[U+{(int)c:X4}]");
-            else sb.Append(c);
+            // An unpaired surrogate is not a character: it is written out like the invisible ones.
+            bool valid = System.Text.Rune.TryGetRuneAt(text, i, out var rune);
+            int code = valid ? rune.Value : text[i];
+            if (!valid || IsInvisible(rune)) sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"[U+{code:X4}]");
+            else sb.Append(rune.ToString());
+            i += valid ? rune.Utf16SequenceLength : 1;
         }
         return sb.ToString();
     }
+
+    private static bool IsInvisible(System.Text.Rune r) =>
+        System.Text.Rune.GetUnicodeCategory(r) is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format
+            or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator
+            or System.Globalization.UnicodeCategory.PrivateUse or System.Globalization.UnicodeCategory.OtherNotAssigned
+        || (System.Text.Rune.GetUnicodeCategory(r) == System.Globalization.UnicodeCategory.SpaceSeparator && r.Value != ' ')
+        // Letters and symbols that are drawn as nothing, and variation selectors.
+        || r.Value is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x2800 or 0x3164 or 0xFFA0 or (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0100 and <= 0xE01EF);
 
     public static string Describe(ChangeOperation op, FirewallState? state = null)
     {

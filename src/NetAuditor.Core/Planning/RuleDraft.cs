@@ -156,6 +156,12 @@ public static partial class RuleDraftValidator
         "rundll32.exe", "regsvr32.exe", "python.exe", "pythonw.exe", "node.exe", "java.exe", "javaw.exe", "bash.exe", "wsl.exe",
     };
 
+    /// <summary>Port words Windows Firewall accepts in a rule. Reading existing rules accepts any word; a new rule must use one of these.</summary>
+    private static readonly HashSet<string> PortKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "RPC", "RPCEPMap", "IPHTTPSIn", "IPHTTPSOut", "Teredo", "PlayToDiscovery", "Ply2Disc", "mDNS",
+    };
+
     public static bool IsScriptHost(string? program) => program is not null && ScriptHosts.Contains(FileName(program));
 
     public static IReadOnlyList<DraftProblem> Validate(RuleDraft d)
@@ -187,10 +193,18 @@ public static partial class RuleDraftValidator
         foreach (var (field, values) in new[] { ("LocalPorts", d.LocalPorts), ("RemotePorts", d.RemotePorts), ("LocalAddresses", d.LocalAddresses), ("RemoteAddresses", d.RemoteAddresses), ("IcmpTypes", d.IcmpTypes) })
         {
             if (values.Length > MaxListLength) Error(field, $"More than {MaxListLength} entries.");
+            if (values.Any(string.IsNullOrWhiteSpace)) Error(field, "An entry is blank. Leave the list empty to mean any.");
+            if (values.Length > 1 && values.Any(v => v.Trim() == "*" || v.Trim().Equals("Any", StringComparison.OrdinalIgnoreCase)))
+                Error(field, "\"Any\" cannot be combined with other entries: the rule would match everything.");
             if (values.Any(v => v.Length > 100 || v.Any(char.IsControl) || v.Contains(',', StringComparison.Ordinal)))
                 Error(field, "An entry is too long, contains a comma or contains control characters: give one value per entry.");
         }
-        try { _ = PortSet.Parse(d.LocalPorts); _ = PortSet.Parse(d.RemotePorts); }
+        try
+        {
+            var words = PortSet.Parse(d.LocalPorts).Keywords.Union(PortSet.Parse(d.RemotePorts).Keywords);
+            if (words.FirstOrDefault(w => !PortKeywords.Contains(w)) is { } unknown)
+                Error("Ports", $"\"{unknown}\" is not a port keyword Windows Firewall knows. Give the port number.");
+        }
         catch (FormatException e) { Error("Ports", e.Message); }
         try { _ = AddressSet.Parse(d.LocalAddresses); _ = AddressSet.Parse(d.RemoteAddresses); }
         catch (FormatException e) { Error("Addresses", e.Message); }
@@ -200,6 +214,9 @@ public static partial class RuleDraftValidator
         {
             if (program.Length > 1024 || program.Any(char.IsControl) || program.Contains('"', StringComparison.Ordinal))
                 Error("Program", "The program path is too long or contains quotes or control characters.");
+            // Windows ignores them when it opens the file, so "svchost.exe " would pass for another program below.
+            if (program != program.Trim() || program.EndsWith('.'))
+                Error("Program", "The program path starts or ends with a space, or ends with a full stop.");
             if (program.IndexOfAny(['*', '?']) >= 0)
                 Error("Program", "Windows Firewall does not support wildcards in program paths. Name one program.");
             if (!(PathPattern().IsMatch(program) || program.Equals("System", StringComparison.OrdinalIgnoreCase)))

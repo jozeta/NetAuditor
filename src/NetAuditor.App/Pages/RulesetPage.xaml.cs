@@ -26,14 +26,25 @@ public sealed partial class RulesetPage : Page, IAppPage
     private RulesetContextInfo? _context;
     private List<GeneratedRule> _generated = [];
     private DriftStateInfo? _drift;
+    private bool _canSave = true;
+    private int _generation;
 
     public RulesetPage() => InitializeComponent();
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        _project = RulesetStore.Load(out var problem);
-        if (problem is not null) Show(InfoBarSeverity.Warning, problem);
+        try
+        {
+            _project = RulesetStore.Load(out var problem);
+            if (problem is not null) Show(InfoBarSeverity.Warning, problem);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Saving now would replace the project that could not be read.
+            _canSave = false;
+            Show(InfoBarSeverity.Error, $"The saved ruleset project could not be opened ({ex.Message}). Nothing is saved until you open this page again.");
+        }
         RemoteBar.IsOpen = NativeSession.IsRemote;
         await App.Guard(RefreshAsync);
     }
@@ -43,6 +54,7 @@ public sealed partial class RulesetPage : Page, IAppPage
         base.OnNavigatedFrom(e);
         Capture();
         TrySave();
+        _canSave = false; // from here a new page instance owns the choices; see Record
     }
 
     public void FocusSearch() => Steps.Focus(FocusState.Keyboard);
@@ -160,17 +172,22 @@ public sealed partial class RulesetPage : Page, IAppPage
         await App.Guard(GenerateAsync);
     }
 
-    private async Task GenerateAsync()
+    /// <summary>Generates the rules for the applications allowed now. False when a newer request took over.</summary>
+    private async Task<bool> GenerateAsync()
     {
+        int generation = ++_generation;
         var approved = _project.Selection.ApprovedApps;
         if (approved.Count == 0)
         {
             _generated = [];
             RulesList.ItemsSource = null;
             RulesCount.Text = "No application is allowed yet: choose Allow in step 2.";
-            return;
+            return true;
         }
         var result = await App.Data.RulesetGenerateAsync(approved, CancellationToken.None);
+        if (generation != _generation) return false;
+        Capture(); // choices made while waiting
+        if (!approved.SequenceEqual(_project.Selection.ApprovedApps)) return await GenerateAsync();
         _generated = result.Rules;
         var sel = _project.Selection;
         RulesList.ItemsSource = _generated.Select(g =>
@@ -192,6 +209,7 @@ public sealed partial class RulesetPage : Page, IAppPage
         }).ToList();
         RulesCount.Text = $"{_generated.Count} rule(s) for {approved.Count} application(s)."
             + (result.Problems.Count > 0 ? " " + string.Join(" ", result.Problems.Select(p => p.Text).Take(3)) : "");
+        return true;
     }
 
     // ---- step 4 ----
@@ -276,7 +294,12 @@ public sealed partial class RulesetPage : Page, IAppPage
         if (ChangeService.WhyNot is { } why) ApplyText.Text = why;
     }
 
-    private async void OnApplyClick(object sender, RoutedEventArgs e) => await App.Guard(ApplyAsync);
+    private async void OnApplyClick(object sender, RoutedEventArgs e)
+    {
+        ApplyButton.IsEnabled = false; // one change at a time
+        try { await App.Guard(ApplyAsync); }
+        finally { ApplyButton.IsEnabled = _context?.Route.LocalAllowed == true; }
+    }
 
     private async Task ApplyAsync()
     {
@@ -284,7 +307,8 @@ public sealed partial class RulesetPage : Page, IAppPage
         TrySave();
         if (_context is null) return;
         if (!_context.Route.LocalAllowed) { Show(InfoBarSeverity.Warning, _context.Route.Explanation); return; }
-        if (_project.Selection.ApprovedApps.Count > 0 && _generated.Count == 0) await GenerateAsync();
+        // Always for the applications allowed now: an older set may cover one that is no longer allowed, or miss a new one.
+        if (!await GenerateAsync()) { Show(InfoBarSeverity.Warning, "The rules were being generated again. Choose Apply once more."); return; }
         bool outbound = ApplyOutbound.IsChecked == true, inbound = ApplyInbound.IsChecked == true;
         if (!outbound && !inbound) { Show(InfoBarSeverity.Warning, "Choose outbound, inbound or both."); return; }
         var profile = ProfileChoices[Math.Clamp(ApplyProfile.SelectedIndex, 0, 2)];
@@ -301,17 +325,36 @@ public sealed partial class RulesetPage : Page, IAppPage
         if (result.Outcome is not (HelperOutcome.Applied or HelperOutcome.AppliedWithProblems)) return;
 
         var record = App.Changes.Records(out _).FirstOrDefault(r => r.Applied.Id == set.Id);
-        _project = _project with
-        {
-            AppliedChangeIds = [.. _project.AppliedChangeIds, set.Id],
-            FirstBackupId = _project.FirstBackupId ?? record?.BackupId,
-        };
-        // The accepted state after applying is the new drift baseline.
-        _drift = await App.Data.DriftStateAsync(CancellationToken.None);
-        _project = _project with { Baseline = _drift.Current };
-        TrySave();
+        var changedUtc = DateTime.UtcNow;
+        Record(p => p with { AppliedChangeIds = [.. p.AppliedChangeIds, set.Id], FirstBackupId = p.FirstBackupId ?? record?.BackupId });
         ReturnButton.IsEnabled = _project.FirstBackupId is not null;
         ApplyText.Text += Environment.NewLine + $"Test what you use now. Then open the Changes page and choose \"Confirm it works…\" within {set.RollbackMinutes} minutes, or the previous configuration returns by itself.";
+        _ = App.Guard(() => TakeBaselineAsync(changedUtc));
+    }
+
+    /// <summary>
+    /// The accepted state after applying is the new drift baseline. The collector reads the rules about once a minute:
+    /// a state read before the change would make the ruleset itself look like drift.
+    /// </summary>
+    private async Task TakeBaselineAsync(DateTime changedUtc)
+    {
+        string? why = null;
+        for (int i = 0; i < 24; i++)
+        {
+            try
+            {
+                var state = await App.Data.DriftStateAsync(CancellationToken.None);
+                if (App.IsSynthetic || state.Current.TakenUtc >= changedUtc)
+                {
+                    _drift = state;
+                    Record(p => p with { Baseline = state.Current });
+                    return;
+                }
+            }
+            catch (DataUnavailableException ex) { why = ex.Message; }
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+        Show(InfoBarSeverity.Warning, $"The state after the change was not recorded for the drift check{(why is null ? "" : $" ({why})")}. Open the drift tab later and accept the current state.");
     }
 
     private async void OnReturnClick(object sender, RoutedEventArgs e) => await App.Guard(async () =>
@@ -336,7 +379,7 @@ public sealed partial class RulesetPage : Page, IAppPage
         Capture();
         TrySave();
         if (_context is null) return;
-        if (_project.Selection.ApprovedApps.Count > 0 && _generated.Count == 0) await GenerateAsync();
+        if (!await GenerateAsync()) { Show(InfoBarSeverity.Warning, "The rules were being generated again. Choose Export once more."); return; }
         var target = PackageTarget.SelectedIndex == 1 ? CentralTarget.Intune : CentralTarget.GroupPolicy;
         var profiles = (PkgDomain.IsChecked == true ? FirewallProfiles.Domain : 0) | (PkgPrivate.IsChecked == true ? FirewallProfiles.Private : 0)
                        | (PkgPublic.IsChecked == true ? FirewallProfiles.Public : 0);
@@ -367,8 +410,7 @@ public sealed partial class RulesetPage : Page, IAppPage
         foreach (var f in files)
             await File.WriteAllTextAsync(Path.Combine(dir, f.Name), f.Text, NetAuditor.Scripting.PowerShellWriter.FileEncoding);
 
-        _project = _project with { Package = package };
-        TrySave();
+        Record(p => p with { Package = package });
         PackageText.Text = $"Saved {files.Length} file(s) to {dir}: package A with {package.Rules.Length} rule(s) ({package.ChannelRuleIds.Length} for the management channel), "
             + $"package B with {package.Defaults.Length} default setting(s). Start with RolloutGuide.md."
             + (composed.Notes.Count > 0 ? Environment.NewLine + string.Join(Environment.NewLine, composed.Notes.Take(8)) : "");
@@ -412,8 +454,8 @@ public sealed partial class RulesetPage : Page, IAppPage
     private async void OnAcceptClick(object sender, RoutedEventArgs e) => await App.Guard(async () =>
     {
         _drift ??= await App.Data.DriftStateAsync(CancellationToken.None);
-        _project = _project with { Baseline = _drift.Current };
-        TrySave();
+        var accepted = _drift.Current;
+        Record(p => p with { Baseline = accepted });
         await DriftAsync();
     });
 
@@ -468,20 +510,38 @@ public sealed partial class RulesetPage : Page, IAppPage
         UpdateAppsCount();
     }
 
-    private void TrySave()
+    /// <summary>Saves the choices on this page; everything else in the project is kept as saved.</summary>
+    private bool TrySave() => _canSave && Update(p => p with { Decisions = _project.Decisions, Selection = _project.Selection });
+
+    /// <summary>
+    /// Saves something that happened (a change was applied, a package exported). Also after the user left the page, so
+    /// it changes only its own part: a newer page may have saved other choices.
+    /// </summary>
+    private void Record(Func<RulesetProject, RulesetProject> change)
     {
-        // The Blocked page owns the blocked-list parts: keep what it saved meanwhile.
-        try { _project = RulesetStore.Update(fresh => _project with { IntentionallyBlocked = fresh.IntentionallyBlocked, NotifiedBlockedApps = fresh.NotifiedBlockedApps }); }
+        if (!Update(change)) _project = change(_project);
+    }
+
+    private bool Update(Func<RulesetProject, RulesetProject> change)
+    {
+        try
+        {
+            var saved = RulesetStore.Update(change);
+            _project = saved with { Decisions = _project.Decisions, Selection = _project.Selection };
+            return true;
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Show(InfoBarSeverity.Error, $"The ruleset project could not be saved: {e.Message}");
+            return false;
         }
     }
 
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
         Capture();
-        TrySave();
+        if (!_canSave) { Show(InfoBarSeverity.Error, "Not saved: the saved project could not be opened. Open this page again."); return; }
+        if (!TrySave()) return; // the error is shown
         Show(InfoBarSeverity.Success, App.IsSynthetic ? "Kept for this session (synthetic data is never saved)." : $"Saved to {RulesetStore.FilePath}.");
     }
 

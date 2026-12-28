@@ -24,6 +24,9 @@ public sealed class AppSettings
     /// <summary>Set when the settings file existed but could not be read; shown once in the status bar.</summary>
     public string? LoadProblem { get; private set; }
 
+    // The file is there but could not be opened: saving would replace the user's settings with defaults.
+    private bool _keepFile;
+
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     public static AppSettings Load()
@@ -35,15 +38,20 @@ public sealed class AppSettings
             settings.MaxConnections = Math.Clamp(settings.MaxConnections, 1000, 200_000);
             return settings;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        catch (JsonException e)
         {
             return new AppSettings { LoadProblem = $"Settings could not be read ({e.Message}); defaults are used." };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new AppSettings { _keepFile = true, LoadProblem = $"Settings could not be opened ({e.Message}). Defaults are used, and changes are not saved until the app is started again." };
         }
     }
 
     /// <summary>Returns an error message, or null when saved.</summary>
     public string? Save()
     {
+        if (_keepFile) return "Settings are not saved: the settings file could not be opened when the app started. Start the app again.";
         try
         {
             System.IO.Directory.CreateDirectory(Directory);
